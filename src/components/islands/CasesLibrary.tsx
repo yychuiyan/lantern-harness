@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog, DialogBackdrop, DialogPanel, DialogTitle } from '@headlessui/react';
+import { CASE_DIRECTORIES } from '../../../builtin/case-directory-contract.mjs';
 import { docRootLabelPath } from '../../lib/doc-roots';
 import { readDocsListCache, writeDocsListCache } from '../../lib/docs-list-cache';
 import { hydrateAppConfig } from '../../lib/app-config';
@@ -71,6 +72,8 @@ function isCaseJunkFile(name: string): boolean {
 /** 兼容历史根目录文件：`产品_功能测试用例.xlsx` 归入对应类型，不强制先搬目录。 */
 function belongsToCaseType(path: string, type: CaseTypeDef): boolean {
   if (path.startsWith(`${type.casesFolder}/`)) return true;
+  const legacy = CASE_DIRECTORIES.find((item) => item.id === type.id)?.legacy;
+  if (legacy && path.startsWith(`${legacy}/`)) return true;
   if (path.includes('/')) return false;
   const label = type.label.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
   return new RegExp(`(?:^|[_\\-\\s])${label}用例(?:[_\\-.\\s]|$)`, 'i').test(path);

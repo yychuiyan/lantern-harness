@@ -1,3 +1,4 @@
+import { normalizeCaseFolder } from '../builtin/case-directory-contract.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
@@ -509,7 +510,8 @@ export async function saveCaseDesign(root, raw) {
   const base = clean(raw.title || analysis?.title || '测试用例')
     .replace(/[\\/:*?"<>|]/g, '_')
     .slice(0, 100);
-  const folder = (clean(raw.folder) || resolveCaseType(root, raw.caseType).casesFolder)
+  const caseType = resolveCaseType(root, raw.caseType);
+  const folder = normalizeCaseFolder(caseType.id, clean(raw.folder) || caseType.casesFolder)
     .replace(/[\\/:*?"<>|]/g, '_')
     .replace(/^\.+|\.+$/g, '')
     .slice(0, 80);

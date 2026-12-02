@@ -1,6 +1,7 @@
 /**
  * 用例管理「备份列表」抽屉：用例管理/备份列表/ + 历史旁路 .bak* / legacy review backup；仅手动删除。
  */
+import { CASE_DIRECTORIES } from '../../../builtin/case-directory-contract.mjs';
 import { useCallback, useEffect, useMemo, useState, type CSSProperties } from 'react';
 import {
   CASE_BACKUP_DIR_NAME,
@@ -124,8 +125,9 @@ function caseTypeForBackup(
     .split('/')
     .filter(Boolean);
   const backupAt = parts.indexOf(CASE_BACKUP_DIR_NAME);
-  if (backupAt > 0) return parts[0] || '';
-  if (backupAt !== 0 && parts.length > 1) return parts[0] || '';
+  if (backupAt > 0 || (backupAt !== 0 && parts.length > 1)) {
+    return CASE_DIRECTORIES.find((item) => item.legacy === parts[0])?.folder || parts[0] || '';
+  }
   const name = row.name.replace(/[_\-\s.]/g, '');
   return (
     caseTypes.find(
@@ -145,10 +147,10 @@ export async function loadCaseBackupRows(
   const caseTypes = options.caseTypes?.length
     ? options.caseTypes
     : [
-        { label: '功能测试', casesFolder: '功能测试' },
-        { label: '接口测试', casesFolder: '接口测试' },
-        { label: '性能测试', casesFolder: '性能测试' },
-        { label: '自动化测试', casesFolder: '自动化测试' },
+        { label: '功能测试', casesFolder: '功能测试用例' },
+        { label: '接口测试', casesFolder: '接口测试用例' },
+        { label: '性能测试', casesFolder: '性能测试用例' },
+        { label: '自动化测试', casesFolder: '自动化测试用例' },
       ];
   const rows: CaseBackupRow[] = [];
   try {
@@ -201,7 +203,7 @@ export async function loadCaseBackupRows(
   return decorated.filter((row) => {
     if (row.caseTypeFolder) return scope.has(row.caseTypeFolder);
     // 根备份列表里的未分类历史备份按旧行为归入功能测试。
-    return scope.has('功能测试');
+    return scope.has('功能测试用例') || scope.has('功能测试');
   });
 }
 
@@ -403,7 +405,7 @@ export default function CaseBackupDrawer({
       >
         <p className="shrink-0 text-xs text-stone-500 leading-5">
           手动备份和重新生成用例前的旧稿备份保存在源用例所属类型的「{CASE_BACKUP_DIR_NAME}
-          /」目录，例如「用例管理/接口测试/{CASE_BACKUP_DIR_NAME}/」。当前只展示
+          /」目录，例如「用例管理/接口测试用例/{CASE_BACKUP_DIR_NAME}/」。当前只展示
           {scopeFolders.length ? `「${scopeFolders.join(' / ')}」` : '全部类型'}
           的备份；历史旁路与旧根备份仍兼容读取。备份不会自动过期，请手动删除。
         </p>

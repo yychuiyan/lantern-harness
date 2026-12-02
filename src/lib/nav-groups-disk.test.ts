@@ -128,7 +128,7 @@ describe('分组文件夹与内容目录', () => {
     fs.rmSync(legacy, { recursive: true, force: true });
   });
 
-  it('子分组与内容根同名时使用避让目录，父组不会抢走子组菜单', () => {
+  it('用例子分组直接复用内容根，父组不会抢走子组菜单', () => {
     const nested = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-nav-nested-reserved-'));
     const parent = '测试管理';
     const child = '用例管理';
@@ -150,11 +150,11 @@ describe('分组文件夹与内容目录', () => {
       },
     ]);
     assert.deepEqual(out.warnings, []);
-    const childDir = path.join(nested, parent, `${child} (分组)`);
-    assert.equal(fs.readFileSync(path.join(childDir, CASES, '功能测试', 'a.md'), 'utf8'), '# a');
+    const childDir = path.join(nested, parent, child);
+    assert.equal(fs.readFileSync(path.join(childDir, '功能测试用例', 'a.md'), 'utf8'), '# a');
     assert.equal(
       resolveContentRoot(nested, CASES).abs,
-      path.join(childDir, CASES),
+      childDir,
       '内容根应解析到子分组内的用例目录',
     );
 
@@ -170,8 +170,8 @@ describe('分组文件夹与内容目录', () => {
     ]);
 
     // 兼容旧布局：子分组文件夹曾直接叫「用例管理」，扫描也不能把它当内容根。
-    const legacyChild = path.join(nested, parent, child);
-    fs.mkdirSync(legacyChild, { recursive: true });
+    const legacyChild = path.join(nested, parent, `${child} (分组)`);
+    fs.renameSync(childDir, legacyChild);
     fs.writeFileSync(
       path.join(legacyChild, '.group.json'),
       JSON.stringify({ id: 'g_legacy_child', items: ['cases'] }),
@@ -220,10 +220,10 @@ describe('分组文件夹与内容目录', () => {
       { id: 'g_parent', name: parent, items: ['caseExecution'] },
     ]);
     assert.deepEqual(out.warnings, []);
-    assert.equal(fs.readFileSync(path.join(fallback, top, top, '功能测试', 'a.md'), 'utf8'), '# a');
+    assert.equal(fs.readFileSync(path.join(fallback, top, '功能测试用例', 'a.md'), 'utf8'), '# a');
     assert.equal(fs.existsSync(path.join(fallback, top, `${top} 2`)), false);
     assert.equal(fs.existsSync(path.join(fallback, parent, oldChild)), false);
-    assert.equal(resolveContentRoot(fallback, CASES).abs, path.join(fallback, top, top));
+    assert.equal(resolveContentRoot(fallback, CASES).abs, path.join(fallback, top));
     assert.deepEqual([...(out.groups.find((g) => g.id === 'g_top')?.items ?? [])].sort(), [
       'caseApi',
       'caseAutomation',
@@ -233,6 +233,100 @@ describe('分组文件夹与内容目录', () => {
     ]);
 
     fs.rmSync(fallback, { recursive: true, force: true });
+  });
+
+  it('同名用例分组迁移重复层、保留平铺文件和备份，重复同步与取消分组不丢数据', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-case-direct-'));
+    try {
+      const base = path.join(root, CASES);
+      fs.mkdirSync(path.join(base, CASES, '功能测试', '备份列表'), { recursive: true });
+      fs.mkdirSync(path.join(base, '功能测试'), { recursive: true });
+      fs.writeFileSync(path.join(base, CASES, '功能测试', 'a.md'), 'a');
+      fs.writeFileSync(path.join(base, '功能测试', 'b.md'), 'b');
+      fs.writeFileSync(path.join(base, CASES, '功能测试', '备份列表', 'old.md'), 'backup');
+      fs.writeFileSync(path.join(base, CASES, '旧_功能测试用例.xlsx'), 'legacy');
+      fs.mkdirSync(path.join(base, CASES, '自动化测试'));
+      fs.writeFileSync(path.join(base, CASES, '自动化测试', 'auto.md'), 'auto');
+      const groups = [
+        {
+          id: 'g_cases',
+          name: CASES,
+          items: ['cases', 'caseApi', 'casePerformance', 'caseAutomation'],
+        },
+      ];
+      fs.writeFileSync(path.join(base, '.group.json'), JSON.stringify(groups[0]));
+      assert.equal(resolveContentRoot(root, CASES).abs, path.join(base, CASES));
+      for (let i = 0; i < 2; i++) {
+        assert.deepEqual(syncNavGroups(root, groups).warnings, []);
+        assert.equal(resolveContentRoot(root, CASES).abs, base);
+        assert.deepEqual(scanNavGroups(root).groups[0]?.items, groups[0].items);
+        assert.equal(fs.readFileSync(path.join(base, '自动化测试用例', 'auto.md'), 'utf8'), 'auto');
+        assert.equal(fs.existsSync(path.join(base, CASES)), false);
+        assert.equal(fs.readFileSync(path.join(base, '功能测试用例', 'a.md'), 'utf8'), 'a');
+        assert.equal(fs.readFileSync(path.join(base, '功能测试用例', 'b.md'), 'utf8'), 'b');
+        assert.equal(
+          fs.readFileSync(path.join(base, '功能测试用例', '备份列表', 'old.md'), 'utf8'),
+          'backup',
+        );
+        assert.equal(
+          fs.readFileSync(path.join(base, '功能测试用例', '旧_功能测试用例.xlsx'), 'utf8'),
+          'legacy',
+        );
+      }
+      assert.deepEqual(syncNavGroups(root, []).warnings, []);
+      assert.equal(fs.existsSync(path.join(base, '.group.json')), false);
+      assert.equal(fs.readFileSync(path.join(base, '功能测试用例', 'a.md'), 'utf8'), 'a');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('直接用例分组改名、移入父组再取消后仍能解析文件', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-case-rename-'));
+    try {
+      const base = path.join(root, CASES);
+      fs.mkdirSync(path.join(base, '功能测试'), { recursive: true });
+      fs.writeFileSync(path.join(base, '功能测试', 'a.md'), 'a');
+      const variants = [
+        [{ id: 'g', name: CASES, items: ['cases', 'caseApi'] }],
+        [{ id: 'g', name: '测试用例', items: ['cases', 'caseApi'] }],
+        [{ id: 'g', name: CASES, items: ['cases', 'caseApi'] }],
+        [
+          { id: 'parent', name: '测试管理', items: [] },
+          { id: 'g', name: CASES, parentId: 'parent', items: ['cases', 'caseApi'] },
+        ],
+        [],
+      ];
+      for (const groups of variants) {
+        assert.deepEqual(syncNavGroups(root, groups).warnings, []);
+        const resolved = resolveContentRoot(root, CASES).abs;
+        assert.equal(fs.readFileSync(path.join(resolved, '功能测试用例', 'a.md'), 'utf8'), 'a');
+        assert.equal(fs.existsSync(path.join(resolved, CASES)), false);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('重复层存在同名文件时保持旧布局与两份内容', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'tb-case-conflict-'));
+    try {
+      const base = path.join(root, CASES);
+      fs.mkdirSync(path.join(base, CASES, '功能测试'), { recursive: true });
+      fs.mkdirSync(path.join(base, '功能测试用例'), { recursive: true });
+      fs.mkdirSync(path.join(base, '功能测试'), { recursive: true });
+      fs.writeFileSync(path.join(base, CASES, '功能测试', 'a.md'), 'old');
+      fs.writeFileSync(path.join(base, '功能测试用例', 'a.md'), 'new');
+      fs.writeFileSync(path.join(base, '功能测试', 'a.md'), 'conflict');
+      const groups = [{ id: 'g_cases', name: CASES, items: ['cases'] }];
+      fs.writeFileSync(path.join(base, '.group.json'), JSON.stringify(groups[0]));
+      assert.match(syncNavGroups(root, groups).warnings.join(), /同名内容/);
+      assert.equal(resolveContentRoot(root, CASES).abs, path.join(base, CASES));
+      assert.equal(fs.readFileSync(path.join(base, CASES, '功能测试', 'a.md'), 'utf8'), 'old');
+      assert.equal(fs.readFileSync(path.join(base, '功能测试用例', 'a.md'), 'utf8'), 'new');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 
   it('待办 / 任务 / 工作汇报的数据目录也跟着分组走', () => {

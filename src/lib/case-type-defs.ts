@@ -1,3 +1,4 @@
+import { normalizeCaseFolder } from '../../builtin/case-directory-contract.mjs';
 /**
  * 用例类型数据结构与默认种子（无 app-config 依赖，避免循环引用）。
  */
@@ -20,25 +21,25 @@ export const DEFAULT_CASE_TYPES: CaseTypeDef[] = [
   {
     id: 'functional',
     label: '功能测试',
-    casesFolder: '功能测试',
+    casesFolder: '功能测试用例',
     templateFolder: '功能测试用例',
   },
   {
     id: 'api',
     label: '接口测试',
-    casesFolder: '接口测试',
+    casesFolder: '接口测试用例',
     templateFolder: '接口测试用例',
   },
   {
     id: 'performance',
     label: '性能测试',
-    casesFolder: '性能测试',
+    casesFolder: '性能测试用例',
     templateFolder: '性能测试用例',
   },
   {
     id: 'automation',
     label: '自动化测试',
-    casesFolder: '自动化测试',
+    casesFolder: '自动化测试用例',
     templateFolder: '自动化测试用例',
   },
 ];
@@ -71,10 +72,12 @@ export function normalizeCaseTypeDef(raw: unknown): CaseTypeDef | null {
   return {
     id,
     label,
-    casesFolder:
+    casesFolder: normalizeCaseFolder(
+      id,
       typeof o.casesFolder === 'string' && o.casesFolder.trim()
         ? o.casesFolder.trim()
         : folders.casesFolder,
+    ),
     templateFolder:
       typeof o.templateFolder === 'string' && o.templateFolder.trim()
         ? o.templateFolder.trim()

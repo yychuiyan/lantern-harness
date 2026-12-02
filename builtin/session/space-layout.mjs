@@ -194,6 +194,17 @@ export function listGroupDirs(spaceDir, maxDepth = MAX_GROUP_DEPTH) {
   return out;
 }
 
+/** 同名分组只包含拆分后的用例菜单时，直接复用用例内容根。 */
+export function isCaseContentGroup(dirName, items) {
+  const caseItems = new Set(['cases', 'caseApi', 'casePerformance', 'caseAutomation', 'caseOther']);
+  return (
+    dirName === '用例管理' &&
+    Array.isArray(items) &&
+    items.length > 0 &&
+    items.every((id) => caseItems.has(id))
+  );
+}
+
 /**
  * 内容根在磁盘上的实际位置：被归进分组文件夹时就在分组里，否则在空间根。
  *
@@ -209,6 +220,18 @@ export function resolveContentRoot(spaceDir, dirName) {
   const root = path.resolve(spaceDir);
   const leaf = path.basename(String(dirName ?? '').trim());
   if (!leaf) return { abs: root, rel: '.', grouped: false };
+  // 拆分后的用例菜单共用一个内容根，同名分组无需再包一层「用例管理」。
+  for (const g of listGroupDirs(root)) {
+    if (path.basename(g.abs) !== leaf) continue;
+    try {
+      const manifest = JSON.parse(fs.readFileSync(path.join(g.abs, GROUP_MANIFEST_FILE), 'utf8'));
+      if (isCaseContentGroup(leaf, manifest.items) && !fs.existsSync(path.join(g.abs, leaf))) {
+        return { abs: g.abs, rel: g.rel, grouped: true };
+      }
+    } catch {
+      /* 旧清单继续按普通分组解析 */
+    }
+  }
   // 分组内优先：空间根上的同名目录可能只是上次铺骨架留下的空壳
   for (const g of listGroupDirs(root)) {
     const abs = path.join(g.abs, leaf);

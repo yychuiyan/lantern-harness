@@ -18,6 +18,7 @@
  *
  * 只认带 `.group.json` 的目录：空间里其它随意建的文件夹不会被误当成菜单分组。
  */
+import { migrateCaseDirectories } from './case-directories.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { DOC_ROOT_DIRS } from '../../lh-plugins/lh-project-docs.mjs';
@@ -39,6 +40,7 @@ import { getDataRoot } from './space-context.mjs';
 import {
   GROUP_MANIFEST_FILE,
   isGroupDir,
+  isCaseContentGroup,
   resolveContentRoot,
   spaceLocalFile,
 } from './space-layout.mjs';
@@ -232,8 +234,11 @@ function dirHasContent(dir) {
  */
 function nestedContentItems(absDir) {
   const out = [];
+  const directCases = isCaseContentGroup(path.basename(absDir), readManifest(absDir)?.items);
   for (const name of safeReaddir(absDir)) {
     if (name.startsWith('.')) continue;
+    // 用例类型的「自动化测试」不是旧版 UI 自动化项目目录。
+    if (directCases && name === UIAUTO_DIR_NAME) continue;
     // 子分组文件夹可能刚好和内容根重名（例如「用例管理」）。
     // 带清单的是分组，不是内容目录；否则父组会把子组的菜单抢走。
     if (readManifest(path.join(absDir, name))) continue;
@@ -641,7 +646,11 @@ function relocateContentDir(spaceDir, dirName, targetAbs, extraSources = [], ski
     // 分组采纳了保留目录名时，来源可能就是分组文件夹本身：不能把它整个搬进自己
     if (skipAbs.has(src)) continue;
     // 目标在来源里面（<分组> → <分组>/<dirName>）：整目录搬会把分组自己拖进去
-    if (target.startsWith(`${src}${path.sep}`)) continue;
+    if (
+      target.startsWith(`${src}${path.sep}`) &&
+      !(dirName === '用例管理' && extraSources.includes(src))
+    )
+      continue;
     let st;
     try {
       st = fs.statSync(src);
@@ -652,6 +661,12 @@ function relocateContentDir(spaceDir, dirName, targetAbs, extraSources = [], ski
 
     fs.mkdirSync(target, { recursive: true });
     for (const name of fs.readdirSync(src)) {
+      if (
+        path.join(src, name) === target ||
+        name === GROUP_MANIFEST_FILE ||
+        isGroupDir(path.join(src, name))
+      )
+        continue;
       const from = path.join(src, name);
       const to = path.join(target, name);
       if (fs.existsSync(to)) {
@@ -739,6 +754,10 @@ export function syncNavGroups(spaceDir, groups) {
   const root = path.resolve(spaceDir);
   fs.mkdirSync(root, { recursive: true });
 
+  const previousCasesRoot = resolveContentRoot(root, '用例管理').abs;
+  const previousCasesDirect =
+    isGroupDir(previousCasesRoot) &&
+    isCaseContentGroup(path.basename(previousCasesRoot), readManifest(previousCasesRoot)?.items);
   const before = new Map();
   for (const g of scanGroupDirs(root)) before.set(g.id, g.rel);
 
@@ -792,7 +811,7 @@ export function syncNavGroups(spaceDir, groups) {
     const oldRel = before.get(g.id) ?? '';
     const oldAbs = oldRel ? path.join(root, oldRel) : '';
     // 采纳保留目录名：先把原来的插件数据目录整份挪进分组文件夹里
-    if (g.adoptItem) adoptReservedDir(root, g.name);
+    if (g.adoptItem && !isCaseContentGroup(g.label, g.items)) adoptReservedDir(root, g.name);
     let name = g.name;
     if (oldRel !== name) {
       const targetAbs = path.join(root, name);
@@ -824,10 +843,13 @@ export function syncNavGroups(spaceDir, groups) {
     // 子分组同样要避开内容根 / 插件数据目录的同名冲突。
     // 例如「测试管理 → 用例管理」应落成「测试管理/用例管理 (分组)」，
     // 否则分组壳会被解析成用例内容根。
-    let name = safeName(g.label);
+    let name = isCaseContentGroup(g.label, g.items) ? g.label : safeName(g.label);
     const targetRel = `${parentNew}/${name}`;
     if (oldRel !== targetRel) {
-      if (fs.existsSync(path.join(parentAbs, name))) name = claimName(parentAbs, name);
+      const target = path.join(parentAbs, name);
+      const reuseCases =
+        isCaseContentGroup(g.label, g.items) && isDir(target) && !isGroupDir(target);
+      if (fs.existsSync(target) && !reuseCases) name = claimName(parentAbs, name);
       if (oldAbs && fs.existsSync(oldAbs)) moveDir(oldAbs, path.join(parentAbs, name));
     }
     fs.mkdirSync(path.join(parentAbs, name), { recursive: true });
@@ -853,12 +875,72 @@ export function syncNavGroups(spaceDir, groups) {
       desiredRel.set(dirName, rel);
     }
   }
+  // 同名用例分组去掉历史重复层；合并前检查冲突，冲突时保持原布局可读。
+  for (const g of wanted) {
+    if (!isCaseContentGroup(g.label, g.items)) continue;
+    const rel = newRel.get(g.id);
+    if (!rel || path.basename(rel) !== '用例管理') continue;
+    const target = path.join(root, rel);
+    const source = path.join(target, '用例管理');
+    const conflicts = [];
+    const inspect = (from, to) => {
+      for (const name of safeReaddir(from)) {
+        const a = path.join(from, name),
+          b = path.join(to, name);
+        if (!fs.existsSync(b)) continue;
+        if (isDir(a) && isDir(b) && !isGroupDir(a) && !isGroupDir(b)) inspect(a, b);
+        else if (name !== '.DS_Store' && name !== '.gitkeep') conflicts.push(name);
+      }
+    };
+    inspect(source, target);
+    if (conflicts.length) {
+      warnings.push(
+        `「${rel}」目录合并存在同名内容，保留原布局：${conflicts.slice(0, 5).join('、')}`,
+      );
+      continue;
+    }
+    const merge = (from, to) => {
+      for (const name of safeReaddir(from)) {
+        const a = path.join(from, name),
+          b = path.join(to, name);
+        if (!fs.existsSync(b)) fs.renameSync(a, b);
+        else if (isDir(a) && isDir(b)) merge(a, b);
+        else fs.rmSync(a); // 仅忽略的系统占位文件
+      }
+      if (isDir(from) && safeReaddir(from).length === 0) fs.rmdirSync(from);
+    };
+    merge(source, target);
+  }
   const liveGroupAbs = new Set([...newRel.values()].map((rel) => path.resolve(root, rel)));
   const itemDirNames = new Set(ITEM_DIR_NAMES.values());
   for (const dirName of itemDirNames) {
     const groupRel = desiredRel.get(dirName);
-    const targetAbs = groupRel ? path.join(root, groupRel, dirName) : path.join(root, dirName);
-    const out = relocateContentDir(root, dirName, targetAbs, [], liveGroupAbs);
+    const directCases =
+      dirName === '用例管理' &&
+      wanted.some(
+        (g) =>
+          newRel.get(g.id) === groupRel &&
+          isCaseContentGroup(g.label, g.items) &&
+          path.basename(groupRel) === dirName &&
+          !isDir(path.join(root, groupRel, dirName)),
+      );
+    const targetAbs = groupRel
+      ? path.join(root, groupRel, ...(directCases ? [] : [dirName]))
+      : path.join(root, dirName);
+    const extra = [];
+    if (dirName === '用例管理' && previousCasesDirect) {
+      let source = previousCasesRoot;
+      for (const [id, oldRel] of [...before].sort((a, b) => b[1].length - a[1].length)) {
+        if (path.join(root, oldRel) !== previousCasesRoot) continue;
+        const nextRel = newRel.get(id);
+        if (nextRel) source = path.join(root, nextRel);
+        break;
+      }
+      if (source !== targetAbs) extra.push(source);
+    }
+    const skip = new Set(liveGroupAbs);
+    for (const source of extra) skip.delete(source);
+    const out = relocateContentDir(root, dirName, targetAbs, extra, skip);
     if (out.conflicted.length) {
       warnings.push(
         `「${dirName}」里已有同名内容，未覆盖：${out.conflicted.slice(0, 5).join('、')}`,
@@ -935,6 +1017,10 @@ export function syncNavGroups(spaceDir, groups) {
     }
   }
 
+  const caseItems = wanted
+    .flatMap((g) => g.items)
+    .filter((id) => ['cases', 'caseApi', 'casePerformance', 'caseAutomation'].includes(id));
+  if (caseItems.length) warnings.push(...migrateCaseDirectories(root, caseItems).warnings);
   return { groups: scanNavGroups(root).groups, warnings };
 }
 

@@ -363,13 +363,13 @@ test('真实 HTTP 与 MCP 生成、校验、入库、审查和计划共用资产
     assert.equal(checked.coverage.TP.rate, 100);
     const saved = await call('lantern_case_generation_save', payload);
     assert.equal(saved.executable, true);
-    assert.match(saved.path, /^功能测试\//);
+    assert.match(saved.path, /^功能测试用例\//);
     const apiContext = await call('lantern_case_generation_context', {
       analysisId: 'ra_mcp',
       caseType: 'api',
     });
     assert.equal(apiContext.caseType.id, 'api');
-    assert.equal(apiContext.caseType.casesFolder, '接口测试');
+    assert.equal(apiContext.caseType.casesFolder, '接口测试用例');
     assert.match(apiContext.skill, /接口用例/);
     assert.equal(apiContext.template.id, '接口测试用例/接口测试用例模板.csv');
     const apiHeaders = apiContext.headers as string[];
@@ -397,14 +397,14 @@ test('真实 HTTP 与 MCP 生成、校验、入库、审查和计划共用资产
         ),
       ],
     });
-    assert.match(apiSaved.path, /^接口测试\//);
+    assert.match(apiSaved.path, /^接口测试用例\//);
     const performanceContext = await call('lantern_case_generation_context', {
       analysisId: 'ra_mcp',
       caseType: 'performance',
     });
     assert.equal(performanceContext.caseType.id, 'performance');
     assert.match(performanceContext.skill, /性能用例/);
-    assert.equal(performanceContext.outputContract.folder, '性能测试');
+    assert.equal(performanceContext.outputContract.folder, '性能测试用例');
     const detail = await call('lantern_case_execution_cases', { casePath: saved.path });
     assert.equal(detail.document.cases[0].status, '待验证');
     const review = await call('lantern_case_review_context', { casePath: saved.path });

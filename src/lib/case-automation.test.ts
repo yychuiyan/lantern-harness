@@ -621,7 +621,12 @@ describe('功能用例转 UI 自动化', () => {
     );
     assert.equal(fs.existsSync(path.join(projectDir, 'tests', 'iteration', 'v1.0.spec.ts')), false);
     fs.writeFileSync(path.join(projectDir, 'auth', 'clerk.json'), '{"cookies":[],"origins":[]}');
-    const conflictingTarget = path.join(root, '用例管理', '自动化测试', '工单_自动化测试用例.md');
+    const conflictingTarget = path.join(
+      root,
+      '用例管理',
+      '自动化测试用例',
+      '工单_自动化测试用例.md',
+    );
     fs.mkdirSync(conflictingTarget, { recursive: true });
     await assert.rejects(
       () =>

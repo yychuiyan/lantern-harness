@@ -19,19 +19,19 @@ const KINDS = {
   functional: {
     label: '功能测试报告',
     reportFolder: '功能测试报告',
-    caseFolders: ['功能测试'],
+    caseFolders: ['功能测试用例', '功能测试'],
     dimensions: ['功能测试用例', '测试报告', '缺陷统计'],
   },
   api: {
     label: '接口测试报告',
     reportFolder: '接口测试报告',
-    caseFolders: ['接口测试'],
+    caseFolders: ['接口测试用例', '接口测试'],
     dimensions: ['接口测试用例', '测试报告', '缺陷统计'],
   },
   perf: {
     label: '性能测试报告',
     reportFolder: '性能测试报告',
-    caseFolders: ['性能测试'],
+    caseFolders: ['性能测试用例', '性能测试'],
     dimensions: ['性能测试用例', '测试报告', '缺陷统计'],
   },
 };

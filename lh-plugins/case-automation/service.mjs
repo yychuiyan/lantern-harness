@@ -543,7 +543,7 @@ function automationFileName(casePath) {
 }
 
 async function automationFileTarget(root, sourcePath) {
-  const dir = path.join(resolveContentRoot(root, '用例管理').abs, '自动化测试');
+  const dir = path.join(resolveContentRoot(root, '用例管理').abs, '自动化测试用例');
   fs.mkdirSync(dir, { recursive: true });
   const baseName = automationFileName(sourcePath);
   const preferred = path.join(dir, baseName);

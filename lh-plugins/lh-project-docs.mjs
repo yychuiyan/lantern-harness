@@ -7,6 +7,7 @@
  * - knowledge/    → `/__tb_knowledge`（界面：知识库管理）
  * 支持 list / mkdir / rename / upload / read / delete（进系统废纸篓，非空目录拒绝）/ open；路径不得逃出根目录。
  */
+import { migrateCaseDirectories } from '../builtin/session/case-directories.mjs';
 import { execFile } from 'node:child_process';
 import { migratedPromptPath, migrateSpaceSkills } from '../builtin/session/space-skills.mjs';
 import fs from 'node:fs';
@@ -256,6 +257,7 @@ function createDocsPlugin(opts) {
         // 插件没启用就不铺目录：读不到内容即可，别在数据空间里留下空文件夹
         if (isContentRootEnabled(projectRoot, dirName)) {
           ensureRoot(absRoot, onReady, readyFlag);
+          if (dirName === '用例管理') migrateCaseDirectories(projectRoot);
         }
         return absRoot;
       };

@@ -2,6 +2,7 @@
  * 用例生成 MCP 上下文：按 caseType 解析技能、模板和目录，并自动关联
  * 需求拆解 XMind 与多个业务地图系统。所有内容只读，不修改业务数据。
  */
+import { normalizeCaseFolder } from '../builtin/case-directory-contract.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -22,18 +23,23 @@ import { reqAnalysisStorePath, reqDocsDir } from './lh-req-analysis.mjs';
 import { isPluginOnInSpace, readPluginPrompt } from './plugin-prompts.mjs';
 
 const BUILTIN_CASE_TYPES = [
-  { id: 'functional', label: '功能测试', casesFolder: '功能测试', templateFolder: '功能测试用例' },
-  { id: 'api', label: '接口测试', casesFolder: '接口测试', templateFolder: '接口测试用例' },
+  {
+    id: 'functional',
+    label: '功能测试',
+    casesFolder: '功能测试用例',
+    templateFolder: '功能测试用例',
+  },
+  { id: 'api', label: '接口测试', casesFolder: '接口测试用例', templateFolder: '接口测试用例' },
   {
     id: 'performance',
     label: '性能测试',
-    casesFolder: '性能测试',
+    casesFolder: '性能测试用例',
     templateFolder: '性能测试用例',
   },
   {
     id: 'automation',
     label: '自动化测试',
-    casesFolder: '自动化测试',
+    casesFolder: '自动化测试用例',
     templateFolder: '自动化测试用例',
   },
 ];
@@ -178,7 +184,10 @@ function normalizeCaseTypeDef(raw, index = 0) {
   return {
     id: text(raw.id, 80) || fallback.id,
     label,
-    casesFolder: text(raw.casesFolder, 120) || label,
+    casesFolder: normalizeCaseFolder(
+      text(raw.id, 80) || fallback.id,
+      text(raw.casesFolder, 120) || label,
+    ),
     templateFolder: text(raw.templateFolder, 120) || `${label}用例`,
     promptPath: text(raw.promptPath, 500),
   };
