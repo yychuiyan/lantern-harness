@@ -15,6 +15,7 @@ import { showToast } from './Toast';
 import { fetchModels } from '../../lib/llm';
 import { getCachedAppConfig } from '../../lib/app-config';
 import ConfirmDialog from './ConfirmDialog';
+import OverflowHint from './OverflowHint';
 import LocalDeployGuideLink from './LocalDeployGuideLink';
 import {
   OPEN_SETTINGS_EVENT,
@@ -717,8 +718,8 @@ export default function SettingsDialog() {
                 </button>
               </div>
 
-              <div className="flex-1 min-h-0 flex">
-                <aside className="w-38 shrink-0 border-r border-stone-100 bg-[#f4f5f7] py-3 px-2 space-y-0.5">
+              <div className="flex-1 min-h-0 flex flex-col sm:flex-row">
+                <aside className="flex w-full shrink-0 gap-1 overflow-x-auto border-b border-stone-100 bg-[#f4f5f7] px-2 py-2 sm:block sm:w-38 sm:space-y-0.5 sm:overflow-visible sm:border-b-0 sm:border-r sm:py-3">
                   {nav.map((item) => {
                     const active = tab === item.id;
                     return (
@@ -729,7 +730,7 @@ export default function SettingsDialog() {
                           setTab(item.id);
                           if (item.id === 'model') setEditingId(null);
                         }}
-                        className={`w-full flex items-center gap-2 px-3 py-2.5 rounded-lg text-sm transition-colors ${
+                        className={`flex shrink-0 items-center gap-2 whitespace-nowrap px-3 py-2.5 rounded-lg text-sm transition-colors sm:w-full ${
                           active
                             ? 'bg-[#e8f0fe] text-[#4176e6] font-medium'
                             : 'text-stone-600 hover:bg-white/70 hover:text-stone-800'
@@ -897,8 +898,8 @@ export default function SettingsDialog() {
                         />
                       </div>
                       <div className="shrink-0 px-6 py-3 border-t border-stone-100">
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="min-w-0 flex flex-1 items-center gap-2">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="min-w-0 flex w-full flex-none flex-wrap items-center gap-2 sm:w-auto sm:flex-1 sm:flex-nowrap">
                             <span className="text-sm text-stone-700 whitespace-nowrap">
                               {t('settings.platformVersion', undefined, lang)}
                             </span>
@@ -915,17 +916,17 @@ export default function SettingsDialog() {
                             ) : null}
                             {updateNote ? (
                               <span
-                                className="inline-flex h-8 min-w-0 flex-1 items-center"
-                                title={updateNote}
+                                className="inline-flex h-8 min-w-0 flex-1 basis-full items-center sm:basis-auto"
+                                aria-live="polite"
                               >
-                                <span
-                                  className={`truncate text-[11px] ${
+                                <OverflowHint
+                                  text={updateNote}
+                                  displayText={updateNote.split('\n')[0]}
+                                  zIndex={220}
+                                  className={`block min-w-0 truncate text-[11px] ${
                                     updateProblem ? 'text-red-500' : 'text-stone-400'
                                   }`}
-                                  aria-live="polite"
-                                >
-                                  {updateNote}
-                                </span>
+                                />
                               </span>
                             ) : null}
                           </div>
@@ -978,10 +979,50 @@ export default function SettingsDialog() {
                             )}
                           </div>
                         </div>
-                        {updateProblem && updateInfo?.logPath ? (
-                          <div className="mt-0.5 text-[11px] leading-relaxed text-stone-400 break-all">
-                            {t('settings.updateLog', { path: updateInfo.logPath }, lang)}
-                          </div>
+                        {updateProblem ? (
+                          <details className="mt-2 text-xs text-stone-600">
+                            <summary className="cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-[#4176e6]">
+                              {lang === 'en' ? 'View update error details' : '查看更新错误详情'}
+                            </summary>
+                            <div className="mt-2 space-y-2">
+                              <pre
+                                tabIndex={0}
+                                className="max-h-40 overflow-auto whitespace-pre-wrap break-all rounded-lg bg-stone-100 p-3 text-[11px] leading-relaxed select-text"
+                              >
+                                {updateProblem}
+                              </pre>
+                              {updateInfo?.logPath ? (
+                                <p className="text-[11px] leading-relaxed text-stone-500 break-all select-text">
+                                  {t('settings.updateLog', { path: updateInfo.logPath }, lang)}
+                                </p>
+                              ) : null}
+                              <button
+                                type="button"
+                                className="tw-btn text-xs"
+                                onClick={() => {
+                                  const text = [updateProblem, updateInfo?.logPath]
+                                    .filter(Boolean)
+                                    .join('\n');
+                                  void navigator.clipboard.writeText(text).then(
+                                    () =>
+                                      showToast(
+                                        lang === 'en' ? 'Error details copied' : '已复制错误详情',
+                                        'success',
+                                      ),
+                                    () =>
+                                      showToast(
+                                        lang === 'en'
+                                          ? 'Copy failed; select the text to copy'
+                                          : '复制失败，请选中文字复制',
+                                        'error',
+                                      ),
+                                  );
+                                }}
+                              >
+                                {lang === 'en' ? 'Copy error details' : '复制错误详情'}
+                              </button>
+                            </div>
+                          </details>
                         ) : null}
                       </div>
                     </div>

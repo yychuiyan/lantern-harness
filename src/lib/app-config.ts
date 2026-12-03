@@ -5,6 +5,8 @@
  * - 静态站：空间项回退 space-scoped localStorage；模型 / Key 用未加空间前缀的键
  * - 模型：多提供商列表，activeId 为当前使用的一项
  */
+import { fetchLocalStartupRead } from './local-startup-read';
+
 import type {
   AccessLevel,
   GeneralPrefs,
@@ -411,7 +413,7 @@ export function listModelProviders(): ModelProvider[] {
  */
 export async function hydrateAppConfig(): Promise<AppFileConfig> {
   try {
-    const res = await fetch(CONFIG_API, { signal: AbortSignal.timeout(2000) });
+    const res = await fetchLocalStartupRead(CONFIG_API, 2000);
     if (res.ok) {
       const data = (await res.json()) as {
         config?: Partial<AppFileConfig>;

@@ -3,6 +3,7 @@
  * DocsRoot 为英文逻辑 id；磁盘英文目录、界面中文见 doc-roots.ts。
  * 仅 npm run dev / 本地一体服务可写。
  */
+import { fetchLocalStartupRead } from './local-startup-read';
 
 export type DocsRoot = 'requirements' | 'cases' | 'templates' | 'testReports' | 'knowledge';
 
@@ -50,9 +51,7 @@ async function postJson<T>(
 
 export async function fetchDocsHealth(root: DocsRoot): Promise<boolean> {
   try {
-    const res = await fetch(`${prefixOf(root)}/health`, {
-      signal: AbortSignal.timeout(1500),
-    });
+    const res = await fetchLocalStartupRead(`${prefixOf(root)}/health`);
     return res.ok;
   } catch {
     return false;
@@ -78,7 +77,7 @@ export function isOfficeLockFile(name: string): boolean {
 export async function fetchDocsTree(
   root: DocsRoot,
 ): Promise<{ tree: DocsTreeNode[]; totalFiles: number }> {
-  const res = await fetch(`${prefixOf(root)}/tree`, { signal: AbortSignal.timeout(3000) });
+  const res = await fetchLocalStartupRead(`${prefixOf(root)}/tree`, 3000);
   const data = (await res.json()) as {
     ok?: boolean;
     tree?: DocsTreeNode[];

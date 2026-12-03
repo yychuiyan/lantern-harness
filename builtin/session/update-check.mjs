@@ -16,6 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import { spawnSync } from 'node:child_process';
+import { runPackageManagerSync } from './package-manager-process.mjs';
 
 import { getUserConfigDir } from '../../cli/user-config.mjs';
 
@@ -80,10 +81,7 @@ let packageManagerCache = '';
  * 此时退避到 npm，否则用户会装不上（npm 随 Node 一起安装，必然可用）。
  */
 export function isPnpmGlobalReady() {
-  const probe = spawnSync('pnpm', ['bin', '-g'], {
-    stdio: 'ignore',
-    shell: process.platform === 'win32',
-  });
+  const probe = runPackageManagerSync('pnpm', ['bin', '-g'], { stdio: 'ignore' });
   return !probe.error && probe.status === 0;
 }
 
@@ -97,10 +95,11 @@ export function resolvePackageManager() {
 }
 
 function runCapture(cmd, args) {
-  const r = spawnSync(cmd, args, {
-    encoding: 'utf8',
-    shell: process.platform === 'win32',
-  });
+  const options = { encoding: 'utf8', windowsHide: true };
+  const r =
+    cmd === 'npm' || cmd === 'pnpm'
+      ? runPackageManagerSync(cmd, args, options)
+      : spawnSync(cmd, args, options);
   if (r.error || r.status !== 0) return '';
   return String(r.stdout ?? '').trim();
 }

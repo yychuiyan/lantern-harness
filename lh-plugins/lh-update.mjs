@@ -14,7 +14,7 @@ import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-import { isPidAlive, loadRunState } from '../cli/user-config.mjs';
+import { ensureLogFile, isPidAlive, loadRunState } from '../cli/user-config.mjs';
 import {
   detachedCwd,
   detectInstallMode,
@@ -78,11 +78,21 @@ function runsThisProcess() {
 function spawnUpdate(version) {
   const args = [CLI_PATH, 'update'];
   if (version) args.push(version);
-  const child = spawn(process.execPath, args, {
-    detached: true,
-    stdio: 'ignore',
-    cwd: detachedCwd(),
-    env: { ...process.env, LANTERN_UPDATE_FROM_UI: '1' },
+  const out = fs.openSync(ensureLogFile(), 'a');
+  let child;
+  try {
+    child = spawn(process.execPath, args, {
+      detached: true,
+      windowsHide: true,
+      stdio: ['ignore', out, out],
+      cwd: detachedCwd(),
+      env: { ...process.env, LANTERN_UPDATE_FROM_UI: '1' },
+    });
+  } finally {
+    fs.closeSync(out);
+  }
+  child.on('error', (error) => {
+    writeUpdateStatus({ phase: 'failed', error: `无法启动更新进程：${error.message}` });
   });
   child.unref();
   return child.pid ?? 0;

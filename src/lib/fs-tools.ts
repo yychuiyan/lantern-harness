@@ -1,6 +1,8 @@
 /**
  * 本地工作区文件工具（仅 npm run dev + /__tb_fs）。
  */
+import { fetchLocalStartupRead } from './local-startup-read';
+
 import type { AccessLevel } from './settings';
 
 const API = '/__tb_fs';
@@ -312,7 +314,7 @@ export function fsToolsForAccess(access: AccessLevel) {
 
 export async function fetchFsHealth(): Promise<FsHealth | null> {
   try {
-    const res = await fetch(`${API}/health`, { signal: AbortSignal.timeout(1500) });
+    const res = await fetchLocalStartupRead(`${API}/health`);
     if (!res.ok) return null;
     return (await res.json()) as FsHealth;
   } catch {
@@ -322,7 +324,7 @@ export async function fetchFsHealth(): Promise<FsHealth | null> {
 
 export async function fetchWorkspace(): Promise<WorkspaceInfo | null> {
   try {
-    const res = await fetch(`${API}/workspace`, { signal: AbortSignal.timeout(1500) });
+    const res = await fetchLocalStartupRead(`${API}/workspace`);
     if (!res.ok) return null;
     const data = (await res.json()) as WorkspaceInfo;
     return {

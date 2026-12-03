@@ -5,6 +5,10 @@
  * 用法见 `lantern help`。
  */
 import { spawn, spawnSync } from 'node:child_process';
+import {
+  installFailureDetail,
+  runPackageManagerSync,
+} from '../builtin/session/package-manager-process.mjs';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,7 +25,6 @@ import {
   detachedCwd,
   detectInstallMode,
   proxyEnv,
-  resolveGlobalCli,
   resolveGlobalRoot,
   resolvePackageManager,
   writeUpdateStatus,
@@ -113,9 +116,8 @@ function installGlobalCli() {
   const pm = getPackageManager();
   console.log('');
   console.log('正在安装全局命令 lantern');
-  const r = spawnSync(pm, pmGlobalArgs(pm, 'install', PKG_NAME), {
+  const r = runPackageManagerSync(pm, pmGlobalArgs(pm, 'install', PKG_NAME), {
     stdio: 'inherit',
-    shell: process.platform === 'win32',
   });
   if (r.status !== 0) {
     console.error('');
@@ -423,6 +425,7 @@ function cmdStart({ foreground = false, dir = null, soft = false, port = null } 
   if (requestedPort) childArgs.push('--port', String(requestedPort));
   const child = spawn(process.execPath, childArgs, {
     detached: true,
+    windowsHide: true,
     stdio: ['ignore', out, out],
     env: { ...process.env },
     cwd: PKG_ROOT,
@@ -567,7 +570,7 @@ function cmdOpen() {
   let r;
   if (platform === 'darwin') r = spawnSync('open', [url], { stdio: 'inherit' });
   else if (platform === 'win32')
-    r = spawnSync('cmd', ['/c', 'start', '', url], { stdio: 'inherit' });
+    r = spawnSync('cmd', ['/c', 'start', '', url], { stdio: 'inherit', windowsHide: true });
   else r = spawnSync('xdg-open', [url], { stdio: 'inherit' });
   if (r.status !== 0) {
     console.error(`无法自动打开浏览器，请手动访问：${url}`);
@@ -650,9 +653,8 @@ function cmdVersion() {
 
 function cmdList() {
   const pm = getPackageManager();
-  const r = spawnSync(pm, pmGlobalArgs(pm, 'list', PKG_NAME), {
+  const r = runPackageManagerSync(pm, pmGlobalArgs(pm, 'list', PKG_NAME), {
     encoding: 'utf8',
-    shell: process.platform === 'win32',
   });
   if (r.status !== 0) {
     console.error(r.stderr || r.stdout || '无法查询版本列表');
@@ -693,22 +695,30 @@ function cmdUpdate(version) {
     cmdStop();
   }
 
-  const r = spawnSync(pm, pmGlobalArgs(pm, 'install', spec), {
-    stdio: 'inherit',
-    // 从临时目录执行：Windows 上 cwd 在包目录里会锁住要被替换的文件
-    cwd: detachedCwd(),
-    // npm/pnpm 不读系统代理；把探测到的代理传下去，否则国内网络装不动
-    env: { ...process.env, ...proxyEnv() },
-    shell: process.platform === 'win32',
-  });
+  const logPath = ensureLogFile();
+  const background = process.env.LANTERN_UPDATE_FROM_UI === '1';
+  const out = background ? fs.openSync(logPath, 'a') : null;
+  const logStart = fs.statSync(logPath).size;
+  let r;
+  try {
+    r = runPackageManagerSync(pm, pmGlobalArgs(pm, 'install', spec), {
+      stdio: background ? ['ignore', out, out] : 'inherit',
+      // Windows 上 cwd 在包目录里会锁住要被替换的文件。
+      cwd: detachedCwd(),
+      env: { ...process.env, ...proxyEnv() },
+    });
+  } finally {
+    if (out !== null) fs.closeSync(out);
+  }
   const code = r.status === null ? 1 : r.status;
   if (code !== 0) {
-    console.error('更新失败。');
+    const detail = installFailureDetail(r, logPath, logStart);
+    console.error('更新失败。', detail);
     writeUpdateStatus({
       phase: 'failed',
       from,
       to: version || '',
-      error: `全局安装失败（${pm} 退出码 ${code}），可查看日志：${updateLogHint()}`,
+      error: `全局安装失败（${pm} 退出码 ${code}）${detail ? `\n${detail}` : ''}\n日志：${updateLogHint()}`,
     });
     if (running) {
       console.log('正在用更新前的版本恢复启动 …');
@@ -743,8 +753,8 @@ function cmdUpdate(version) {
 
   if (mode === 'npx') {
     // npx 的临时副本仍是旧的，重启必须走刚装好的全局命令
-    const globalCli = resolveGlobalCli(pm);
-    if (!globalCli) {
+    const globalEntry = globalRoot ? path.join(globalRoot, PKG_NAME, 'cli', 'lantern.mjs') : '';
+    if (!globalEntry || !fs.existsSync(globalEntry)) {
       writeUpdateStatus({
         phase: 'failed',
         from,
@@ -760,12 +770,12 @@ function cmdUpdate(version) {
     const args = ['web', '--foreground'];
     if (spacesRoot) args.push('--dir', spacesRoot);
     if (restartPort) args.push('--port', String(restartPort));
-    const child = spawn(globalCli, args, {
+    const child = spawn(process.execPath, [globalEntry, ...args], {
       detached: true,
+      windowsHide: true,
       stdio: ['ignore', out, out],
       env: { ...process.env, ...proxyEnv() },
       cwd: detachedCwd(),
-      shell: process.platform === 'win32',
     });
     child.unref();
     fs.closeSync(out);
@@ -1072,9 +1082,8 @@ async function cmdSpaceAsync(args, flags) {
 function cmdUninstall() {
   const pm = getPackageManager();
   console.log(`正在卸载全局包 ${PKG_NAME}（数据空间与配置保留）…`);
-  const r = spawnSync(pm, pmGlobalArgs(pm, 'uninstall', PKG_NAME), {
+  const r = runPackageManagerSync(pm, pmGlobalArgs(pm, 'uninstall', PKG_NAME), {
     stdio: 'inherit',
-    shell: process.platform === 'win32',
   });
   process.exit(r.status === null ? 1 : r.status);
 }
