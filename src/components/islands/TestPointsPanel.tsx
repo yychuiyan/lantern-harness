@@ -327,7 +327,7 @@ export default function TestPointsPanel({
   onJumpToRequirement,
 }: {
   doc: ReqAnalysisDoc;
-  /** Ideal 表行标题；有则按行归组，否则退回按故事标题 */
+  /** Ideal 表行标题；缺省时按已保存的需求父节点归组 */
   idealTitles?: string[];
   generating: boolean;
   busy: boolean;
@@ -340,11 +340,9 @@ export default function TestPointsPanel({
   const [view, setView] = useState<PanelView>(() => readViewPref(TP_VIEW_PREF, TP_VIEWS, 'map'));
   const report = doc.testPoints;
   const stats = countTestPoints(report);
-  /** 有来源但行标题还没到：先别按故事归组渲染，避免刷新时结构跳变闪一下 */
-  const titlesPending = Boolean(doc.sourcePath) && idealTitles.length === 0;
   const reqCount = useMemo(
-    () => (titlesPending ? 0 : groupTestPointsByRequirement(doc, idealTitles).length),
-    [doc, idealTitles, titlesPending],
+    () => groupTestPointsByRequirement(doc, idealTitles).length,
+    [doc, idealTitles],
   );
 
   const setViewPref = (next: PanelView) => {
@@ -426,15 +424,7 @@ export default function TestPointsPanel({
         </span>
       </div>
 
-      {titlesPending ? (
-        <div
-          className="flex items-center justify-center gap-2 rounded-xl border border-dashed border-stone-200 py-16 text-xs text-stone-400"
-          aria-busy="true"
-        >
-          <span className="tw-lib-spin" aria-hidden="true" />
-          正在按需求文档行整理…
-        </div>
-      ) : view === 'map' ? (
+      {view === 'map' ? (
         <MindMap doc={doc} idealTitles={idealTitles} onJumpToRequirement={onJumpToRequirement} />
       ) : (
         <PointList doc={doc} idealTitles={idealTitles} onJumpToRequirement={onJumpToRequirement} />

@@ -287,15 +287,19 @@ function freezeHeaderRow(sheet) {
 
 /**
  * SheetJS 写出的 workbook 没有换行和下拉样式；保存后补同模板体验。
- * 数据行不写固定高度，让 Excel 按 wrapText 内容自适应。
+ * 按最终列宽和可见单元格内容计算数据行高，不依赖客户端打开时重新排版。
  */
 export async function polishCaseWorkbook(buffer, headers) {
+  const XLSX = await import('xlsx');
+  const sourceBook = XLSX.read(buffer, { type: 'buffer', cellStyles: true });
   const zip = await JSZip.loadAsync(buffer);
   const stylesFile = zip.file('xl/styles.xml');
   let wrapXf = 1;
   let headerXf = 1;
+  let bodyFontSize = 12;
   if (stylesFile) {
     let styles = await stylesFile.async('string');
+    bodyFontSize = Number(styles.match(/<font\b[^>]*>[\s\S]*?<sz\b[^>]*val="([\d.]+)"/)?.[1]) || 12;
     styles = styles
       .replace(/<fonts([^>]*)count="(\d+)"/, (_, attrs, count) => {
         return `<fonts${attrs}count="${Number(count) + 1}"`;
@@ -321,13 +325,74 @@ export async function polishCaseWorkbook(buffer, headers) {
   }
 
   const validations = dataValidationsXml(headers);
-  for (const sheetPath of Object.keys(zip.files).filter((name) =>
+  const sheetPaths = Object.keys(zip.files).filter((name) =>
     /^xl\/worksheets\/sheet\d+\.xml$/.test(name),
-  )) {
+  );
+  for (const [sheetIndex, sheetPath] of sheetPaths.entries()) {
     const sheetFile = zip.file(sheetPath);
     if (!sheetFile) continue;
     let sheet = await sheetFile.async('string');
     sheet = freezeHeaderRow(sheet);
+    // 追溯列供覆盖校验和内部关联使用，业务表格默认不展示技术编号。
+    const traceColumns = headers.flatMap((header, i) =>
+      /^(引用需求点|关联需求点|reqcite)$/i.test(String(header).trim()) ? [i + 1] : [],
+    );
+    const submoduleColumns = headers.flatMap((header, i) =>
+      /^(子模块|测试分项目)$/.test(String(header).trim()) ? [i + 1] : [],
+    );
+    const remarkColumns = headers.flatMap((header, i) =>
+      /^备注$/.test(String(header).trim()) ? [i + 1] : [],
+    );
+    const sizedColumns = [
+      ...new Set([...traceColumns, ...submoduleColumns, ...remarkColumns]),
+    ].sort((a, b) => a - b);
+    if (sizedColumns.length) {
+      if (sheet.includes('<cols>')) {
+        sheet = sheet.replace(/<col\b([^>]*?)\/>/g, (original, attrs) => {
+          const min = Number(/\bmin="(\d+)"/.exec(attrs)?.[1]);
+          const max = Number(/\bmax="(\d+)"/.exec(attrs)?.[1]);
+          const targets = sizedColumns.filter((col) => col >= min && col <= max);
+          if (!targets.length) return original;
+          const rest = attrs.replace(/\s(?:min|max)="[^"]*"/g, '');
+          const parts = [];
+          let start = min;
+          for (const col of targets) {
+            if (start < col) parts.push(`<col min="${start}" max="${col - 1}"${rest}/>`);
+            let special = rest;
+            if (submoduleColumns.includes(col) || remarkColumns.includes(col)) {
+              special =
+                special.replace(/\s(?:width|customWidth)="[^"]*"/g, '') +
+                ` width="${submoduleColumns.includes(col) ? 56 : 48}" customWidth="1"`;
+            }
+            if (traceColumns.includes(col)) {
+              special = special.replace(/\s+hidden="[^"]*"/g, '') + ' hidden="1"';
+            }
+            parts.push(`<col min="${col}" max="${col}"${special}/>`);
+            start = col + 1;
+          }
+          if (start <= max) parts.push(`<col min="${start}" max="${max}"${rest}/>`);
+          return parts.join('');
+        });
+      } else {
+        const cols = sizedColumns
+          .map(
+            (col) =>
+              `<col min="${col}" max="${col}"${submoduleColumns.includes(col) ? ' width="56" customWidth="1"' : remarkColumns.includes(col) ? ' width="48" customWidth="1"' : ''}${traceColumns.includes(col) ? ' hidden="1"' : ''}/>`,
+          )
+          .join('');
+        sheet = sheet.replace('<sheetData', `<cols>${cols}</cols><sheetData`);
+      }
+    }
+    const sourceSheet = sourceBook.Sheets[sourceBook.SheetNames[sheetIndex]];
+    const columnLayout = new Map();
+    for (const match of sheet.matchAll(/<col\b([^>]*?)\/>/g)) {
+      const attrs = match[1];
+      const min = Number(/\bmin="(\d+)"/.exec(attrs)?.[1]);
+      const max = Number(/\bmax="(\d+)"/.exec(attrs)?.[1]);
+      const width = Number(/\bwidth="([\d.]+)"/.exec(attrs)?.[1]) || 12;
+      const hidden = /\bhidden="1"/.test(attrs);
+      for (let col = min; col <= max; col++) columnLayout.set(col, { width, hidden });
+    }
     sheet = sheet.replace(/<c\b([^>]*)>/g, (full, attrs) => {
       const row = Number(/\br="([A-Z]+)(\d+)"/.exec(attrs)?.[2] || 0);
       if (row === 1) {
@@ -342,9 +407,28 @@ export async function polishCaseWorkbook(buffer, headers) {
     });
     sheet = sheet.replace(/<row r="(\d+)"([^>]*)>/g, (_full, row, attrs) => {
       const clean = attrs.replace(/\s(?:ht|customHeight)="[^"]*"/g, '');
-      return Number(row) === 1
-        ? `<row r="${row}" ht="30" customHeight="1"${clean}>`
-        : `<row r="${row}"${clean}>`;
+      if (Number(row) === 1) return `<row r="${row}" ht="30" customHeight="1"${clean}>`;
+      let lines = 1;
+      for (let col = 1; col <= headers.length; col++) {
+        const layout = columnLayout.get(col) || { width: 12, hidden: false };
+        if (layout.hidden) continue;
+        const cell = sourceSheet?.[`${XLSX.utils.encode_col(col - 1)}${row}`];
+        const value = String(cell?.w ?? cell?.v ?? '');
+        // 列宽按默认英文字宽计；中日韩字符占约一个字号，保留换行和单元格边距。
+        const available = Math.max(bodyFontSize, (layout.width * 7 - 10) * 0.75 * 0.9);
+        const wrapped = value.split(/\r?\n/).reduce((total, line) => {
+          const size = [...line].reduce(
+            (sum, char) =>
+              sum +
+              bodyFontSize * (/[\u2e80-\uffff]/u.test(char) ? 1 : /[MW@]/.test(char) ? 0.9 : 0.55),
+            0,
+          );
+          return total + Math.max(1, Math.ceil(size / available));
+        }, 0);
+        lines = Math.max(lines, wrapped);
+      }
+      const height = Math.min(409, Math.ceil(lines * bodyFontSize * 1.35 + 6));
+      return `<row r="${row}" ht="${height}" customHeight="1"${clean}>`;
     });
     if (validations && !sheet.includes('<dataValidations')) {
       if (sheet.includes('<ignoredErrors')) {

@@ -86,9 +86,12 @@ export default function CaseSetupWindow() {
       window.history.replaceState(null, '', `#${next.setupId}`);
       completed.current = next.status !== 'pending';
       setResult(next);
-      if (next.setup) {
+      if (next.setup && next.status === 'pending') {
         setInitial(initialConfig(next.setup));
         setOpen(true);
+      } else {
+        setInitial(null);
+        setOpen(false);
       }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason));
@@ -117,7 +120,7 @@ export default function CaseSetupWindow() {
     }
   }
   return (
-    <div className="mx-auto max-w-3xl px-5 py-10">
+    <div className="case-setup-page mx-auto max-w-6xl px-5 py-8">
       <h1 className="tw-page-title">确认用例生成配置</h1>
       <p className="tw-page-desc mt-2">选择本次需求来源与覆盖范围，确认后返回聊天继续生成用例。</p>
       <div className="mt-6 space-y-4" aria-live="polite">
@@ -128,7 +131,7 @@ export default function CaseSetupWindow() {
           </p>
         )}
         {result?.status === 'confirmed' && (
-          <p role="status">配置已确认。请返回聊天回复“配置已完成”，继续生成用例。</p>
+          <p role="status">配置已确认，可以返回聊天继续生成用例，无需重复确认配置。</p>
         )}
         {result?.status === 'cancelled' && <p>配置已取消，未生成用例。</p>}
         {result?.setup?.warnings.map((warning) => (
@@ -150,7 +153,6 @@ export default function CaseSetupWindow() {
             重新创建配置窗口
           </button>
         )}
-        {result && <p className="break-all text-xs text-stone-500">配置编号：{result.setupId}</p>}
         {result?.status === 'pending' && !open && (
           <button className="tw-btn" disabled={busy} onClick={() => setOpen(true)}>
             继续配置
@@ -167,6 +169,7 @@ export default function CaseSetupWindow() {
           open={open}
           initial={initial}
           externalConfirmation
+          presentation="page"
           confirmationNote="确认后返回聊天继续生成；本窗口只保存本次选择。"
           onClose={() => {
             void cancel();

@@ -1,7 +1,7 @@
 /**
  * AI 工作台「用例生成」插件面板：仅配置规则，确认后交由主会话发送时使用。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useState, type ComponentProps } from 'react';
 import type { CaseGenPluginConfig, CaseGenReqSource } from '../../lib/case-gen-config';
 import {
   buildBusinessCaseContext,
@@ -182,6 +182,21 @@ interface Props {
   onConfirm: (cfg: CaseGenPluginConfig) => void | Promise<void>;
   confirmationNote?: string;
   externalConfirmation?: boolean;
+  presentation?: 'drawer' | 'page';
+}
+
+/** 独立配置页复用表单，不重复叠加遮罩和焦点约束。 */
+function CaseGenPage({ open, children, footer }: ComponentProps<typeof SlideOverDrawer>) {
+  if (!open) return null;
+  return (
+    <section
+      aria-label="生成测试用例配置"
+      className="mt-6 rounded-xl border border-stone-200 bg-white"
+    >
+      <div className="space-y-4 p-4">{children}</div>
+      <div className="sticky bottom-0 rounded-b-xl bg-white">{footer}</div>
+    </section>
+  );
 }
 
 export default function CaseGenPanel({
@@ -192,6 +207,7 @@ export default function CaseGenPanel({
   onConfirm,
   confirmationNote = '配置仅对当前会话生效，可在输入区胶囊里再改',
   externalConfirmation = false,
+  presentation = 'drawer',
 }: Props) {
   const [docsLive, setDocsLive] = useState(false);
   const [reqFiles, setReqFiles] = useState<DocsEntry[]>([]);
@@ -903,9 +919,10 @@ export default function CaseGenPanel({
     }
   }
 
+  const Container = presentation === 'page' ? CaseGenPage : SlideOverDrawer;
   return (
     <>
-      <SlideOverDrawer
+      <Container
         open={open}
         onClose={onClose}
         title="生成测试用例 · 配置"
@@ -1421,11 +1438,11 @@ export default function CaseGenPanel({
 
           <p className="mt-2.5 text-[10px] leading-4 text-stone-400">
             {externalConfirmation
-              ? '确认后返回聊天回复“配置已完成”，由聊天继续生成；取消不会生成用例。'
+              ? '确认后返回聊天继续生成，无需再次确认相同配置；取消不会生成用例。'
               : '确认后输入区出现「生成测试用例」胶囊，直接发送或补充范围说明即可；点 × 取消后按普通对话修改，不再整批生成。'}
           </p>
         </section>
-      </SlideOverDrawer>
+      </Container>
       <CaseTypeDialog
         mode={typeEditor}
         currentLabel={activeTypeDef.label}

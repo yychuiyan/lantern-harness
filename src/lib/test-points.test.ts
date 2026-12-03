@@ -410,6 +410,60 @@ describe('buildXMindContent', () => {
 });
 
 describe('groupTestPointsByRequirement', () => {
+  it('源文档行标题为空时沿来源子点归到已保存的需求父节点，导出保留全部测试点', () => {
+    const base = doc();
+    const current = doc({
+      outline: [
+        { id: 'RO-1', title: '来电号码脱敏展示', quote: '号码脱敏' },
+        { id: 'RO-1-a', parentId: 'RO-1', kind: 'query', title: '显示末四位', quote: '末四位' },
+        { id: 'RO-1-b', parentId: 'RO-1', kind: 'query', title: '查看全部', quote: '查看全部' },
+        { id: 'RO-2', title: '暂无测试点的需求', quote: '保留需求顺序' },
+      ],
+      stories: [
+        { ...base.stories[0]!, sourceRefs: ['RO-1-a'] },
+        { ...base.stories[0]!, id: 'US-002', title: '查看完整号码', sourceRefs: ['RO-1-b'] },
+      ],
+      testPoints: report([
+        point({ id: 'a', storyId: 'US-001', title: '显示脱敏号码' }),
+        point({ id: 'b', storyId: 'US-002', title: '展示完整号码' }),
+      ]),
+    });
+    const groups = groupTestPointsByRequirement(current, []);
+    assert.deepEqual(
+      groups.map((g) => g.title),
+      ['来电号码脱敏展示', '暂无测试点的需求'],
+    );
+    assert.deepEqual(
+      groups.map((g) => g.points.length),
+      [2, 0],
+    );
+    assert.deepEqual(groups[0]!.storyIds, ['US-001', 'US-002']);
+    const markdown = testPointsToMarkdown(current);
+    assert.ok(markdown.includes('来电号码脱敏展示'));
+    assert.ok(markdown.includes('显示脱敏号码'));
+    assert.ok(markdown.includes('展示完整号码'));
+  });
+
+  it('真实父级来源优先于故事文字中出现的其他需求标题', () => {
+    const base = doc();
+    const groups = groupTestPointsByRequirement(
+      doc({
+        outline: [
+          { id: 'RO-1', title: '甲需求', quote: '甲' },
+          { id: 'RO-2', title: '乙需求', quote: '乙' },
+          { id: 'RO-2-a', parentId: 'RO-2', kind: 'query', title: '甲需求对照', quote: '乙的子点' },
+        ],
+        stories: [{ ...base.stories[0]!, title: '甲需求对照', sourceRefs: ['RO-2-a'] }],
+        testPoints: report([point({ id: 'a', storyId: 'US-001' })]),
+      }),
+      ['甲需求', '乙需求'],
+    );
+    assert.deepEqual(
+      groups.map((g) => g.points.length),
+      [0, 1],
+    );
+  });
+
   it('无 Ideal 标题时按故事标题分，每条下保留五维', () => {
     const groups = groupTestPointsByRequirement(
       doc({

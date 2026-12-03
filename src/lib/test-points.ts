@@ -465,7 +465,7 @@ function buildDimensionGroups(points: TestPoint[]): TestPointGroup[] {
 /**
  * 展示 / 导出主口径：Ideal 需求标题（一行一条）→ 五维 → 测试点。
  *
- * @param idealTitles 来自需求正文 `extractIdealRequirementTitles`；缺省时退回按故事标题分
+ * @param idealTitles 来自需求正文 `extractIdealRequirementTitles`；缺省时按已保存的需求父节点分组
  */
 export function groupTestPointsByRequirement(
   doc: ReqAnalysisDoc,
@@ -475,8 +475,12 @@ export function groupTestPointsByRequirement(
   if (!points.length) return [];
 
   const outlineTitles = new Map(doc.outline.map((item) => [item.id, item.title]));
+  const outlineById = new Map(doc.outline.map((item) => [item.id, item]));
   const storiesById = new Map(doc.stories.map((story) => [story.id, story]));
-  const titles = idealTitles.filter(Boolean);
+  const sourceTitles = idealTitles.filter(Boolean);
+  const titles = sourceTitles.length
+    ? sourceTitles
+    : doc.outline.filter((item) => !item.parentId).map((item) => item.title);
 
   const buckets = new Map<string, { title: string; storyIds: Set<string>; points: TestPoint[] }>();
   const ensure = (title: string) => {
@@ -495,7 +499,21 @@ export function groupTestPointsByRequirement(
     const story = point.storyId ? storiesById.get(point.storyId) : undefined;
     let title: string;
     if (story && titles.length) {
-      title = matchStoryToIdealTitle(story, outlineTitles, titles);
+      // 已有来源关联优先于文字猜测；MCP 生成的故事常只引用查/改子点。
+      let parentTitle: string | undefined;
+      for (const ref of story.sourceRefs) {
+        let item = outlineById.get(ref);
+        const seen = new Set<string>();
+        while (item?.parentId && !seen.has(item.id)) {
+          seen.add(item.id);
+          item = outlineById.get(item.parentId);
+        }
+        if (item && !item.parentId && titles.includes(item.title)) {
+          parentTitle = item.title;
+          break;
+        }
+      }
+      title = parentTitle ?? matchStoryToIdealTitle(story, outlineTitles, titles);
     } else if (story) {
       title = story.title || story.id;
     } else {

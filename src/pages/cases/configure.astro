@@ -6,3 +6,17 @@ import CaseSetupWindow from '../../components/islands/CaseSetupWindow';
 <Base title="用例生成配置 · Lantern Harness">
   <CaseSetupWindow client:only="react" />
 </Base>
+
+<style is:global>
+  body.tw-body:has(.case-setup-page) {
+    min-width: 0;
+  }
+  @media (max-width: 767px) {
+    body:has(.case-setup-page) .tw-nav-aside {
+      display: none;
+    }
+    body:has(.case-setup-page) .tw-main {
+      margin-left: 0;
+    }
+  }
+</style>

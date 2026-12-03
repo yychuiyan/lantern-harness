@@ -8,6 +8,23 @@ import {
 } from '../../lh-plugins/case-design-output.mjs';
 import { validateCaseDesign } from '../../lh-plugins/lh-case-design.mjs';
 
+test('用例Excel默认隐藏追溯列，保留技术引用和模板业务列', async () => {
+  const headers = ['用例编号', '用例标题', '引用需求点', '备注'];
+  const book = XLSX.utils.book_new();
+  const sheet = XLSX.utils.aoa_to_sheet([headers, ['1', '查看评分题', 'RO-1；TP-001', '']]);
+  sheet['!cols'] = headers.map(() => ({ wch: 24 }));
+  XLSX.utils.book_append_sheet(book, sheet, '用例');
+  const raw = XLSX.write(book, { type: 'buffer', bookType: 'xlsx' });
+  const result = await polishCaseWorkbook(raw, headers);
+  const saved = XLSX.read(result, { type: 'buffer', cellStyles: true });
+  const output = saved.Sheets['用例']!;
+  assert.equal(output.C2.v, 'RO-1；TP-001');
+  assert.equal(output['!cols']?.[2]?.hidden, true);
+  assert.notEqual(output['!cols']?.[1]?.hidden, true);
+  assert.notEqual(output['!cols']?.[3]?.hidden, true);
+  assert.equal(output['!cols']?.[3]?.width, 48);
+});
+
 test('MCP 用例行按需求顺序整理，需求编号使用根需求 XQ，并补充引用需求点', () => {
   const analysis = {
     outline: [
@@ -160,7 +177,44 @@ test('MCP Excel 自动换行、自适应行高并写入优先级和状态下拉'
   assert.match(sheet, /"P0,P1,P2,P3"/);
   assert.match(sheet, /"待验证,通过,不通过,阻塞,跳过"/);
   assert.match(sheet, /<row r="1"[^>]*ht="30"/);
-  assert.doesNotMatch(sheet, /<row r="2"[^>]*(?:ht|customHeight)=/);
+  assert.match(sheet, /<row r="2"[^>]*ht="\d+"[^>]*customHeight="1"/);
+});
+
+test('子模块加宽后按中文、显式换行适配行高，隐藏追溯列不撑高', async () => {
+  const headers = ['用例编号', '子模块', '测试步骤', '引用需求点'];
+  const ws = XLSX.utils.aoa_to_sheet([
+    headers,
+    ['1', '短名称', '查看', 'RO-1；TP-001'.repeat(100)],
+    ['2', '学习园地增加评分题题型、增加业务测试进入路径', '查看', 'RO-2'],
+    ['3', '短名称', '1、进入\n2、选择\n3、提交\n4、核对', 'RO-3'],
+  ]);
+  ws['!cols'] = headers.map(() => ({ wch: 48 }));
+  const wb = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(wb, ws, '测试用例');
+  const raw = XLSX.write(wb, { type: 'buffer', bookType: 'xlsx' });
+  const saved = XLSX.read(await polishCaseWorkbook(raw, headers), {
+    type: 'buffer',
+    cellStyles: true,
+  });
+  const sheet = saved.Sheets['测试用例']!;
+  assert.equal(sheet['!cols']?.[1]?.width, 56);
+  const heights = sheet['!rows']!.slice(1).map((row) => row.hpt!);
+  assert.ok(heights[0]! < heights[1]!);
+  assert.ok(heights[1]! < heights[2]!);
+  assert.ok(heights[0]! < 30);
+  assert.equal(sheet['!cols']?.[3]?.hidden, true);
+  assert.equal(sheet.D2.v, 'RO-1；TP-001'.repeat(100));
+  const repeated = await polishCaseWorkbook(await polishCaseWorkbook(raw, headers), headers);
+  const repeatedZip = await JSZip.loadAsync(repeated);
+  const xml = await repeatedZip.file('xl/worksheets/sheet1.xml')!.async('string');
+  assert.doesNotMatch(xml, /<col\b[^>]*\bhidden="[^"]*"[^>]*\bhidden=/);
+  const repeatedSheet = XLSX.read(repeated, { type: 'buffer', cellStyles: true }).Sheets[
+    '测试用例'
+  ]!;
+  assert.deepEqual(
+    repeatedSheet['!rows']!.slice(1).map((row) => row.hpt!),
+    heights,
+  );
 });
 
 test('功能测试校验拒绝接口模拟和性能专项场景', () => {
