@@ -30,6 +30,11 @@ import {
   restoreAgentBudget,
 } from '../../builtin/agent/budget.mjs';
 import { classifyRecoverySignal } from '../../builtin/agent/recovery.mjs';
+import {
+  createNetworkRuleSet,
+  serializeNetworkRuleSet,
+} from '../../builtin/oracle/network-mocks.mjs';
+import { cleanupRunFixtures, normalizeRunFixtureIds } from '../../builtin/oracle/run-fixtures.mjs';
 
 const PACKAGE_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const MODEL_TIMEOUT_MS = 90_000;
@@ -38,9 +43,21 @@ const AI_RESULT_STATUSES = ['通过', '不通过', '阻塞', '跳过'];
 const ACTIVE = new Map();
 const AUTH_ACTIVE = new Map();
 const CLIENTS = new Map();
+const INTERRUPTED_FIXTURE_CLEANUPS = new Map();
 
 const str = (value, max = 4000) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 const now = () => new Date().toISOString();
+
+function normalizeNetworkRules(value) {
+  try {
+    return serializeNetworkRuleSet(createNetworkRuleSet(value || []));
+  } catch (error) {
+    throw Object.assign(
+      new Error(`网络模拟规则不合法：${error instanceof Error ? error.message : String(error)}`),
+      { statusCode: 400 },
+    );
+  }
+}
 
 export const caseExecutionRoot = (root) => path.join(root, '.lantern', 'local', 'case-execution');
 
@@ -140,6 +157,8 @@ function emptyRun({ casePath, rowIndex, caseData, fileHash, target, authPath }) 
       url: target,
       authPath: authPath || '',
     },
+    fixtureIds: [],
+    fixtureCleanup: null,
     status: 'idle',
     runId: '',
     seq: 0,
@@ -168,6 +187,8 @@ function emptyGoalRun({ goal, target, authPath }) {
       url: target,
       authPath: authPath || '',
     },
+    fixtureIds: [],
+    fixtureCleanup: null,
     status: 'idle',
     runId: '',
     seq: 0,
@@ -228,6 +249,83 @@ function appendEvent(run, event, root) {
   return item;
 }
 
+async function cleanupRunFixtureData(root, run, reason) {
+  if (!Array.isArray(run.fixtureIds) || run.fixtureIds.length === 0) return null;
+  if (run.fixtureCleanup) return run.fixtureCleanup;
+  let cleanup;
+  try {
+    cleanup = await cleanupRunFixtures({ root, run, reason });
+  } catch (error) {
+    cleanup = {
+      version: 1,
+      status: 'cleanup_failed',
+      clean: false,
+      reason: String(reason || 'completed'),
+      fixtureIds: [...run.fixtureIds],
+      items: [],
+      unresolved: run.fixtureIds.length,
+      error: String(error?.message || error).slice(0, 1000),
+      startedAt: now(),
+      finishedAt: now(),
+    };
+  }
+  run.fixtureCleanup = cleanup;
+  const codes = [
+    ...new Set(
+      (cleanup.items || [])
+        .flatMap((item) => (Array.isArray(item.warnings) ? item.warnings : []))
+        .map((warning) => String(warning?.code || ''))
+        .filter(Boolean),
+    ),
+  ].slice(0, 20);
+  appendEvent(
+    run,
+    {
+      type: 'fixture.cleanup',
+      title: cleanup.clean ? '测试数据已清理' : '测试数据清理失败',
+      detail: cleanup.clean
+        ? `已清理 ${run.fixtureIds.length} 组夹具`
+        : `仍有 ${Number(cleanup.unresolved) || 0} 项未清理，请查看 fixtureCleanup`,
+      status: cleanup.clean ? 'done' : 'error',
+      cleanupReason: cleanup.reason || reason,
+      fixtureIds: [...run.fixtureIds],
+      unresolved: Number(cleanup.unresolved) || 0,
+      warningCodes: codes,
+    },
+    root,
+  );
+  return cleanup;
+}
+
+function scheduleInterruptedFixtureCleanup(root, run) {
+  if (!Array.isArray(run.fixtureIds) || run.fixtureIds.length === 0 || run.fixtureCleanup) return;
+  const key = `${root}\0${run.id}`;
+  if (INTERRUPTED_FIXTURE_CLEANUPS.has(key)) return;
+  const task = cleanupRunFixtureData(root, run, 'interrupted')
+    .then(() => saveRun(root, run))
+    .catch((error) => {
+      run.fixtureCleanup = {
+        version: 1,
+        status: 'cleanup_failed',
+        clean: false,
+        reason: 'interrupted',
+        fixtureIds: [...run.fixtureIds],
+        items: [],
+        unresolved: run.fixtureIds.length,
+        error: String(error?.message || error).slice(0, 1000),
+        startedAt: now(),
+        finishedAt: now(),
+      };
+      saveRun(root, run);
+    })
+    .finally(() => {
+      if (INTERRUPTED_FIXTURE_CLEANUPS.get(key) === task) {
+        INTERRUPTED_FIXTURE_CLEANUPS.delete(key);
+      }
+    });
+  INTERRUPTED_FIXTURE_CLEANUPS.set(key, task);
+}
+
 function saveRun(root, run) {
   run.updatedAt = now();
   writeJson(runPath(root, run.id), run);
@@ -241,6 +339,7 @@ function loadRun(root, runId) {
     run.error = '服务重启导致执行中断，请重新执行或手动记录结果';
     appendEvent(run, { type: 'error', title: '执行中断', detail: run.error }, root);
     saveRun(root, run);
+    scheduleInterruptedFixtureCleanup(root, run);
   }
   return run;
 }
@@ -256,6 +355,20 @@ function listRuns(root, casePath = '') {
     .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)))
     .slice(0, 200)
     .map((run) => publicRun(loadRun(root, run.id)));
+}
+
+export function recoverInterruptedRuns(root) {
+  if (!fs.existsSync(runsDir(root))) return 0;
+  let recovered = 0;
+  for (const name of fs.readdirSync(runsDir(root))) {
+    if (!name.endsWith('.json')) continue;
+    const runId = name.slice(0, -5);
+    const saved = readJson(path.join(runsDir(root), name), null);
+    if (!saved || saved.status !== 'running' || ACTIVE.has(`${root}\0${saved.id}`)) continue;
+    loadRun(root, runId);
+    recovered += 1;
+  }
+  return recovered;
 }
 
 function findRunByIdempotencyKey(root, key) {
@@ -736,18 +849,28 @@ async function executeTool(root, run, name, args) {
   }
   if (name === 'case_browser_network') {
     const result = await callExplorer(run.id, 'network', {});
-    const requests = (result.requests || []).slice(-40);
+    const simulations = (result.simulations || []).slice(-40);
     appendEvent(
       run,
       {
         type: 'network',
         title: '网络检查',
-        detail: `${requests.length} 条失败请求`,
-        requestCount: requests.length,
+        detail: `${result.requests?.length || 0} 条失败请求，${simulations.length} 条模拟决策`,
+        requestCount: result.requests?.length || 0,
+        simulationCount: simulations.length,
+        simulated: result.simulationManifest?.simulated === true,
+        matchedRules: [
+          ...new Set(simulations.map((item) => String(item.matchedRuleId || '')).filter(Boolean)),
+        ].slice(0, 20),
       },
       root,
     );
-    return { count: requests.length, requests };
+    return {
+      count: result.requests?.length || 0,
+      requests: (result.requests || []).slice(-40),
+      simulations: (result.simulations || []).slice(-40),
+      simulationManifest: result.simulationManifest || null,
+    };
   }
   throw new Error(`未知工具：${name}`);
 }
@@ -832,6 +955,7 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
       headed: true,
       storageState: run.target.authPath,
       allowedOrigins: [new URL(run.target.url).origin, ...(run.target.allowedOrigins || [])],
+      networkRules: Array.isArray(run.networkRules) ? run.networkRules : [],
     });
     fs.mkdirSync(shotsDir(root, run.id), { recursive: true });
     const messages = modelMessages(skill, run);
@@ -1220,6 +1344,13 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
       result.unverified = [...new Set([...result.unverified, ...run.evidenceAssessment.issues])];
     }
     run.result = result;
+    const cleanupReason =
+      result.status === '不通过'
+        ? 'assertion_failed'
+        : result.status === '阻塞' && /预算|超时|timeout/i.test(result.blocker || '')
+          ? 'timeout'
+          : 'completed';
+    await cleanupRunFixtureData(root, run, cleanupReason);
     run.status = 'awaiting_confirmation';
     run.progress.label = '执行完成，等待确认';
     appendEvent(
@@ -1291,8 +1422,22 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
       },
       root,
     );
+    await cleanupRunFixtureData(
+      root,
+      run,
+      aborted ? 'stopped' : /timeout|超时/i.test(message) ? 'timeout' : 'error',
+    );
     saveRun(root, run);
   } finally {
+    if (
+      Array.isArray(run.fixtureIds) &&
+      run.fixtureIds.length > 0 &&
+      !run.fixtureCleanup &&
+      ['awaiting_confirmation', 'stopped', 'error'].includes(run.status)
+    ) {
+      await cleanupRunFixtureData(root, run, run.status);
+      saveRun(root, run);
+    }
     if (hasExplorer(run.id) && !active?.keepExplorer) stopExplorer(run.id);
     active?.controller?.abort();
     const key = `${root}\0${run.id}`;
@@ -1323,6 +1468,8 @@ export function startRun(root, raw) {
   const casePath = str(raw.casePath, 1000);
   const rowIndex = Number(raw.rowIndex);
   const url = targetUrl(raw.url || raw.targetUrl);
+  const networkRules = normalizeNetworkRules(raw.networkRules);
+  const fixtureIds = normalizeRunFixtureIds(root, raw.fixtureIds, idempotencyKey);
   const authPath = str(raw.storageStatePath, 2000) || savedAuthPath(root, url) || '';
   const authAbs = authPath ? path.resolve(authPath) : '';
   if (authAbs && (!fs.existsSync(authAbs) || !fs.statSync(authAbs).isFile()))
@@ -1350,6 +1497,9 @@ export function startRun(root, raw) {
     });
     run.idempotencyKey = idempotencyKey;
     run.budget = normalizeBudget(raw.budget);
+    run.networkRules = networkRules;
+    run.fixtureIds = fixtureIds;
+    run.projectId = str(raw.projectId, 120);
     run.target.allowedOrigins = (Array.isArray(raw.allowedOrigins) ? raw.allowedOrigins : [])
       .slice(0, 20)
       .map((value) => new URL(targetUrl(value)).origin);
@@ -1402,6 +1552,8 @@ export function startGoalRun(root, raw) {
   );
   if (!goalText) throw Object.assign(new Error('业务目标不能为空'), { statusCode: 400 });
   const url = targetUrl(raw.url || raw.targetUrl);
+  const networkRules = normalizeNetworkRules(raw.networkRules);
+  const fixtureIds = normalizeRunFixtureIds(root, raw.fixtureIds, idempotencyKey);
   const authPath = str(raw.storageStatePath, 2000) || savedAuthPath(root, url) || '';
   const authAbs = authPath ? path.resolve(authPath) : '';
   if (authAbs && (!fs.existsSync(authAbs) || !fs.statSync(authAbs).isFile())) {
@@ -1429,9 +1581,18 @@ export function startGoalRun(root, raw) {
   const run = emptyGoalRun({ goal, target: url, authPath: authAbs });
   run.idempotencyKey = idempotencyKey;
   run.budget = normalizeBudget(raw.budget);
+  run.networkRules = networkRules;
+  run.fixtureIds = fixtureIds;
+  run.projectId = str(raw.projectId, 120);
   run.target.allowedOrigins = (Array.isArray(raw.allowedOrigins) ? raw.allowedOrigins : [])
     .slice(0, 20)
     .map((value) => new URL(targetUrl(value)).origin);
+  run.environment = {
+    name: str(raw.environment?.name, 100),
+    role: str(raw.environment?.role, 100),
+    build: str(raw.environment?.build, 200),
+    dataNote: str(raw.environment?.dataNote, 2000),
+  };
   const controller = new AbortController();
   run.status = 'running';
   run.runId = run.id;

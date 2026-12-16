@@ -13,6 +13,7 @@ import {
   RUN_BUNDLE_CONTRACT_VERSION,
 } from '../jobs/evidence-resources.mjs';
 import { jobContractSummary } from '../jobs/job-contract.mjs';
+import { createOracleContractSummary } from '../oracle/contracts.mjs';
 
 export const MCP_CAPABILITY_VERSION = 1;
 
@@ -38,6 +39,7 @@ const DOMAINS = Object.freeze([
   { id: 'defects', status: 'stable', toolPrefixes: ['lantern_defect_'] },
   { id: 'statistics', status: 'stable', toolPrefixes: ['lantern_test_stats_'] },
   { id: 'external-mcp', status: 'stable', toolPrefixes: ['lantern_mcp_'] },
+  { id: 'data-oracle', status: 'beta', toolPrefixes: ['lantern_oracle_'] },
 ]);
 
 export function mcpCapabilityManifest(options = {}) {
@@ -98,7 +100,12 @@ export function mcpCapabilityManifest(options = {}) {
       agentRecoveryHints: true,
       agentTrajectoryToScript: true,
       queueJobs: true,
-      dataOracle: false,
+      dataOracle: true,
+      oracleFixtures: true,
+      runFixtureCleanup: true,
+      humanWriteApproval: true,
+      writeAudit: true,
+      networkSimulation: true,
       locatorSelfHealing: false,
       visualDiff: false,
     },
@@ -118,6 +125,7 @@ export function mcpCapabilityManifest(options = {}) {
         kinds: [...EVIDENCE_KINDS],
         runBundleVersion: RUN_BUNDLE_CONTRACT_VERSION,
       },
+      oracle: createOracleContractSummary(),
     },
   };
 }

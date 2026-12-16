@@ -24,6 +24,7 @@ import {
   listExecutionRuns,
   pauseRun,
   requestHumanTakeover,
+  recoverInterruptedRuns,
   resumeRun,
   savedAuthFor,
   shotPath,
@@ -44,6 +45,7 @@ import { automationSummaryForCase } from './case-automation/store.mjs';
 import { refreshAutomationLinks } from './case-automation/service.mjs';
 
 const PREFIX = '/__tb_case_run';
+const recoveredAt = new Map();
 
 function sendJson(res, status, body) {
   res.statusCode = status;
@@ -183,6 +185,11 @@ export function lhCaseExecutionPlugin() {
         const method = req.method || 'GET';
         try {
           const root = getDataRoot();
+          const now = Date.now();
+          if (now - (recoveredAt.get(root) || 0) > 10_000) {
+            recoveredAt.set(root, now);
+            recoverInterruptedRuns(root);
+          }
           const enabled = isPluginOnInSpace('caseExecution', root);
           if (enabled) {
             ensurePluginPrompt(CASE_EXECUTION_PROMPT_FILE, CASE_EXECUTION_PROMPT_TEMPLATE, root);

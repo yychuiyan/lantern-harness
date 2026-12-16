@@ -361,6 +361,7 @@ export function startExplorer({
   headed,
   storageState,
   allowedOrigins,
+  networkRules,
   strictRefs = false,
 }) {
   const existing = RUNNING.get(sessionId);
@@ -377,6 +378,7 @@ export function startExplorer({
     storageState: storageState || '',
     strictRefs: strictRefs === true,
     ...(allowedOrigins ? { allowedOrigins } : {}),
+    ...(Array.isArray(networkRules) && networkRules.length ? { networkRules } : {}),
   };
 
   const child = spawn(process.execPath, [RUNNER_PATH, JSON.stringify(payload)], {
@@ -412,21 +414,21 @@ export function startExplorer({
   child.on('error', (err) => {
     entry.rejectReady?.(err);
     for (const [id] of entry.pending) respondError(entry, id, String(err));
-    RUNNING.delete(sessionId);
+    if (RUNNING.get(sessionId) === entry) RUNNING.delete(sessionId);
   });
   child.on('exit', (code) => {
     clearTimeout(entry.readyTimer);
     // 浏览器被用户关掉时子进程会紧跟着退出：这时已经按「用户关闭」处理过，
     // 别再拿进程退出码覆盖掉更准确的原因
     if (entry.closedByUser) {
-      RUNNING.delete(sessionId);
+      if (RUNNING.get(sessionId) === entry) RUNNING.delete(sessionId);
       return;
     }
     entry.rejectReady?.(new Error(`浏览器进程退出（code=${code ?? 'null'}）`));
     for (const [id] of entry.pending) {
       respondError(entry, id, `浏览器进程已退出（code=${code ?? 'null'}）`);
     }
-    RUNNING.delete(sessionId);
+    if (RUNNING.get(sessionId) === entry) RUNNING.delete(sessionId);
   });
 
   readline.createInterface({ input: child.stdout }).on('line', (line) => {
@@ -449,6 +451,7 @@ export function startExplorer({
       return;
     }
     if (message.type === 'closed') {
+      if (RUNNING.get(sessionId) !== entry) return;
       // 用户手动关掉了浏览器窗口：把这一轮的待办全部失败掉，
       // 并通知上层（lh-uiauto）结束探索状态，别让会话一直挂着「探索中」。
       entry.closedByUser = true;

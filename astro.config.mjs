@@ -37,6 +37,7 @@ import { lhConfigPlugin } from './lh-plugins/lh-config.mjs';
 import { lhResourcesPlugin } from './lh-plugins/lh-resources.mjs';
 import { lhAttachPlugin } from './lh-plugins/lh-attach.mjs';
 import { lhMcpPlugin } from './lh-plugins/lh-mcp.mjs';
+import { lhOraclePlugin } from './lh-plugins/lh-oracle.mjs';
 import {
   lhCasesPlugin,
   lhKnowledgePlugin,
@@ -98,6 +99,7 @@ export default defineConfig({
       },
     },
     plugins: [
+      lhOraclePlugin(),
       tailwindcss(),
       tbSessionRunsPlugin(),
       // 数据空间上下文必须最先初始化，其余插件靠它取当前数据根

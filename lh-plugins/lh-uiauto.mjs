@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import { pickDirectoryResult } from '../builtin/session/lh-fs.mjs';
 import { getDataRoot } from '../builtin/session/space-context.mjs';
 import { resolveContentRoot, spaceLocalDir } from '../builtin/session/space-layout.mjs';
+import { createNetworkRuleSet, serializeNetworkRuleSet } from '../builtin/oracle/network-mocks.mjs';
 import {
   ensurePluginPrompt,
   migrateLegacyPluginPrompts,
@@ -153,6 +154,17 @@ import {
   readObservation,
   saveObservation,
 } from './uiauto-explorer/observations.mjs';
+
+function normalizeNetworkRules(value) {
+  try {
+    return serializeNetworkRuleSet(createNetworkRuleSet(value || []));
+  } catch (error) {
+    throw Object.assign(
+      new Error(`网络模拟规则不合法：${error instanceof Error ? error.message : String(error)}`),
+      { statusCode: 400 },
+    );
+  }
+}
 
 const PREFIX = '/__tb_uiauto';
 const VERSION = 2;
@@ -4667,6 +4679,7 @@ export function lhUiautoPlugin() {
                 headed: record.headed !== false,
                 storageState: record.storageState || '',
                 strictRefs: record.strictRefs === true,
+                networkRules: Array.isArray(record.networkRules) ? record.networkRules : [],
               });
               // 浏览器起得来才算真的在探索；失败时不改状态，前端能看出会话还停在草稿
               if (record.status !== 'exploring') {
@@ -4731,6 +4744,14 @@ export function lhUiautoPlugin() {
             // 用户想看上一轮跑到哪一步；要清由「清除活动日志」显式传 clearActivity。
             const reset = body.reset === true;
             const clearActivity = body.clearActivity === true;
+            const hasNetworkRules = Object.prototype.hasOwnProperty.call(body, 'networkRules');
+            const networkRules = hasNetworkRules
+              ? normalizeNetworkRules(body.networkRules)
+              : reset
+                ? []
+                : Array.isArray(existing?.networkRules)
+                  ? existing.networkRules
+                  : [];
             if (existing && existing.projectId === project.id) {
               const session = saveGeneratedSession(agentBaseDir, {
                 id: existing.id,
@@ -4745,6 +4766,7 @@ export function lhUiautoPlugin() {
                   typeof body.strictRefs === 'boolean'
                     ? body.strictRefs
                     : existing.strictRefs === true,
+                networkRules,
                 plan: Array.isArray(body.plan) ? body.plan : undefined,
                 ...(reset
                   ? {
@@ -4756,6 +4778,7 @@ export function lhUiautoPlugin() {
                       // 新一轮清空控制台 / 网络快照；试跑结果一并作废
                       consoleLog: [],
                       networkLog: [],
+                      networkSimulationLog: [],
                     }
                   : {
                       // 已写入 / 已试跑通过的会话不要被打回草稿
@@ -4781,6 +4804,7 @@ export function lhUiautoPlugin() {
               headed: body.headed !== false,
               // 新会话默认严格：每次新快照后旧 ref 失效；显式传 false 可兼容旧策略
               strictRefs: body.strictRefs !== false,
+              networkRules,
               plan: Array.isArray(body.plan) ? body.plan : undefined,
               status: 'draft',
               runId: newExplorationRunId(),
@@ -4820,6 +4844,7 @@ export function lhUiautoPlugin() {
               headed: started.headed,
               storageState: started.storageState,
               strictRefs: started.strictRefs === true,
+              networkRules: Array.isArray(started.networkRules) ? started.networkRules : [],
             });
             return sendJson(res, 200, {
               ok: true,
@@ -4831,6 +4856,19 @@ export function lhUiautoPlugin() {
           if (method === 'POST' && tail === '/agent/open') {
             const body = JSON.parse((await readBodyLimited(req)) || '{}');
             const sessionId = text(body.sessionId, 64);
+            const existing = readGeneratedSession(agentBaseDir, sessionId);
+            if (!existing) await requireExplorer(sessionId);
+            const hadExplorer = hasExplorer(sessionId);
+            let networkSimulation = null;
+            if (Object.prototype.hasOwnProperty.call(body, 'networkRules')) {
+              const networkRules = normalizeNetworkRules(body.networkRules);
+              saveGeneratedSession(agentBaseDir, { id: sessionId, networkRules });
+              if (hadExplorer) {
+                networkSimulation = await callExplorer(sessionId, 'configureNetwork', {
+                  rules: networkRules,
+                });
+              }
+            }
             await requireExplorer(sessionId);
             const result = await callExplorer(sessionId, 'open', { url: text(body.url, 2000) });
             return sendJson(res, 200, {
@@ -4838,6 +4876,7 @@ export function lhUiautoPlugin() {
               ...recordSnapshotResult(sessionId, result, text(body.view, 20), {
                 stepId: body.stepId,
               }),
+              ...(networkSimulation ? { networkSimulation } : {}),
             });
           }
 
@@ -4943,6 +4982,9 @@ export function lhUiautoPlugin() {
                 ok: true,
                 messages: Array.isArray(record?.consoleLog) ? record.consoleLog : [],
                 requests: Array.isArray(record?.networkLog) ? record.networkLog : [],
+                simulations: Array.isArray(record?.networkSimulationLog)
+                  ? record.networkSimulationLog
+                  : [],
                 running: false,
               });
             }
@@ -4954,6 +4996,9 @@ export function lhUiautoPlugin() {
             const networkLog = Array.isArray(result.requests)
               ? result.requests.slice(-80)
               : record?.networkLog;
+            const simulationLog = Array.isArray(result.simulations)
+              ? result.simulations.slice(-80)
+              : record?.networkSimulationLog;
             // 活数据顺手写回会话：关浏览器后还能回看这一轮
             if (cmd === 'console' && Array.isArray(result.messages)) {
               saveGeneratedSession(agentBaseDir, {
@@ -4964,6 +5009,9 @@ export function lhUiautoPlugin() {
               saveGeneratedSession(agentBaseDir, {
                 id: sessionId,
                 networkLog: result.requests.slice(-80),
+                networkSimulationLog: Array.isArray(result.simulations)
+                  ? result.simulations.slice(-80)
+                  : [],
               });
             }
             return sendJson(res, 200, {
@@ -4971,6 +5019,7 @@ export function lhUiautoPlugin() {
               ...result,
               messages: consoleLog ?? result.messages,
               requests: networkLog ?? result.requests,
+              simulations: simulationLog ?? result.simulations ?? [],
             });
           }
 
@@ -5119,6 +5168,9 @@ export function lhUiautoPlugin() {
                     : [],
                   networkLog: Array.isArray(networkResult.requests)
                     ? networkResult.requests.slice(-80)
+                    : [],
+                  networkSimulationLog: Array.isArray(networkResult.simulations)
+                    ? networkResult.simulations.slice(-80)
                     : [],
                 });
               } catch {

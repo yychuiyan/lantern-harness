@@ -92,6 +92,8 @@ export function caseExecutionToJob(run, options = {}) {
       error: run.error || '',
       budgetState: run.budgetState || null,
       checkpoint: run.checkpoint || null,
+      fixtureIds: Array.isArray(run.fixtureIds) ? [...run.fixtureIds] : [],
+      fixtureCleanup: run.fixtureCleanup || null,
     },
   };
 }

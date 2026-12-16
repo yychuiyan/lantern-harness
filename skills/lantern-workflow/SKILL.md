@@ -83,6 +83,14 @@ Do not assume a specific client name. Any MCP-capable model or orchestrator may 
 7. Treat a test result as evidence-backed only after reading the returned result and relevant evidence. Job `succeeded` means the mapped execution workflow completed; preserve any separate test result status when reporting. `run.recovery` is an instruction to re-observe and adapt, not evidence of success; login/security blockers require handoff or a blocked conclusion.
 8. After a user confirms a successful `agent_run`, `lantern_agent_trajectory_export` may produce a TypeScript or pytest preview. Do not call it for failed/unconfirmed runs and do not write generated files automatically: show warnings, skipped actions and environment placeholders first, then require explicit confirmation for any project write.
 
+## Deterministic Oracle and test data
+
+1. Check `lantern_capabilities` before using Oracle tools. Treat an unavailable feature or beta capability as disabled unless the current service reports it available.
+2. Preview Provider configuration with `lantern_oracle_provider_preview`, then apply only the reviewed list with `lantern_oracle_provider_apply` and the current `expectedRevision`. Never place plaintext credentials in connection, metadata, tool arguments or responses; use only `env:` or `secret:` references.
+3. Collect evidence through a read-only Provider query, then read only the evidence needed. Use `lantern_oracle_evaluate` with explicit evidence references and ordinary business expectations. Do not treat model narration as a verdict and do not submit executable custom rules. Missing, mismatched or disallowed simulated evidence requires manual review, while any failed assertion fails the result.
+4. Use `networkRules` only for an intentional mock or block scenario. Report `simulated=true` and matched rule IDs whenever present; mock responses are not real upstream evidence and must still obey allowed origins.
+5. Preview fixtures before applying them. Production writes require user action on the local approval page; never try to approve on the user's behalf. Clean up by fixture ID and report unresolved resources instead of claiming success. For a managed Agent, fixture namespace must match the Job `idempotencyKey`, and automatic cleanup runs only at a terminal result, not on pause or human takeover.
+
 ## UI automation closure
 
 1. Call `lantern_uiauto_projects` and select a UI project by the user's project name. A UI case conversion requires a project whose detected kind is UI and, for generated scripts, Playwright.

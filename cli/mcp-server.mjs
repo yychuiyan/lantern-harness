@@ -45,6 +45,7 @@ const TEST_REPORT_REVIEW_API = `/${API_PREFIX.slice(1)}test_report_review`;
 const MEMORY_API = `/${API_PREFIX.slice(1)}memory`;
 const UI_AUTO_API = `/${API_PREFIX.slice(1)}uiauto`;
 const CASE_AUTOMATION_API = `/${API_PREFIX.slice(1)}case_automation`;
+const ORACLE_API = `/${API_PREFIX.slice(1)}oracle`;
 const SKILL_PROMPT_ROUTES = {
   '需求分析提示词.md': `/${API_PREFIX.slice(1)}reqanalysis/prompt`,
   '原文结构提示词.md': `/${API_PREFIX.slice(1)}reqanalysis/prompt`,
@@ -936,6 +937,350 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_oracle_providers',
+    {
+      title: '列出 Lantern Oracle Provider',
+      description:
+        '返回当前空间脱敏后的只读连接器能力、环境、审批策略和配置 revision；不返回凭证引用值或本机敏感路径。',
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async () => {
+      const data = await apiRequest(apiBase, `${ORACLE_API}/providers`);
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_provider_preview',
+    {
+      title: '预览 Oracle Provider 配置',
+      description:
+        '校验文件、HTTP 和 SQLite 只读 Provider 配置并返回脱敏结果；不会保存，也不接受明文凭证。',
+      inputSchema: {
+        providers: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ providers }) => {
+      const data = await apiRequest(apiBase, `${ORACLE_API}/providers/preview`, {
+        method: 'POST',
+        body: { providers },
+      });
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_provider_apply',
+    {
+      title: '保存 Oracle Provider 配置',
+      description:
+        '按 expectedRevision 保存已校验的 Provider 引用配置；凭证只能使用 env: 或 secret: 引用，不接受明文密钥。',
+      inputSchema: {
+        expectedRevision: z.string().min(1).max(128),
+        providers: z.array(z.record(z.string(), z.unknown())).max(50),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: true },
+    },
+    protectedTool(async ({ expectedRevision, providers }) => {
+      const data = await apiRequest(apiBase, `${ORACLE_API}/providers`, {
+        method: 'PUT',
+        body: { expectedRevision, providers },
+      });
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_query',
+    {
+      title: '执行只读 Oracle 查询',
+      description:
+        '通过已配置 Provider 读取 HTTP、SQLite、文件或白名单环境变量，只生成脱敏证据引用；拒绝写方法、跨源、目录穿越和 SQL 写操作。',
+      inputSchema: {
+        providerId: z.string().min(1).max(120),
+        label: z.string().max(200).optional(),
+        method: z.enum(['GET', 'HEAD', 'OPTIONS']).optional(),
+        path: z.string().max(1000).optional(),
+        url: z.string().max(4000).optional(),
+        query: z.record(z.string(), z.unknown()).optional(),
+        sql: z.string().max(20_000).optional(),
+        params: z
+          .array(z.union([z.string(), z.number(), z.boolean(), z.null()]))
+          .max(100)
+          .optional(),
+        filePath: z.string().max(1000).optional(),
+        keys: z.array(z.string()).max(50).optional(),
+        maxRows: z.number().int().min(1).max(2000).optional(),
+        maxBytes: z
+          .number()
+          .int()
+          .min(256)
+          .max(5 * 1024 * 1024)
+          .optional(),
+        timeoutMs: z.number().int().min(1).max(60_000).optional(),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${ORACLE_API}/query`, {
+        method: 'POST',
+        body: args,
+        timeoutMs: 65_000,
+      });
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_fixture_preview',
+    {
+      title: '预览测试数据夹具',
+      description:
+        '为显式允许写入的 SQLite 表生成隔离命名空间和结构化插入计划；校验主键、敏感列、运行环境和审批要求，不写入测试数据。',
+      inputSchema: {
+        idempotencyKey: z.string().min(1).max(120),
+        projectId: z.string().max(240).optional(),
+        runId: z.string().max(240).optional(),
+        providerId: z.string().min(1).max(120),
+        operations: z
+          .array(
+            z.object({
+              id: z.string().max(120).optional(),
+              table: z.string().min(1).max(64),
+              values: z.record(z.string(), z.unknown()),
+            }),
+          )
+          .min(1)
+          .max(50),
+        expiresInMs: z.number().int().min(1000).max(3_600_000).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${ORACLE_API}/fixtures/preview`, {
+        method: 'POST',
+        body: args,
+      });
+      if (data.plan?.approvalUrl?.startsWith('/')) {
+        data.plan.approvalUrl = `${cleanBase(apiBase)}${data.plan.approvalUrl}`;
+      }
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_fixture_apply',
+    {
+      title: '应用测试数据夹具',
+      description:
+        '按预览 revision 应用结构化 SQLite 插入；高风险计划必须提供本地审批页批准的 approvalId，失败时自动逆序清理已写资源。',
+      inputSchema: {
+        planId: z.string().min(1).max(120),
+        expectedRevision: z.string().min(1).max(128),
+        approvalId: z.string().min(1).max(120).optional(),
+        approvalConfirmed: z.boolean().optional(),
+        approvalNote: z.string().max(1000).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${ORACLE_API}/fixtures/apply`, {
+        method: 'POST',
+        body: args,
+        timeoutMs: 65_000,
+      });
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_approval_get',
+    {
+      title: '读取高风险写入审批',
+      description:
+        '读取本机审批页记录的待确认 / 已批准 / 已拒绝 / 已使用状态、风险和有效期；不返回页面确认凭证。',
+      inputSchema: { approvalId: z.string().min(1).max(120) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ approvalId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${ORACLE_API}/approvals/${encodeURIComponent(approvalId)}/status`,
+      );
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_audit_list',
+    {
+      title: '读取 Oracle 写操作审计',
+      description:
+        '按时间读取高风险审批、一次性授权消费、夹具写入和清理审计事件；不包含审批页面凭证、SQLite 路径或字段值。',
+      inputSchema: {
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ limit = 100 }) => {
+      const data = await apiRequest(apiBase, `${ORACLE_API}/audit?limit=${limit}`);
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_fixture_cleanup',
+    {
+      title: '清理测试数据夹具',
+      description:
+        '按持久化账本逆序删除精确主键记录；单项失败不影响其他资源，无法清理时返回告警和未解决数量。',
+      inputSchema: {
+        fixtureId: z.string().min(1).max(120),
+        maxAttempts: z.number().int().min(1).max(20).optional(),
+        timeoutMs: z.number().int().min(1).max(120_000).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${ORACLE_API}/fixtures/cleanup`, {
+        method: 'POST',
+        body: args,
+        timeoutMs: 65_000,
+      });
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_fixtures',
+    {
+      title: '列出测试数据清理账本',
+      description: '列出当前空间持久化 fixture 账本、执行状态和是否仍有未清理资源。',
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async () => {
+      const data = await apiRequest(apiBase, `${ORACLE_API}/fixtures`);
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_fixture_get',
+    {
+      title: '读取测试数据清理账本',
+      description: '按 fixtureId 读取持久化账本、逐项写入状态和逆序清理告警。',
+      inputSchema: { fixtureId: z.string().min(1).max(120) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ fixtureId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${ORACLE_API}/fixtures/${encodeURIComponent(fixtureId)}`,
+      );
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_evidence_list',
+    {
+      title: '列出 Oracle 证据',
+      description: '按来源或 Provider 筛选当前进程中已采集的脱敏证据摘要，不返回正文。',
+      inputSchema: {
+        source: z.enum(['ui', 'api', 'database', 'file', 'custom']).optional(),
+        providerId: z.string().max(120).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ source, providerId }) => {
+      const query = new URLSearchParams();
+      if (source) query.set('source', source);
+      if (providerId) query.set('providerId', providerId);
+      const suffix = query.size ? `?${query}` : '';
+      const data = await apiRequest(apiBase, `${ORACLE_API}/evidence${suffix}`);
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_evidence_read',
+    {
+      title: '读取 Oracle 证据',
+      description: '按 evidenceRef 读取已脱敏的 JSON 证据正文和 SHA-256 摘要。',
+      inputSchema: {
+        evidenceRef: z.string().min(1).max(120),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ evidenceRef }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${ORACLE_API}/evidence/${encodeURIComponent(evidenceRef)}`,
+      );
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_oracle_evaluate',
+    {
+      title: '预览确定性 Oracle 判定',
+      description:
+        '只依据已采集证据和结构化断言判定 passed、failed 或 needs_manual；任一断言失败即失败，证据不足要求人工确认，不接受模型自定义规则代码。',
+      inputSchema: {
+        requiredSources: z
+          .array(z.enum(['ui', 'api', 'database', 'file', 'custom']))
+          .max(5)
+          .optional(),
+        assertions: z
+          .array(
+            z.object({
+              id: z.string().max(120).optional(),
+              name: z.string().max(200).optional(),
+              source: z.enum(['ui', 'api', 'database', 'file', 'custom']),
+              providerId: z.string().min(1).max(120),
+              evidenceRef: z.string().min(1).max(120),
+              path: z.union([z.string().max(400), z.array(z.string().max(80)).max(24)]).optional(),
+              operator: z.enum([
+                'equals',
+                'not_equals',
+                'contains',
+                'not_contains',
+                'includes',
+                'not_includes',
+                'ordered_equals',
+                'matches',
+                'exists',
+                'truthy',
+                'falsy',
+                'greater_than',
+                'greater_than_or_equal',
+                'less_than',
+                'less_than_or_equal',
+                'length_equals',
+                'custom',
+              ]),
+              expected: z.unknown().optional(),
+              customRule: z.string().max(120).optional(),
+              allowSimulated: z.boolean().optional(),
+            }),
+          )
+          .min(1)
+          .max(100),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ assertions, requiredSources }) => {
+      const data = await apiRequest(apiBase, `${ORACLE_API}/evaluate`, {
+        method: 'POST',
+        body: { assertions, requiredSources },
+      });
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
     'lantern_job_submit',
     {
       title: '提交 Lantern 异步任务',
@@ -963,6 +1308,8 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         url: z.string().optional(),
         storageStatePath: z.string().optional(),
         allowedOrigins: z.array(z.string()).optional(),
+        networkRules: z.array(z.record(z.string(), z.unknown())).max(50).optional(),
+        fixtureIds: z.array(z.string().min(1).max(120)).max(20).optional(),
         budget: z
           .object({
             maxRounds: z.number().int().min(1).max(200).optional(),
@@ -1025,6 +1372,10 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
               url: args.url,
               storageStatePath: args.storageStatePath,
               allowedOrigins: args.allowedOrigins,
+              networkRules: args.networkRules,
+              fixtureIds: args.fixtureIds,
+              projectId: args.projectId,
+              environment: args.environment,
               budget: args.budget,
               idempotencyKey: args.idempotencyKey,
             },
@@ -1047,6 +1398,9 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
               url: args.url,
               storageStatePath: args.storageStatePath,
               allowedOrigins: args.allowedOrigins,
+              networkRules: args.networkRules,
+              fixtureIds: args.fixtureIds,
+              projectId: args.projectId,
               environment: args.environment,
               budget: args.budget,
               idempotencyKey: args.idempotencyKey,
@@ -3216,6 +3570,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         settle: z.number().int().min(0).max(10_000).optional(),
         view: z.enum(['full', 'reference']).optional(),
         stepId: z.string().optional(),
+        networkRules: z.array(z.record(z.string(), z.unknown())).max(50).optional(),
       },
       annotations: { destructiveHint: true, openWorldHint: true },
     },
@@ -3225,6 +3580,26 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           method: 'POST',
           body: args,
           timeoutMs: 60_000,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_agent_network',
+    {
+      title: '读取 UI 自动化网络与模拟记录',
+      description:
+        '读取最近失败请求、导航拦截以及带规则 ID 的 mock/block 模拟记录；simulated=true 的响应不能被当成真实上游证据。',
+      inputSchema: { sessionId: z.string() },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    protectedTool(async ({ sessionId }) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/network`, {
+          method: 'POST',
+          body: { sessionId },
+          timeoutMs: 15_000,
         }),
       ),
     ),

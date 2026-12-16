@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { MCP_CAPABILITY_VERSION, mcpCapabilityManifest } from '../../builtin/mcp/capabilities.mjs';
 
 describe('MCP 能力清单', () => {
-  it('报告三类已启用的 Job 执行器和当前功能开关', () => {
+  it('报告三类已启用的 Job 执行器、Oracle 与当前功能开关', () => {
     const manifest = mcpCapabilityManifest({ version: '0.2.24' });
     assert.equal(manifest.capabilityVersion, MCP_CAPABILITY_VERSION);
     assert.equal(manifest.server.version, '0.2.24');
@@ -28,7 +28,12 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.features.durableAgentJobs, true);
     assert.equal(manifest.features.jobEvidenceResources, true);
     assert.equal(manifest.features.queueJobs, true);
-    assert.equal(manifest.features.dataOracle, false);
+    assert.equal(manifest.features.dataOracle, true);
+    assert.equal(manifest.features.oracleFixtures, true);
+    assert.equal(manifest.features.runFixtureCleanup, true);
+    assert.equal(manifest.features.humanWriteApproval, true);
+    assert.equal(manifest.features.writeAudit, true);
+    assert.equal(manifest.features.networkSimulation, true);
     assert.equal(manifest.features.locatorSelfHealing, false);
     assert.equal(manifest.features.visualDiff, false);
     assert.equal(manifest.contracts.automation.version, 1);
@@ -38,9 +43,15 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.contracts.evidence.version, 1);
     assert.equal(manifest.contracts.evidence.runBundleVersion, 1);
     assert.equal(manifest.contracts.evidence.kinds.includes('trace'), true);
+    assert.equal(manifest.contracts.oracle.version, 1);
+    assert.ok(manifest.contracts.oracle.providerKinds.includes('database'));
+    assert.ok(manifest.contracts.oracle.evidenceSources.includes('ui'));
     assert.ok(manifest.contracts.job.states.includes('waiting_user'));
     assert.ok(manifest.contracts.job.kinds.includes('queue_batch'));
-    assert.equal(manifest.domains.length, 9);
+    assert.equal(manifest.domains.length, 10);
     assert.ok(manifest.domains.some((domain) => domain.id === 'ui-automation'));
+    assert.ok(
+      manifest.domains.some((domain) => domain.id === 'data-oracle' && domain.status === 'beta'),
+    );
   });
 });

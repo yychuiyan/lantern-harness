@@ -312,7 +312,7 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
       .createHash('sha256')
       .update(JSON.stringify(criticalSnapshot))
       .digest('hex');
-    assert.equal(catalogHash, '63b3b108b6d0ace42c8098996ab69420fae11cff01b8a3c65447ca264c75b4cd');
+    assert.equal(catalogHash, 'df46ff8e6801a58f664fef04836cdb2680eeb7b12fb7c8e940c54d3df872b3da');
   } finally {
     await client.close();
     await mcp.close();

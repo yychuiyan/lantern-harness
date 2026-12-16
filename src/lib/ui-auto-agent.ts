@@ -577,6 +577,15 @@ export async function fetchConsole(
 
 export async function fetchNetwork(sessionId: string): Promise<{
   requests: Array<{ status: number; url: string; method: string; failure?: string }>;
+  simulations?: Array<{
+    action: string;
+    simulated: boolean;
+    matchedRuleId: string;
+    method: string;
+    url: string;
+    status: number;
+  }>;
+  simulationManifest?: { simulated: boolean; counts: Record<string, number> } | null;
 }> {
   return request('/network', { method: 'POST', body: JSON.stringify({ sessionId }) });
 }
@@ -1631,9 +1640,17 @@ export async function runUiAutoAgentTool(
     if (name === 'ui_browser_network') {
       const result = await fetchNetwork(sessionId);
       const requests = result.requests ?? [];
-      return JSON.stringify(
-        requests.length ? { count: requests.length, requests: requests.slice(-20) } : { count: 0 },
-      );
+      const simulations = result.simulations ?? [];
+      const simulated =
+        result.simulationManifest?.simulated === true ||
+        simulations.some((item) => item.simulated === true);
+      return JSON.stringify({
+        count: requests.length,
+        requests: requests.slice(-20),
+        ...(simulations.length ? { simulations: simulations.slice(-20) } : {}),
+        ...(simulated ? { simulated: true } : {}),
+        ...(result.simulationManifest ? { simulationManifest: result.simulationManifest } : {}),
+      });
     }
 
     if (name === 'ui_locator_probe') {

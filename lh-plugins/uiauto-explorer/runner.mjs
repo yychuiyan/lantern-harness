@@ -23,6 +23,7 @@ import {
 } from './snapshot.mjs';
 import { probeLocators } from './locators.mjs';
 import { installNavigationGuard, normalizeAllowedOrigins } from './navigation-guard.mjs';
+import { createNetworkSimulationController } from './network-simulation.mjs';
 import { requireRuntimeAction } from './actions.mjs';
 import {
   normalizeDialogPolicy,
@@ -69,6 +70,7 @@ let shotSeq = 0;
 let lastAction = '';
 let blockedSeq = 0;
 let navigationGuard = null;
+let networkSimulation = null;
 let currentSnapshotGeneration = '';
 const pages = new Map();
 const pageIds = new WeakMap();
@@ -84,6 +86,7 @@ let dialogSeq = 0;
 const dialogLog = [];
 const consoleLog = [];
 const networkLog = [];
+const networkSimulationLog = [];
 const navigationBlockedLog = [];
 
 function remember(list, entry, max = 120) {
@@ -388,6 +391,7 @@ async function snapshotResult(options = {}) {
     frameId,
     frames: frameViews(),
     pages: await pageViews(),
+    items: snapshot.items,
   };
 }
 
@@ -655,6 +659,17 @@ const handlers = {
     return {
       requests: networkLog.slice(-40),
       blockedNavigations: navigationBlockedLog.slice(-40),
+      simulations: networkSimulationLog.slice(-40),
+      simulationManifest: networkSimulation?.manifest() || null,
+    };
+  },
+
+  async configureNetwork(args) {
+    if (!networkSimulation) throw new Error('网络模拟控制器尚未启动');
+    const manifest = await networkSimulation.update(Array.isArray(args.rules) ? args.rules : []);
+    return {
+      manifest,
+      rules: networkSimulation.rules(),
     };
   },
 
@@ -712,6 +727,21 @@ async function start() {
       },
     });
   }
+  networkSimulation = createNetworkSimulationController(
+    context,
+    Array.isArray(config.networkRules) ? config.networkRules : [],
+    {
+      allowedOrigins,
+      onDecision: (entry) => remember(networkSimulationLog, entry),
+      onError: (error) => {
+        remember(consoleLog, {
+          type: 'network-simulation',
+          text: describeError(error).slice(0, 500),
+        });
+      },
+    },
+  );
+  await networkSimulation.start();
   page = await context.newPage();
   await registerPage(page);
   context.on('page', (opened) => {
@@ -728,6 +758,7 @@ async function start() {
 
 async function shutdown() {
   closing = true;
+  await networkSimulation?.dispose().catch(() => undefined);
   await navigationGuard?.dispose().catch(() => undefined);
   try {
     await context?.close();
