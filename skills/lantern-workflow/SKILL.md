@@ -84,6 +84,7 @@ Do not assume a specific client name. Any MCP-capable model or orchestrator may 
 8. After a user confirms a successful `agent_run`, `lantern_agent_trajectory_export` may produce a TypeScript or pytest preview. Do not call it for failed/unconfirmed runs and do not write generated files automatically: show warnings, skipped actions and environment placeholders first, then require explicit confirmation for any project write.
 9. For diagnosis and regression evidence, export an offline v2 Bundle and read only the required paginated resource. Default export excludes screenshots; report whether the bundle is redacted and never request credentials or raw login state. Use Bundle diff and trend to compare the same stage and scope, not unrelated environments.
 10. Before controlled replay, generate and show the failed-step preview. A replay starts a new Agent Run and must re-observe; never reuse old refs. If the source run used fixtures, prepare new fixture IDs under the new `idempotencyKey`; do not bypass the controlled fixture check.
+11. Use `queue_task` only for a generic durable queue task. Manage it through `lantern_job_submit / get / events / wait / cancel`; `pause / resume` are not supported. The current queue foundation is not yet wired to Case Execution Plans or automation batches, and it does not auto-start a local Worker. Do not claim sharding, failed-subset retry, scheduled triggers or batch aggregation unless the capability manifest reports a later feature.
 
 ## Deterministic Oracle and test data
 

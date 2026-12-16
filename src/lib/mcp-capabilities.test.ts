@@ -4,7 +4,7 @@ import { describe, it } from 'node:test';
 import { MCP_CAPABILITY_VERSION, mcpCapabilityManifest } from '../../builtin/mcp/capabilities.mjs';
 
 describe('MCP 能力清单', () => {
-  it('报告三类已启用的 Job 执行器、Oracle 与当前功能开关', () => {
+  it('报告四类已启用的 Job 执行器、Oracle、运行追踪与当前功能开关', () => {
     const manifest = mcpCapabilityManifest({ version: '0.2.24' });
     assert.equal(manifest.capabilityVersion, MCP_CAPABILITY_VERSION);
     assert.equal(manifest.server.version, '0.2.24');
@@ -20,6 +20,7 @@ describe('MCP 能力清单', () => {
       'automation_batch',
       'agent_run',
       'queue_batch',
+      'queue_task',
     ]);
     assert.equal(manifest.features.observationDiff, true);
     assert.equal(manifest.features.strictRefsForNewSessions, true);
@@ -28,6 +29,7 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.features.durableAgentJobs, true);
     assert.equal(manifest.features.jobEvidenceResources, true);
     assert.equal(manifest.features.queueJobs, true);
+    assert.equal(manifest.features.durableTaskQueue, true);
     assert.equal(manifest.features.dataOracle, true);
     assert.equal(manifest.features.oracleFixtures, true);
     assert.equal(manifest.features.runFixtureCleanup, true);
@@ -51,6 +53,9 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.contracts.observation.version, 1);
     assert.equal(manifest.contracts.artifact.version, 1);
     assert.equal(manifest.contracts.job.version, 1);
+    assert.equal(manifest.contracts.queue.version, 1);
+    assert.ok(manifest.contracts.queue.states.includes('cancelling'));
+    assert.ok(manifest.contracts.queue.kinds.includes('custom'));
     assert.equal(manifest.contracts.evidence.version, 1);
     assert.equal(manifest.contracts.evidence.runBundleVersion, 1);
     assert.equal(manifest.contracts.evidence.portableRunBundleVersion, 2);
@@ -65,6 +70,7 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.contracts.trace.runTrendVersion, 1);
     assert.ok(manifest.contracts.job.states.includes('waiting_user'));
     assert.ok(manifest.contracts.job.kinds.includes('queue_batch'));
+    assert.ok(manifest.contracts.job.kinds.includes('queue_task'));
     assert.equal(manifest.domains.length, 10);
     assert.ok(manifest.domains.some((domain) => domain.id === 'ui-automation'));
     assert.ok(

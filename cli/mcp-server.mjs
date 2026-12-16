@@ -16,6 +16,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import * as z from 'zod/v4';
 
 import { DEFECT_API } from '../lh-plugins/lh-defect-submit.mjs';
+import { QUEUE_API } from '../lh-plugins/lh-queue.mjs';
 import { analysisRevision } from '../lh-plugins/req-analysis-revision.mjs';
 import { mcpCapabilityManifest } from '../builtin/mcp/capabilities.mjs';
 import {
@@ -27,6 +28,7 @@ import {
   caseExecutionToJob,
 } from '../builtin/jobs/case-execution-job-adapter.mjs';
 import { casePlanJobEvents, casePlanToJob } from '../builtin/jobs/case-plan-job-adapter.mjs';
+import { queueTaskJobEvents, queueTaskToJob } from '../builtin/jobs/queue-task-adapter.mjs';
 import { buildJobRunBundle, jobEvidenceResources } from '../builtin/jobs/evidence-resources.mjs';
 import { INTERACTIVE_ACTION_NAMES } from '../lh-plugins/uiauto-explorer/actions.mjs';
 import { startLocalServer } from './server.mjs';
@@ -521,6 +523,32 @@ async function waitForExecutionPlan(apiBase, planId, timeoutMs) {
   return { ok: true, plan: latest };
 }
 
+async function waitForQueueTask(apiBase, taskId, timeoutMs, afterSeq = 0) {
+  const deadline = Date.now() + Math.max(1000, Math.min(Number(timeoutMs) || 25_000, 55_000));
+  let latest = null;
+  while (Date.now() < deadline) {
+    const data = await apiRequest(apiBase, `${QUEUE_API}/tasks/${encodeURIComponent(taskId)}`);
+    latest = data.task;
+    if (['succeeded', 'failed', 'blocked', 'cancelled'].includes(latest?.state)) break;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  if (!latest) {
+    const data = await apiRequest(apiBase, `${QUEUE_API}/tasks/${encodeURIComponent(taskId)}`);
+    latest = data.task;
+  }
+  const eventData = await apiRequest(
+    apiBase,
+    `${QUEUE_API}/tasks/${encodeURIComponent(taskId)}/events?afterSeq=${encodeURIComponent(
+      String(afterSeq),
+    )}&limit=200`,
+  );
+  return {
+    ok: true,
+    task: latest,
+    events: Array.isArray(eventData.events) ? eventData.events : [],
+  };
+}
+
 function automationBatchIdFromJob(jobId) {
   const id = String(jobId || '');
   if (!id.startsWith('job_batch_') || id.length <= 'job_batch_'.length) {
@@ -543,6 +571,14 @@ function casePlanIdFromJob(jobId) {
     throw new BridgeError('该 Job ID 不是队列计划', 400);
   }
   return id.slice('job_queue_'.length);
+}
+
+function queueTaskIdFromJob(jobId) {
+  const id = String(jobId || '');
+  if (!id.startsWith('job_task_') || id.length <= 'job_task_'.length) {
+    throw new BridgeError('该 Job ID 不是持久队列任务', 400);
+  }
+  return id.slice('job_task_'.length);
 }
 
 async function currentSpaceId(apiBase) {
@@ -589,6 +625,16 @@ async function readUnifiedJob(apiBase, jobId) {
       job: casePlanToJob(data.plan, { spaceId }),
       sourceKind: 'queue_batch',
       source: data.plan,
+    };
+  }
+  if (String(jobId).startsWith('job_task_')) {
+    const taskId = queueTaskIdFromJob(jobId);
+    const data = await apiRequest(apiBase, `${QUEUE_API}/tasks/${encodeURIComponent(taskId)}`);
+    if (!data.task) throw new BridgeError('持久队列任务不存在', 404);
+    return {
+      job: queueTaskToJob(data.task, { spaceId }),
+      sourceKind: 'queue_task',
+      source: data.task,
     };
   }
   throw new BridgeError('未知 Job ID 类型', 400);
@@ -1285,9 +1331,9 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '提交 Lantern 异步任务',
       description:
-        '按统一 Job 信封提交持久化任务；agent_run 可使用 goal + url + acceptanceCriteria 启动目标驱动 Agent，并使用预算和幂等键约束执行。',
+        '按统一 Job 信封提交可持久化任务；支持 automation_batch、agent_run、queue_batch 和持久队列 queue_task，并使用幂等键避免重复执行。',
       inputSchema: {
-        kind: z.enum(['automation_batch', 'agent_run', 'queue_batch']),
+        kind: z.enum(['automation_batch', 'agent_run', 'queue_batch', 'queue_task']),
         idempotencyKey: z.string().min(1).max(120),
         automationCaseIds: z.array(z.string()).min(1).optional(),
         env: z.string().max(80).optional(),
@@ -1331,6 +1377,20 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
             dataNote: z.string().optional(),
           })
           .optional(),
+        queueKind: z.enum(['agent_run', 'automation_batch', 'case_item', 'custom']).optional(),
+        payload: z.record(z.string(), z.unknown()).optional(),
+        requirements: z
+          .object({
+            browsers: z.array(z.string()).max(50).optional(),
+            os: z.array(z.string()).max(10).optional(),
+            projects: z.array(z.string()).max(50).optional(),
+            credentials: z.array(z.string()).max(50).optional(),
+            tags: z.array(z.string()).max(50).optional(),
+          })
+          .optional(),
+        resources: z.array(z.string()).max(100).optional(),
+        priority: z.number().int().min(-1000).max(1000).optional(),
+        maxAttempts: z.number().int().min(1).max(20).optional(),
         expectedFileHash: z.string().optional(),
         caseIds: z.array(z.string()).min(1).optional(),
         engine: z.enum(['browser', 'automation']).optional(),
@@ -1410,7 +1470,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           if (!data.run) throw new BridgeError('AI 用例任务创建失败', 502);
           job = caseExecutionToJob(data.run, { spaceId });
         }
-      } else {
+      } else if (args.kind === 'queue_batch') {
         if (
           !args.casePath ||
           !args.expectedFileHash ||
@@ -1453,6 +1513,26 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           plan = started.plan || plan;
         }
         job = casePlanToJob(plan, { spaceId });
+      } else {
+        const data = await apiRequest(apiBase, `${QUEUE_API}/tasks`, {
+          method: 'POST',
+          body: {
+            idempotencyKey: args.idempotencyKey,
+            kind: args.queueKind || 'custom',
+            priority: args.priority,
+            projectId: args.projectId,
+            environment: args.environment?.name,
+            role: args.environment?.role,
+            build: args.environment?.build,
+            requirements: args.requirements,
+            resources: args.resources,
+            payload: args.payload,
+            maxAttempts: args.maxAttempts,
+          },
+          timeoutMs: 30_000,
+        });
+        if (!data.task) throw new BridgeError('持久队列任务创建失败', 502);
+        job = queueTaskToJob(data.task, { spaceId });
       }
       return toolResult(
         { ok: true, job },
@@ -1489,13 +1569,24 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     },
     protectedTool(async ({ jobId, afterSeq = 0, limit = 100 }) => {
       const { job, sourceKind, source } = await readUnifiedJob(apiBase, jobId);
-      const events = (
-        sourceKind === 'automation_batch'
-          ? automationBatchJobEvents(source, { afterSeq })
-          : sourceKind === 'agent_run'
-            ? caseExecutionJobEvents(source, { afterSeq })
-            : casePlanJobEvents(source, { afterSeq })
-      ).slice(0, limit);
+      let events;
+      if (sourceKind === 'queue_task') {
+        const data = await apiRequest(
+          apiBase,
+          `${QUEUE_API}/tasks/${encodeURIComponent(source.id)}/events?afterSeq=${encodeURIComponent(
+            String(afterSeq),
+          )}&limit=${encodeURIComponent(String(limit))}`,
+        );
+        events = queueTaskJobEvents(data.events, { afterSeq }).slice(0, limit);
+      } else {
+        events = (
+          sourceKind === 'automation_batch'
+            ? automationBatchJobEvents(source, { afterSeq })
+            : sourceKind === 'agent_run'
+              ? caseExecutionJobEvents(source, { afterSeq })
+              : casePlanJobEvents(source, { afterSeq })
+        ).slice(0, limit);
+      }
       return toolResult({
         ok: true,
         jobId: job.id,
@@ -1639,6 +1730,15 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           ok: true,
           job: casePlanToJob(data.plan, { spaceId }),
           events: casePlanJobEvents(data.plan, { afterSeq }),
+        });
+      }
+      if (String(jobId).startsWith('job_task_')) {
+        const taskId = queueTaskIdFromJob(jobId);
+        const data = await waitForQueueTask(apiBase, taskId, timeoutMs, afterSeq);
+        return toolResult({
+          ok: true,
+          job: queueTaskToJob(data.task, { spaceId }),
+          events: queueTaskJobEvents(data.events, { afterSeq }),
         });
       }
       throw new BridgeError('未知 Job ID 类型', 400);
@@ -2118,6 +2218,19 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         return toolResult({
           ok: true,
           job: casePlanToJob(data.plan, { spaceId }),
+        });
+      }
+      if (String(jobId).startsWith('job_task_')) {
+        const taskId = queueTaskIdFromJob(jobId);
+        const data = await apiRequest(
+          apiBase,
+          `${QUEUE_API}/tasks/${encodeURIComponent(taskId)}/cancel`,
+          { method: 'POST', body: {}, timeoutMs: 30_000 },
+        );
+        if (!data.task) throw new BridgeError('任务取消失败', 502);
+        return toolResult({
+          ok: true,
+          job: queueTaskToJob(data.task, { spaceId }),
         });
       }
       throw new BridgeError('未知 Job ID 类型', 400);

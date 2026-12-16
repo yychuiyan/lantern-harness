@@ -15,6 +15,7 @@ import {
 } from '../jobs/evidence-resources.mjs';
 import { jobContractSummary } from '../jobs/job-contract.mjs';
 import { createOracleContractSummary } from '../oracle/contracts.mjs';
+import { queueContractSummary } from '../queue/contracts.mjs';
 import { FAILURE_DIAGNOSTICS_VERSION } from '../trace/diagnostics.mjs';
 import { RUN_MANIFEST_VERSION } from '../trace/run-manifest.mjs';
 import { STEP_INDEX_VERSION } from '../trace/steps.mjs';
@@ -84,7 +85,7 @@ export function mcpCapabilityManifest(options = {}) {
     modes: {
       interactiveTools: true,
       lanternManagedJobs: true,
-      managedJobKinds: ['automation_batch', 'agent_run', 'queue_batch'],
+      managedJobKinds: ['automation_batch', 'agent_run', 'queue_batch', 'queue_task'],
     },
     domains: DOMAINS.map((domain) => ({
       ...domain,
@@ -107,6 +108,7 @@ export function mcpCapabilityManifest(options = {}) {
       agentRecoveryHints: true,
       agentTrajectoryToScript: true,
       queueJobs: true,
+      durableTaskQueue: true,
       dataOracle: true,
       oracleFixtures: true,
       runFixtureCleanup: true,
@@ -138,6 +140,7 @@ export function mcpCapabilityManifest(options = {}) {
         kinds: [ARTIFACT_KIND_SCREENSHOT],
       },
       job: jobContractSummary(),
+      queue: queueContractSummary(),
       evidence: {
         version: EVIDENCE_CONTRACT_VERSION,
         kinds: [...EVIDENCE_KINDS],

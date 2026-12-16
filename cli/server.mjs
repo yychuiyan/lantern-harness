@@ -19,6 +19,7 @@ import { lhResourcesPlugin } from '../lh-plugins/lh-resources.mjs';
 import { lhAttachPlugin } from '../lh-plugins/lh-attach.mjs';
 import { lhMcpPlugin } from '../lh-plugins/lh-mcp.mjs';
 import { lhOraclePlugin } from '../lh-plugins/lh-oracle.mjs';
+import { lhQueuePlugin } from '../lh-plugins/lh-queue.mjs';
 import { lhTodosPlugin } from '../lh-plugins/lh-todos.mjs';
 import { lhTasksPlugin } from '../lh-plugins/lh-tasks.mjs';
 import { lhPmPlugin } from '../lh-plugins/lh-pm.mjs';
@@ -67,6 +68,7 @@ function attachPlugins(app, dataRoot) {
     middlewares: app,
   };
   const plugins = [
+    lhQueuePlugin(),
     lhOraclePlugin(),
     tbSessionRunsPlugin(),
     lhSpacesPlugin(),

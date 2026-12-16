@@ -19,7 +19,12 @@ export const JOB_STATES = Object.freeze([
 
 export const JOB_TERMINAL_STATES = new Set(['succeeded', 'failed', 'blocked', 'cancelled']);
 
-export const JOB_KINDS = Object.freeze(['agent_run', 'automation_batch', 'queue_batch']);
+export const JOB_KINDS = Object.freeze([
+  'agent_run',
+  'automation_batch',
+  'queue_batch',
+  'queue_task',
+]);
 
 const TRANSITIONS = Object.freeze({
   queued: Object.freeze(['running', 'cancelled']),

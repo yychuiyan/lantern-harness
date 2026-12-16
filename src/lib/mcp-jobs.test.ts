@@ -13,6 +13,8 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
   let batchStatus = 'pending';
   let agentStatus = 'running';
   let planStatus = 'draft';
+  let taskState = 'queued';
+  let taskPayload: Record<string, unknown> = {};
   const calls: Array<{ method: string; path: string; body: Record<string, any> | null }> = [];
   const batch = () => ({
     id: 'batch-001',
@@ -62,6 +64,26 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
     ],
     createdAt: '2026-12-16T15:00:00.000Z',
     updatedAt: '2026-12-16T15:00:01.000Z',
+  });
+  const task = () => ({
+    id: 'task-001',
+    idempotencyKey: 'task:key',
+    kind: 'custom',
+    state: taskState,
+    priority: 5,
+    projectId: 'project-1',
+    environment: 'test',
+    role: 'buyer',
+    build: '1.0.0',
+    payload: taskPayload,
+    requirements: { tags: ['linux'] },
+    attempts: 0,
+    maxAttempts: 3,
+    workerId: '',
+    cancelRequested: taskState === 'cancelling' || taskState === 'cancelled',
+    eventSeq: 2,
+    createdAt: '2026-12-16T16:00:00.000Z',
+    updatedAt: '2026-12-16T16:00:02.000Z',
   });
 
   const server = http.createServer(async (request, response) => {
@@ -126,6 +148,38 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
     }
     if (path === '/__tb_case_run/plans/plan-001') {
       response.end(JSON.stringify({ ok: true, plan: plan() }));
+      return;
+    }
+    if (path === '/__tb_queue/tasks' && request.method === 'POST') {
+      taskState = 'queued';
+      taskPayload = body?.payload || {};
+      response.end(JSON.stringify({ ok: true, task: task() }));
+      return;
+    }
+    if (path === '/__tb_queue/tasks/task-001' && request.method === 'GET') {
+      response.end(JSON.stringify({ ok: true, task: task() }));
+      return;
+    }
+    if (path.startsWith('/__tb_queue/tasks/task-001/events')) {
+      response.end(
+        JSON.stringify({
+          ok: true,
+          events: [
+            { taskId: 'task-001', seq: 1, type: 'task.enqueued', data: {} },
+            {
+              taskId: 'task-001',
+              seq: 2,
+              type: 'task.progress',
+              data: { progress: 40, phase: 'prepare' },
+            },
+          ],
+        }),
+      );
+      return;
+    }
+    if (path === '/__tb_queue/tasks/task-001/cancel' && request.method === 'POST') {
+      taskState = 'cancelled';
+      response.end(JSON.stringify({ ok: true, task: task() }));
       return;
     }
     response.end(JSON.stringify({ ok: true }));
@@ -206,6 +260,7 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
       'automation_batch',
       'agent_run',
       'queue_batch',
+      'queue_task',
     ]);
 
     const batchSubmitted = await call('lantern_job_submit', {
@@ -284,6 +339,45 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
     const cancelledQueue = await call('lantern_job_cancel', { jobId: 'job_queue_plan-001' });
     assert.equal(cancelledQueue.job.state, 'cancelled');
 
+    const persistent = await call('lantern_job_submit', {
+      kind: 'queue_task',
+      idempotencyKey: 'task:key',
+      queueKind: 'custom',
+      payload: { orderId: 'order-1' },
+      requirements: { tags: ['linux'] },
+      environment: { name: 'test', role: 'buyer', build: '1.0.0' },
+      priority: 5,
+      maxAttempts: 3,
+    });
+    assert.equal(persistent.job.id, 'job_task_task-001');
+    assert.equal(persistent.job.kind, 'queue_task');
+    assert.equal(persistent.job.state, 'queued');
+    assert.equal(persistent.job.resource.type, 'queue_task');
+    const fetchedTask = await call('lantern_job_get', { jobId: 'job_task_task-001' });
+    assert.equal(fetchedTask.job.resource.taskKind, 'custom');
+    assert.equal(
+      calls.find((item) => item.path === '/__tb_queue/tasks')?.body?.payload?.orderId,
+      'order-1',
+    );
+    const taskEvents = await call('lantern_job_events', {
+      jobId: 'job_task_task-001',
+      afterSeq: 1,
+    });
+    assert.deepEqual(
+      taskEvents.events.map((event: { type: string }) => event.type),
+      ['job.progress'],
+    );
+    taskState = 'succeeded';
+    const waitedTask = await call('lantern_job_wait', {
+      jobId: 'job_task_task-001',
+      afterSeq: 1,
+      timeoutMs: 1000,
+    });
+    assert.equal(waitedTask.job.state, 'succeeded');
+    taskState = 'queued';
+    const cancelledTask = await call('lantern_job_cancel', { jobId: 'job_task_task-001' });
+    assert.equal(cancelledTask.job.state, 'cancelled');
+
     const criticalNames = [
       'lantern_capabilities',
       'lantern_job_submit',
@@ -312,7 +406,7 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
       .createHash('sha256')
       .update(JSON.stringify(criticalSnapshot))
       .digest('hex');
-    assert.equal(catalogHash, 'df46ff8e6801a58f664fef04836cdb2680eeb7b12fb7c8e940c54d3df872b3da');
+    assert.equal(catalogHash, '4245196bbc580d12357090058712fcd02bb76893f8c9c496977bfb72a8382791');
   } finally {
     await client.close();
     await mcp.close();

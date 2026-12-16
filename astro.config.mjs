@@ -38,6 +38,7 @@ import { lhResourcesPlugin } from './lh-plugins/lh-resources.mjs';
 import { lhAttachPlugin } from './lh-plugins/lh-attach.mjs';
 import { lhMcpPlugin } from './lh-plugins/lh-mcp.mjs';
 import { lhOraclePlugin } from './lh-plugins/lh-oracle.mjs';
+import { lhQueuePlugin } from './lh-plugins/lh-queue.mjs';
 import {
   lhCasesPlugin,
   lhKnowledgePlugin,
@@ -99,6 +100,7 @@ export default defineConfig({
       },
     },
     plugins: [
+      lhQueuePlugin(),
       lhOraclePlugin(),
       tailwindcss(),
       tbSessionRunsPlugin(),
