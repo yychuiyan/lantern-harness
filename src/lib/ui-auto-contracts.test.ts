@@ -19,6 +19,13 @@ describe('自动化探索契约', () => {
     assert.equal(AUTOMATION_CONTRACT_VERSION, 1);
     assert.deepEqual(summary.actions, [...STEP_ACTIONS]);
     assert.deepEqual(IR_STEP_ACTIONS, STEP_ACTIONS);
+    assert.equal(
+      summary.runtimeActions.some(
+        (item: { name: string; risk: string }) =>
+          item.name === 'upload' && item.risk === 'file-read',
+      ),
+      true,
+    );
     assert.deepEqual(summary.locatorKinds, [
       'testid',
       'role',

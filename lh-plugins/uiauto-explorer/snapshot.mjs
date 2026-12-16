@@ -42,7 +42,8 @@ export function snapshotInPage(options) {
   const refStore = window.__lanternRefs || (window.__lanternRefs = new Map());
   let seq = Number(window.__lanternRefSeq) || 0;
   // 每次导航后文档编号会变，旧 ref 不会恰好指向新页面里的同名序号
-  const prefix = window.__lanternRefPrefix || '';
+  const frameId = window.__lanternFrameId || '';
+  const prefix = `${frameId ? `${frameId}-` : ''}${window.__lanternRefPrefix || ''}`;
   const requestedRoot = targetRef ? refStore.get(targetRef) : null;
 
   // 严格模式下每次快照都开启新一代；上一代 ref 不再能操作元素。
@@ -59,7 +60,9 @@ export function snapshotInPage(options) {
       return element.__lanternRef;
     }
     seq += 1;
-    const ref = strictRefs ? `${prefix}${generation}-e${seq}` : `${prefix}e${seq}`;
+    const ref = strictRefs
+      ? `${frameId ? `${frameId}-` : ''}${generation}-e${seq}`
+      : `${prefix}e${seq}`;
     element.__lanternRef = ref;
     refStore.set(ref, element);
     return ref;

@@ -4848,6 +4848,7 @@ export function lhUiautoPlugin() {
             const result = await callExplorer(sessionId, 'snapshot', {
               depth: intOr(body.depth, 6, 1, 20),
               targetRef: text(body.targetRef, 32),
+              frameRef: text(body.frameRef, 32),
             });
             return sendJson(res, 200, {
               ok: true,
@@ -4867,9 +4868,26 @@ export function lhUiautoPlugin() {
               {
                 action: text(body.action, 32),
                 ref: text(body.ref, 32),
+                targetRef: text(body.targetRef, 32),
+                frameRef: text(body.frameRef, 32),
+                pageId: text(body.pageId, 32),
+                dialogPolicy: text(body.dialogPolicy, 20),
+                dialogText: text(body.dialogText, 1000),
                 text: typeof body.text === 'string' ? body.text.slice(0, 4000) : '',
-                value: typeof body.value === 'string' ? body.value.slice(0, 4000) : '',
+                value:
+                  typeof body.value === 'string'
+                    ? body.value.slice(0, 4000)
+                    : Number.isFinite(Number(body.value))
+                      ? String(body.value)
+                      : '',
+                values: Array.isArray(body.values)
+                  ? body.values.slice(0, 30).map((item) => String(item).slice(0, 300))
+                  : [],
+                files: Array.isArray(body.files)
+                  ? body.files.slice(0, 20).map((item) => String(item).slice(0, 1000))
+                  : [],
                 key: text(body.key, 40),
+                timeout: intOr(body.timeout, 30000, 1000, 60000),
                 note: text(body.note, 200),
                 snapshot: body.snapshot !== false,
                 settle: intOr(body.settle, 300, 0, 10000),
@@ -4888,7 +4906,10 @@ export function lhUiautoPlugin() {
             const body = JSON.parse((await readBodyLimited(req)) || '{}');
             const sessionId = text(body.sessionId, 64);
             await requireExplorer(sessionId);
-            const result = await callExplorer(sessionId, 'probe', { ref: text(body.ref, 32) });
+            const result = await callExplorer(sessionId, 'probe', {
+              ref: text(body.ref, 32),
+              frameRef: text(body.frameRef, 32),
+            });
             // 带 stepId 时顺手把定位器回填到左侧计划，省得模型再写一遍
             const stepId = text(body.stepId, 40);
             let plan = null;
@@ -4964,6 +4985,7 @@ export function lhUiautoPlugin() {
                 text: text(body.text, 200),
                 ms: intOr(body.ms, 500, 0, 15000),
                 timeout: intOr(body.timeout, 15000, 1000, 60000),
+                frameRef: text(body.frameRef, 32),
               },
               90000,
             );

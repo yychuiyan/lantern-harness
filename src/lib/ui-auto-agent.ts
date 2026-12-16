@@ -8,6 +8,10 @@
  */
 import type { ToolDef } from './llm';
 import { frameworkKindLabel, UI_AUTO_API, type UiAutoProject } from './ui-auto';
+import {
+  getActionDefinition,
+  runtimeActionSchema,
+} from '../../lh-plugins/uiauto-explorer/actions.mjs';
 
 export const UI_AUTO_AGENT_API = `${UI_AUTO_API}/agent`;
 
@@ -219,6 +223,26 @@ export interface UiSnapshotResult {
   stepId?: string;
   strictRefs?: boolean;
   observationId?: string;
+  pageId?: string;
+  frameId?: string;
+  frames?: Array<{
+    id: string;
+    pageId: string;
+    name: string;
+    url: string;
+    main: boolean;
+    active: boolean;
+  }>;
+  pages?: Array<{ id: string; active: boolean; url: string; title: string; frames?: number }>;
+  dialogs?: Array<{
+    seq: number;
+    at: string;
+    pageId: string;
+    type: string;
+    message: string;
+    policy: string;
+  }>;
+  artifacts?: Array<{ kind: string; file: string; bytes: number }>;
   observation?: {
     kind: string;
     id: string;
@@ -459,6 +483,7 @@ export async function snapshotPage(
   options: {
     depth?: number;
     targetRef?: string;
+    frameRef?: string;
     view?: 'full' | 'reference';
     stepId?: string;
   } = {},
@@ -471,15 +496,29 @@ export async function browserAction(
   params: {
     action: string;
     ref?: string;
+    targetRef?: string;
+    frameRef?: string;
+    pageId?: string;
     text?: string;
     value?: string;
+    values?: string[];
+    files?: string[];
     key?: string;
+    timeout?: number;
+    dialogPolicy?: 'accept' | 'dismiss';
+    dialogText?: string;
     note?: string;
     snapshot?: boolean;
     view?: 'full' | 'reference';
     stepId?: string;
   },
-): Promise<UiSnapshotResult & { action: string }> {
+): Promise<
+  UiSnapshotResult & {
+    action: string;
+    artifacts?: Array<{ kind: string; file: string; bytes: number }>;
+    dialogs?: UiSnapshotResult['dialogs'];
+  }
+> {
   return request('/action', { method: 'POST', body: JSON.stringify({ sessionId, ...params }) });
 }
 
@@ -489,6 +528,7 @@ export async function waitForPage(
     text?: string;
     ms?: number;
     timeout?: number;
+    frameRef?: string;
     view?: 'full' | 'reference';
     stepId?: string;
   } = {},
@@ -545,10 +585,11 @@ export async function probeRef(
   sessionId: string,
   ref: string,
   stepId?: string,
+  frameRef?: string,
 ): Promise<UiProbeResult> {
   return request('/probe', {
     method: 'POST',
-    body: JSON.stringify({ sessionId, ref, stepId }),
+    body: JSON.stringify({ sessionId, ref, stepId, frameRef }),
   });
 }
 
@@ -818,6 +859,39 @@ const stepIdParam = {
   type: 'string',
   description: '可选：这次观察或动作对应的计划步骤 id（如 p2），用于把证据关联到步骤。',
 };
+const dialogPolicyParam = {
+  type: 'string',
+  enum: ['accept', 'dismiss'],
+  description: '下一个浏览器对话框的处理；默认 dismiss，只有明确 accept 才确认',
+};
+const dialogTextParam = {
+  type: 'string',
+  description: 'accept 浏览器 prompt 时输入的文本',
+};
+
+function extendedActionTool(name: string, description: string): ToolDef {
+  const definition = getActionDefinition(name) as { risk?: string } | null;
+  const schema = runtimeActionSchema(name) as {
+    properties: Record<string, unknown>;
+    required?: string[];
+  };
+  return {
+    type: 'function',
+    function: {
+      name: `ui_browser_${name}`,
+      description: `${description}（风险：${definition?.risk || 'unknown'}）`,
+      parameters: {
+        type: 'object',
+        properties: {
+          ...schema.properties,
+          view: viewParam,
+          stepId: stepIdParam,
+        },
+        required: schema.required || [],
+      },
+    },
+  };
+}
 
 /**
  * 只做测试设计、不碰浏览器的工具。
@@ -924,6 +998,7 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
         properties: {
           depth: { type: 'number', description: '快照深度，默认 6，越大越啰嗦' },
           targetRef: { type: 'string', description: '只看某个元素的子树' },
+          frameRef: { type: 'string', description: '可选：查看指定 iframe/frame 句柄' },
           view: viewParam,
           stepId: stepIdParam,
         },
@@ -991,6 +1066,8 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
           note: { type: 'string', description: '这一步在做什么' },
           view: viewParam,
           stepId: stepIdParam,
+          dialogPolicy: dialogPolicyParam,
+          dialogText: dialogTextParam,
         },
         required: ['ref'],
       },
@@ -1021,17 +1098,18 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
     type: 'function',
     function: {
       name: 'ui_browser_select',
-      description: '选择下拉框选项（按 value 或可见文本）。',
+      description: '选择下拉框选项（单选用 value，多选用 values）。',
       parameters: {
         type: 'object',
         properties: {
           ref: refParam,
           value: { type: 'string' },
+          values: { type: 'array', items: { type: 'string' } },
           note: { type: 'string' },
           view: viewParam,
           stepId: stepIdParam,
         },
-        required: ['ref', 'value'],
+        required: ['ref'],
       },
     },
   },
@@ -1045,6 +1123,8 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
         properties: {
           key: { type: 'string' },
           ref: { type: 'string' },
+          dialogPolicy: dialogPolicyParam,
+          dialogText: dialogTextParam,
           view: viewParam,
           stepId: stepIdParam,
         },
@@ -1052,6 +1132,14 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
       },
     },
   },
+  extendedActionTool('dblclick', '双击当前 ref 指向的元素'),
+  extendedActionTool('rightclick', '在元素上打开右键菜单'),
+  extendedActionTool('drag', '把源 ref 拖到 targetRef'),
+  extendedActionTool('upload', '向文件输入框上传项目批准目录内的文件'),
+  extendedActionTool('download', '点击元素并把下载文件保存到当前会话受控目录'),
+  extendedActionTool('reload', '刷新当前页面'),
+  extendedActionTool('switchPage', '切换到一个已登记的页面句柄'),
+  extendedActionTool('closePage', '关闭指定页面句柄，不能关闭最后一个页面'),
   {
     type: 'function',
     function: {
@@ -1074,7 +1162,15 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
     function: {
       name: 'ui_browser_back',
       description: '浏览器后退一步。',
-      parameters: { type: 'object', properties: { view: viewParam, stepId: stepIdParam } },
+      parameters: {
+        type: 'object',
+        properties: {
+          view: viewParam,
+          stepId: stepIdParam,
+          dialogPolicy: dialogPolicyParam,
+          dialogText: dialogTextParam,
+        },
+      },
     },
   },
   {
@@ -1089,6 +1185,7 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
           text: { type: 'string', description: '要等待出现的可见文案' },
           ms: { type: 'number', description: '没有 text 时等待的毫秒数' },
           timeout: { type: 'number', description: '等待 text 的超时毫秒数，默认 15000' },
+          frameRef: { type: 'string', description: '可选：等待指定 iframe/frame 句柄' },
           view: viewParam,
           stepId: stepIdParam,
         },
@@ -1136,6 +1233,7 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
             type: 'string',
             description: '可选：左侧计划里的步骤 id（如 p2）。传了会把定位器回填到该步骤。',
           },
+          frameRef: { type: 'string', description: '可选：在指定 iframe/frame 句柄中探测' },
         },
         required: ['ref'],
       },
@@ -1300,6 +1398,12 @@ function snapshotToolPayload(result: UiSnapshotResult, maxChars = 12000) {
     stepId: result.stepId || result.observation?.stepId,
     strictRefs: result.strictRefs,
     observationId: result.observationId,
+    pageId: result.pageId,
+    frameId: result.frameId,
+    frames: result.frames,
+    pages: result.pages,
+    dialogs: result.dialogs,
+    artifacts: result.artifacts,
   };
   if (result.referenceOnly) {
     payload.referenceOnly = true;
@@ -1324,6 +1428,19 @@ export async function runUiAutoAgentTool(
   }
   const sessionId = ctx.sessionId;
   const str = (key: string) => (typeof args[key] === 'string' ? String(args[key]) : '');
+  const actionExtras = () => ({
+    targetRef: str('targetRef') || undefined,
+    frameRef: str('frameRef') || undefined,
+    pageId: str('pageId') || undefined,
+    values: Array.isArray(args.values) ? args.values.map(String) : undefined,
+    files: Array.isArray(args.files) ? args.files.map(String) : undefined,
+    timeout: Number.isFinite(Number(args.timeout)) ? Number(args.timeout) : undefined,
+    note: str('note') || undefined,
+    dialogPolicy: str('dialogPolicy') === 'accept' ? ('accept' as const) : ('dismiss' as const),
+    dialogText: str('dialogText') || undefined,
+    view: str('view') === 'reference' ? ('reference' as const) : ('full' as const),
+    stepId: str('stepId') || undefined,
+  });
 
   try {
     if (name === 'ui_plan_steps') {
@@ -1369,6 +1486,7 @@ export async function runUiAutoAgentTool(
       const result = await snapshotPage(sessionId, {
         depth: Number(args.depth) || undefined,
         targetRef: str('targetRef') || undefined,
+        frameRef: str('frameRef') || undefined,
         view: str('view') === 'reference' ? 'reference' : 'full',
         stepId: str('stepId') || undefined,
       });
@@ -1422,9 +1540,7 @@ export async function runUiAutoAgentTool(
         ref: str('ref'),
         text: str('text'),
         value: str('value'),
-        note: str('note'),
-        view: str('view') === 'reference' ? 'reference' : 'full',
-        stepId: str('stepId') || undefined,
+        ...actionExtras(),
       });
       return JSON.stringify({
         ok: true,
@@ -1438,19 +1554,37 @@ export async function runUiAutoAgentTool(
         action: 'press',
         ref: str('ref'),
         key: str('key'),
-        view: str('view') === 'reference' ? 'reference' : 'full',
-        stepId: str('stepId') || undefined,
+        ...actionExtras(),
       });
       return JSON.stringify({ ok: true, ...snapshotToolPayload(result, 9000) });
     }
 
     if (name === 'ui_browser_back') {
-      const result = await browserAction(sessionId, {
-        action: 'back',
-        view: str('view') === 'reference' ? 'reference' : 'full',
-        stepId: str('stepId') || undefined,
-      });
+      const result = await browserAction(sessionId, { action: 'back', ...actionExtras() });
       return JSON.stringify({ ok: true, ...snapshotToolPayload(result, 9000) });
+    }
+
+    if (
+      name === 'ui_browser_dblclick' ||
+      name === 'ui_browser_rightclick' ||
+      name === 'ui_browser_drag' ||
+      name === 'ui_browser_upload' ||
+      name === 'ui_browser_download' ||
+      name === 'ui_browser_reload' ||
+      name === 'ui_browser_switchPage' ||
+      name === 'ui_browser_closePage'
+    ) {
+      const result = await browserAction(sessionId, {
+        action: name.replace('ui_browser_', ''),
+        ref: str('ref'),
+        ...actionExtras(),
+      });
+      return JSON.stringify({
+        ok: true,
+        action: result.action,
+        artifacts: result.artifacts || [],
+        ...snapshotToolPayload(result, 9000),
+      });
     }
 
     if (name === 'ui_browser_wait') {
@@ -1458,6 +1592,7 @@ export async function runUiAutoAgentTool(
         text: str('text') || undefined,
         ms: Number(args.ms) || undefined,
         timeout: Number(args.timeout) || undefined,
+        frameRef: str('frameRef') || undefined,
         view: str('view') === 'reference' ? 'reference' : 'full',
         stepId: str('stepId') || undefined,
       });
@@ -1505,7 +1640,12 @@ export async function runUiAutoAgentTool(
       const ref = str('ref');
       if (!ref) return JSON.stringify({ error: '缺少 ref' });
       const stepId = str('stepId');
-      const result = await probeRef(sessionId, ref, stepId || undefined);
+      const result = await probeRef(
+        sessionId,
+        ref,
+        stepId || undefined,
+        str('frameRef') || undefined,
+      );
       if (stepId && result.plan) ctx.onPlan?.(result.plan);
       return JSON.stringify({
         ref: result.ref,

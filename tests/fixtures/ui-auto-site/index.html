@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <title>Lantern UI Action Fixture</title>
+    <style>
+      body { font-family: sans-serif; margin: 24px; }
+      section { border: 1px solid #ddd; margin: 12px 0; padding: 14px; }
+      iframe { width: 260px; height: 90px; border: 1px solid #ccc; }
+    </style>
+  </head>
+  <body>
+    <h1>Lantern UI Action Fixture</h1>
+    <section id="shadow-host"><h2>Shadow DOM</h2></section>
+    <section>
+      <h2>弹窗与对话框</h2>
+      <button onclick="window.open('/popup.html', '_blank')">打开新窗口</button>
+      <button onclick="alert('提示信息')">触发 alert</button>
+      <button onclick="if (confirm('确认提交吗')) this.dataset.result = 'accepted'">
+        触发 confirm
+      </button>
+    </section>
+    <section>
+      <h2>上传与下载</h2>
+      <input id="upload" type="file" multiple />
+      <a id="download" href="/download.txt" download="lantern-demo.txt">下载文本文件</a>
+    </section>
+    <section>
+      <h2>异步加载</h2>
+      <button id="async-load" onclick="loadLater()">加载结果</button>
+      <p id="async-result">尚未加载</p>
+    </section>
+    <section>
+      <h2>同源 iframe</h2>
+      <iframe src="/same-origin.html" title="same-origin-frame"></iframe>
+    </section>
+    <section>
+      <h2>跨域 iframe</h2>
+      <iframe src="http://127.0.0.1:4322/cross-origin.html" title="cross-origin-frame"></iframe>
+    </section>
+    <script>
+      const host = document.querySelector('#shadow-host');
+      const root = host.attachShadow({ mode: 'open' });
+      root.innerHTML =
+        '<button id="shadow-button">Shadow 按钮</button><span id="shadow-result">未点击</span>';
+      root.querySelector('button').addEventListener('click', () => {
+        root.querySelector('#shadow-result').textContent = '已点击';
+      });
+      function loadLater() {
+        const target = document.querySelector('#async-result');
+        target.textContent = '加载中';
+        setTimeout(() => {
+          target.textContent = '加载完成';
+        }, 300);
+      }
+    </script>
+  </body>
+</html>

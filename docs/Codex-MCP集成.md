@@ -211,10 +211,18 @@ UI 自动化闭环分为项目、原子评估、探索写盘、流程编排和�
 3. `lantern_case_automation_cases` 读取稳定来源用例 ID，`lantern_case_automation_iterations` 读取项目现有 iteration 和自动建议。
 4. `lantern_case_automation_assess` 评估明确选择的功能用例并生成自动 / 手动执行方式、是否需要流程、稳定性、门禁资格、角色和原子 UI Plan。每批最多 100 条，页面默认按 20 条分片；只有 `scopeAction=keep` 才生成原子 UI 自动化，转接口 / 转性能 / 退役项不产生 `automationCases`；使用 `valueFrom` 的原子块会标记 `flowOnly`，只能通过流程运行。评估记录写入本机缓存，正式用例文件和项目尚未修改。
 5. 用户确认后 `lantern_case_automation_apply` 必须同时传 `selectedSourceCaseIds` 和 `selectedAutomationCaseIds`，只写入明确选择的可自动化用例，落到 `用例管理/自动化测试/`，并创建绑定 `automationCaseId`、目标 iteration 文件和脚本的生成会话。手动用例不生成伪自动化行；评估后技能或源文件变化会拒绝旧结果。
-6. 对返回的 `uiSessionId` 使用 `lantern_uiauto_agent_session_get`；用 `open`、`snapshot`、`action`、`wait`、`probe` 在当前目标系统中探索并绑定定位器。步骤可带 `actorRoleId`、检查点字段和 `captureAs` / `valueFrom`；缺角色登录态时先让用户补充。打开、快照、动作和等待都可传 `view=reference` 只拿 `observationId/runId/generation`；后续用 `lantern_uiauto_agent_observation` 按 `ref` 子树、深度或文本读取，用 `observations` 按运行/步骤筛选，用 `observation_diff` 比较语义变化。历史观测只读，不会操作页面或改变当前 `ref`。
+6. 对返回的 `uiSessionId` 使用 `lantern_uiauto_agent_session_get`；用 `open`、`snapshot`、`action`、`wait`、`probe` 在当前目标系统中探索并绑定定位器。步骤可带 `actorRoleId`、检查点字段和 `captureAs` / `valueFrom`；缺角色登录态时先让用户补充。打开、快照、动作和等待都可传 `view=reference` 只拿 `observationId/runId/generation`；后续用 `lantern_uiauto_agent_observation` 按 `ref` 子树、深度或文本读取，用 `observations` 按运行/步骤筛选，用 `observation_diff` 比较语义变化。历史观测只读，不会操作页面或改变当前 `ref`。复杂交互按下方动作注册表和安全边界执行。
 7. `lantern_uiauto_agent_save` 保存 Plan / IR，`lantern_uiauto_agent_emit` 预览 spec、page object 和 fixture。`lantern_uiauto_agent_verify` 在隔离草稿中试跑；通过后再用 `lantern_uiauto_agent_write` 合并到项目 iteration 文件。
 8. 需要跨角色或完整业务链路时，先用 `lantern_case_automation_flow_preview` 预览检查点、Playwright 多 Context 脚本和业务地图只追加补丁。预览必须包含最新业务地图 revision；用户确认后调用 `flow_create` 写 iteration、流程、自动化用例文件中的「流程」行和地图。
 9. `lantern_case_automation_run` 启动正式批次，使用 `run_wait` / `run_get` 读取逐 automationCaseId 结果。生成技能或流程编排技能变化会把旧关联标为过期。原子用例全部通过时才同步来源功能用例；流程只回写自身 `checkpointResults`，失败后的后续检查点标 `not_reached`，并返回 `environment / login / missing_role / role_permission_mismatch / role_session_expired / locator / test_data / assertion / dependency` 分类。
+
+浏览器探索动作与边界：
+
+- `action` 的可用动作来自版本化注册表，除原有点击、填写、选择、悬停、按键、勾选、滚动、后退和刷新外，还支持双击、右键、拖拽、多选、上传和下载；每个动作携带风险等级与参数 Schema。
+- 上传只允许真实路径位于当前项目目录内的文件，越界路径和指向目录外的符号链接会被拒绝；下载只能写入当前会话的受控目录，文件名会清理目录穿越和危险字符。暂不支持或未生成脚本的动作会明确返回人工接管信息，不能反复盲目重试。
+- 快照会返回当前 `pageId` 和全部 `pages` 句柄；新窗口自动登记并切为当前页，可用 `switchPage` / `closePage` 管理，最后一个页面禁止关闭。`ref` 带页面作用域，切换回旧页面后仍需重新获取快照才能继续操作。
+- 快照还会返回当前 `frameId` 和全部 `frames` 句柄。对同源或跨域 iframe 传入 `frameRef` 获取该 frame 快照并切为当前执行 frame，后续动作、等待和定位器探测都在该 frame 中解析 `ref`；frame 不属于当前页面时会直接拒绝，需先切换页面。引用同时带页面、frame 和快照代次作用域。
+- 浏览器对话框默认安全取消并记录到动作结果的 `dialogs`；只有动作显式传 `dialogPolicy=accept` 才确认，prompt 文本由 `dialogText` 提供。意外弹窗不会阻断整个探索，也不会被静默接受。
 
 项目骨架创建不会接管任意非空目录；父目录和目标路径由调用方显式提供。`agent_verify` 可能运行较久，Codex 配置建议把 `tool_timeout_sec` 提高到 240。任一 revision、文件哈希或源指纹冲突都必须重新读取，不能重放旧 payload。
 

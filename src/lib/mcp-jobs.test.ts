@@ -7,6 +7,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { createLanternMcpServer } from '../../cli/mcp-server.mjs';
+import { INTERACTIVE_ACTION_NAMES } from '../../lh-plugins/uiauto-explorer/actions.mjs';
 
 test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
   let batchStatus = 'pending';
@@ -178,6 +179,23 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
         `缺少 ${name}`,
       );
     }
+    const actionTool = tools.tools.find((tool) => tool.name === 'lantern_uiauto_agent_action');
+    const actionSchema = actionTool?.inputSchema as
+      | {
+          properties?: {
+            action?: { enum?: string[] };
+            targetRef?: unknown;
+            frameRef?: unknown;
+            files?: unknown;
+            dialogPolicy?: { enum?: string[] };
+          };
+        }
+      | undefined;
+    assert.deepEqual(actionSchema?.properties?.action?.enum, [...INTERACTIVE_ACTION_NAMES]);
+    assert.ok(actionSchema?.properties?.targetRef);
+    assert.ok(actionSchema?.properties?.frameRef);
+    assert.ok(actionSchema?.properties?.files);
+    assert.deepEqual(actionSchema?.properties?.dialogPolicy?.enum, ['accept', 'dismiss']);
 
     const capabilities = await call('lantern_capabilities');
     assert.equal(capabilities.server.version, '0.2.24');

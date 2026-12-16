@@ -23,6 +23,12 @@ import {
 } from './snapshot.mjs';
 import { probeLocators } from './locators.mjs';
 import { installNavigationGuard, normalizeAllowedOrigins } from './navigation-guard.mjs';
+import { requireRuntimeAction } from './actions.mjs';
+import {
+  normalizeDialogPolicy,
+  resolveApprovedUploadFiles,
+  safeDownloadFileName,
+} from './action-policy.mjs';
 
 const config = (() => {
   try {
@@ -64,6 +70,18 @@ let lastAction = '';
 let blockedSeq = 0;
 let navigationGuard = null;
 let currentSnapshotGeneration = '';
+const pages = new Map();
+const pageIds = new WeakMap();
+let pageSeq = 0;
+let activePageId = '';
+const frames = new Map();
+const frameIds = new WeakMap();
+let frameSeq = 0;
+let activeFrame = null;
+let nextDialogPolicy = 'dismiss';
+let nextDialogText = '';
+let dialogSeq = 0;
+const dialogLog = [];
 const consoleLog = [];
 const networkLog = [];
 const navigationBlockedLog = [];
@@ -71,6 +89,207 @@ const navigationBlockedLog = [];
 function remember(list, entry, max = 120) {
   list.push(entry);
   if (list.length > max) list.shift();
+}
+
+function activatePage(target) {
+  const id = pageIds.get(target) || '';
+  if (!id || target.isClosed()) return;
+  page = target;
+  activePageId = id;
+  activeFrame = registerFrame(target.mainFrame());
+}
+
+function currentPageId() {
+  return page ? pageIds.get(page) || activePageId : activePageId;
+}
+
+async function pageViews() {
+  const items = [];
+  for (const [id, item] of pages) {
+    if (item.isClosed()) continue;
+    items.push({
+      id,
+      active: id === currentPageId(),
+      url: item.url(),
+      title: await item.title().catch(() => ''),
+      frames: item.frames().length,
+    });
+  }
+  return items;
+}
+
+function registerFrame(frame) {
+  const existing = frameIds.get(frame);
+  if (existing) return existing;
+  frameSeq += 1;
+  const id = `fr${frameSeq}`;
+  frames.set(id, frame);
+  frameIds.set(frame, id);
+  frame.once('detached', () => {
+    if (frames.get(id) === frame) frames.delete(id);
+    if (activeFrame === frame) activeFrame = null;
+  });
+  return id;
+}
+
+function frameAlive(frame) {
+  try {
+    if (!frame || !frame.page || frame.page().isClosed()) return false;
+    return frame.page().frames().includes(frame);
+  } catch {
+    return false;
+  }
+}
+
+async function refreshFrames(target) {
+  for (const [id, frame] of frames) {
+    if (!frameAlive(frame)) frames.delete(id);
+  }
+  for (const frame of target.frames()) {
+    const id = registerFrame(frame);
+    await frame
+      .evaluate((frameId) => {
+        window.__lanternFrameId = frameId;
+      }, id)
+      .catch(() => undefined);
+  }
+  if (!frameAlive(activeFrame) || activeFrame.page() !== target) {
+    activeFrame = target.mainFrame();
+    registerFrame(activeFrame);
+  }
+}
+
+function frameViews() {
+  const items = [];
+  for (const [id, frame] of frames) {
+    if (!frameAlive(frame) || frame.page() !== page) continue;
+    items.push({
+      id,
+      pageId: currentPageId(),
+      name: frame.name(),
+      url: frame.url(),
+      main: frame === page.mainFrame(),
+      active: frame === activeFrame,
+    });
+  }
+  return items;
+}
+
+function executionFrame(frameRef = '') {
+  const requested = String(frameRef || '');
+  if (requested) {
+    const frame = frames.get(requested);
+    if (!frameAlive(frame) || frame.page() !== page) {
+      throw new Error(`frameRef ${requested} 不存在或不属于当前页面`);
+    }
+    activeFrame = frame;
+    return frame;
+  }
+  if (!frameAlive(activeFrame) || activeFrame.page() !== page) {
+    activeFrame = page.mainFrame();
+    registerFrame(activeFrame);
+  }
+  return activeFrame;
+}
+
+async function registerPage(target) {
+  const existing = pageIds.get(target);
+  if (existing) return existing;
+  pageSeq += 1;
+  const id = `pg${pageSeq}`;
+  pages.set(id, target);
+  pageIds.set(target, id);
+  activatePage(target);
+  await navigationGuard?.guardPage(target);
+  target.setDefaultTimeout(15000);
+  await target
+    .addInitScript(
+      ({ pageId }) => {
+        window.__lanternPageId = pageId;
+        try {
+          const next = Number(window.sessionStorage.getItem('__lantern_doc') || '0') + 1;
+          window.sessionStorage.setItem('__lantern_doc', String(next));
+          window.__lanternRefPrefix = `${pageId}-d${next}-`;
+        } catch {
+          window.__lanternRefPrefix = `${pageId}-d${Date.now().toString(36)}-`;
+        }
+      },
+      { pageId: id },
+    )
+    .catch(() => undefined);
+  await target
+    .evaluate((pageId) => {
+      window.__lanternPageId = pageId;
+      window.__lanternRefPrefix = `${pageId}-d0-`;
+    }, id)
+    .catch(() => undefined);
+  target.on('console', (message) => {
+    if (message.type() === 'error' || message.type() === 'warning') {
+      remember(consoleLog, { type: message.type(), text: message.text().slice(0, 500) });
+    }
+  });
+  target.on('pageerror', (error) => {
+    remember(consoleLog, { type: 'pageerror', text: String(error).slice(0, 500) });
+  });
+  target.on('response', (response) => {
+    if (response.status() >= 400) {
+      remember(networkLog, {
+        status: response.status(),
+        url: response.url().slice(0, 300),
+        method: response.request().method(),
+      });
+    }
+  });
+  target.on('requestfailed', (request) => {
+    remember(networkLog, {
+      status: 0,
+      url: request.url().slice(0, 300),
+      method: request.method(),
+      failure: request.failure()?.errorText ?? 'failed',
+    });
+  });
+  target.on('framenavigated', (frame) => {
+    const frameId = registerFrame(frame);
+    void frame
+      .evaluate((value) => {
+        window.__lanternFrameId = value;
+      }, frameId)
+      .catch(() => undefined);
+  });
+  target.on('dialog', async (dialog) => {
+    const policy = nextDialogPolicy;
+    const text = nextDialogText;
+    nextDialogPolicy = 'dismiss';
+    nextDialogText = '';
+    dialogSeq += 1;
+    dialogLog.push({
+      seq: dialogSeq,
+      at: new Date().toISOString(),
+      pageId: id,
+      type: dialog.type(),
+      message: dialog.message(),
+      policy,
+    });
+    try {
+      if (policy === 'accept') await dialog.accept(text);
+      else await dialog.dismiss();
+    } catch {
+      // 对话框可能已被页面导航关闭
+    }
+  });
+  target.on('close', () => {
+    pages.delete(id);
+    if (activePageId === id) {
+      const nextPage = [...pages.values()].find((item) => !item.isClosed());
+      if (nextPage) activatePage(nextPage);
+      else {
+        page = null;
+        activePageId = '';
+      }
+    }
+  });
+  await refreshFrames(target);
+  return id;
 }
 
 async function settle(ms) {
@@ -109,7 +328,7 @@ function navigationFailure(error, seq) {
   return new Error(`跨域导航已拦截：${targets}`);
 }
 
-async function resolveRef(ref) {
+async function resolveRef(ref, frame = activeFrame || page?.mainFrame()) {
   if (
     strictRefs &&
     currentSnapshotGeneration &&
@@ -117,7 +336,7 @@ async function resolveRef(ref) {
   ) {
     throw new Error(`ref ${ref} 已过期（属于旧快照），请重新获取快照`);
   }
-  const handle = await page.evaluateHandle((key) => {
+  const handle = await frame.evaluateHandle((key) => {
     const store = window.__lanternRefs;
     return store ? (store.get(key) ?? null) : null;
   }, ref);
@@ -130,6 +349,13 @@ async function resolveRef(ref) {
 }
 
 async function snapshotResult(options = {}) {
+  const frame = executionFrame(options.frameRef);
+  const frameId = registerFrame(frame);
+  await frame
+    .evaluate((value) => {
+      window.__lanternFrameId = value;
+    }, frameId)
+    .catch(() => undefined);
   const targetRef = String(options.targetRef ?? '');
   if (
     strictRefs &&
@@ -140,7 +366,7 @@ async function snapshotResult(options = {}) {
     throw new Error(`targetRef ${targetRef} 已过期（属于旧快照），请重新获取快照`);
   }
   const generation = nextSnapshotGeneration(currentSnapshotGeneration);
-  const snapshot = await takeSnapshot(page, {
+  const snapshot = await takeSnapshot(frame, {
     maxNodes: options.maxNodes ?? 400,
     maxText: options.maxText ?? 80,
     maxDepth: options.depth ?? 6,
@@ -158,6 +384,10 @@ async function snapshotResult(options = {}) {
     snapshot: snapshot.text || '（页面上没有可交互元素）',
     generation,
     strictRefs,
+    pageId: currentPageId(),
+    frameId,
+    frames: frameViews(),
+    pages: await pageViews(),
   };
 }
 
@@ -193,22 +423,77 @@ const handlers = {
     const action = String(args.action || '');
     const ref = String(args.ref || '');
     const note = String(args.note || '');
+    const definition = requireRuntimeAction(action);
     const beforeBlocked = blockedSeq;
+    const beforeDialogSeq = dialogSeq;
     let label = '';
-    const element = ref ? await resolveRef(ref) : null;
+    const actionFrame = executionFrame(args.frameRef);
+    const element = ref ? await resolveRef(ref, actionFrame) : null;
+    let targetElement = null;
+    const artifacts = [];
+    nextDialogPolicy = normalizeDialogPolicy(args.dialogPolicy);
+    nextDialogText =
+      nextDialogPolicy === 'accept' && typeof args.dialogText === 'string'
+        ? args.dialogText.slice(0, 1000)
+        : '';
     try {
-      if (action === 'click') {
+      if (definition.locatorRequired && !element) {
+        throw new Error(`动作 ${action} 需要元素 ref`);
+      }
+      if (action === 'switchPage') {
+        const targetId = String(args.pageId || '');
+        const target = pages.get(targetId);
+        if (!target || target.isClosed()) throw new Error(`页面句柄不存在：${targetId}`);
+        activatePage(target);
+        label = `切换到页面 ${targetId}`;
+      } else if (action === 'closePage') {
+        const targetId = String(args.pageId || currentPageId());
+        const target = pages.get(targetId);
+        if (!target || target.isClosed()) throw new Error(`页面句柄不存在：${targetId}`);
+        if (pages.size <= 1) throw new Error('不能关闭最后一个页面');
+        await target.close();
+        label = `关闭页面 ${targetId}`;
+      } else if (action === 'click') {
         await element.click({ timeout: 15000 });
         label = '点击';
+      } else if (action === 'dblclick') {
+        await element.dblclick({ timeout: 15000 });
+        label = '双击';
+      } else if (action === 'rightclick') {
+        await element.click({ button: 'right', timeout: 15000 });
+        label = '右键点击';
       } else if (action === 'fill') {
         await element.fill(String(args.text ?? ''), { timeout: 15000 });
         label = `填写「${String(args.text ?? '').slice(0, 40)}」`;
       } else if (action === 'select') {
-        await element.selectOption(String(args.value ?? ''));
-        label = `选择「${String(args.value ?? '')}」`;
+        const values = Array.isArray(args.values)
+          ? args.values.map(String).filter(Boolean)
+          : String(args.value ?? '')
+            ? [String(args.value)]
+            : [];
+        if (!values.length) throw new Error('select 需要 value 或 values');
+        await element.selectOption(values);
+        label = `选择「${values.join('、').slice(0, 40)}」`;
       } else if (action === 'hover') {
         await element.hover({ timeout: 15000 });
         label = '悬停';
+      } else if (action === 'expect') {
+        const state = String(args.state || 'visible') === 'hidden' ? 'hidden' : 'visible';
+        const text = String(args.text || '');
+        await element.waitForElementState(state, { timeout: 15000 });
+        if (text && state === 'visible') {
+          await actionFrame.waitForFunction(
+            ({ ref, expected }) => {
+              const target = window.__lanternRefs?.get(ref);
+              return Boolean(target && String(target.textContent || '').includes(expected));
+            },
+            { ref, expected: text },
+            { timeout: 15000 },
+          );
+        }
+        label = text
+          ? `断言包含「${text.slice(0, 40)}」`
+          : `断言元素${state === 'hidden' ? '隐藏' : '可见'}`;
       } else if (action === 'press') {
         const key = String(args.key || 'Enter');
         if (element) await element.press(key, { timeout: 15000 });
@@ -229,13 +514,48 @@ const handlers = {
       } else if (action === 'reload') {
         await page.reload({ waitUntil: 'domcontentloaded', timeout: 20000 });
         label = '刷新页面';
+      } else if (action === 'drag') {
+        const targetRef = String(args.targetRef || '');
+        if (!targetRef) throw new Error('drag 需要 targetRef');
+        targetElement = await resolveRef(targetRef, actionFrame);
+        await element.dragTo(targetElement, { timeout: 15000 });
+        label = `拖拽 ${ref} → ${targetRef}`;
+      } else if (action === 'upload') {
+        const inputFiles = Array.isArray(args.files) ? args.files.map(String).filter(Boolean) : [];
+        const files = resolveApprovedUploadFiles(projectDir, inputFiles);
+        await element.setInputFiles(files, { timeout: 15000 });
+        label = `上传 ${files
+          .map((file) => path.basename(file))
+          .join('、')
+          .slice(0, 60)}`;
+      } else if (action === 'download') {
+        const downloads = path.join(path.dirname(shotDir), 'downloads');
+        fs.mkdirSync(downloads, { recursive: true });
+        const timeout = Math.max(1000, Math.min(60000, Number(args.timeout) || 30000));
+        const [download] = await Promise.all([
+          page.waitForEvent('download', { timeout }),
+          element.click({ timeout: 15000 }),
+        ]);
+        const raw = String(download.suggestedFilename() || 'download.bin');
+        const file = safeDownloadFileName(raw);
+        const abs = path.join(downloads, path.basename(file));
+        await download.saveAs(abs);
+        artifacts.push({
+          kind: 'download',
+          file: path.basename(abs),
+          bytes: fs.statSync(abs).size,
+        });
+        label = `下载 ${file}`;
       } else {
-        throw new Error(`不支持的动作：${action}`);
+        throw new Error(`不支持的动作：${action}（需要人工接管，不要重复尝试）`);
       }
     } catch (error) {
       throw navigationFailure(error, beforeBlocked);
     } finally {
       if (element) await element.dispose().catch(() => undefined);
+      if (targetElement) await targetElement.dispose().catch(() => undefined);
+      nextDialogPolicy = 'dismiss';
+      nextDialogText = '';
     }
 
     await page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => undefined);
@@ -244,13 +564,28 @@ const handlers = {
     if (blocked.length) throw navigationFailure(new Error('页面操作触发了跨域导航'), beforeBlocked);
     lastAction = note ? `${label}（${note}）` : label;
     if (args.snapshot === false) {
-      return { action: lastAction, url: page.url(), title: await page.title(), snapshot: '' };
+      return {
+        action: lastAction,
+        url: page.url(),
+        title: await page.title(),
+        snapshot: '',
+        artifacts,
+        dialogs: dialogLog.filter((item) => item.seq > beforeDialogSeq),
+        pageId: currentPageId(),
+        pages: await pageViews(),
+      };
     }
-    return { action: lastAction, ...(await snapshotResult(args)) };
+    return {
+      action: lastAction,
+      artifacts,
+      dialogs: dialogLog.filter((item) => item.seq > beforeDialogSeq),
+      ...(await snapshotResult(args)),
+    };
   },
 
   async probe(args) {
     await ensurePage();
+    const frame = executionFrame(args.frameRef);
     const ref = String(args.ref || '');
     if (!ref) throw new Error('缺少 ref');
     if (
@@ -260,7 +595,7 @@ const handlers = {
     ) {
       throw new Error(`ref ${ref} 已过期（属于旧快照），请重新获取快照`);
     }
-    const result = await probeLocators(page, { describeElement }, ref);
+    const result = await probeLocators(frame, { describeElement }, ref);
     return {
       ref,
       element: result.element,
@@ -280,10 +615,11 @@ const handlers = {
 
   async waitFor(args) {
     await ensurePage();
+    const frame = executionFrame(args.frameRef);
     const text = String(args.text || '').trim();
     const timeout = Math.max(1000, Math.min(60000, Number(args.timeout) || 15000));
     if (text) {
-      await page.getByText(text, { exact: false }).first().waitFor({ state: 'visible', timeout });
+      await frame.getByText(text, { exact: false }).first().waitFor({ state: 'visible', timeout });
       lastAction = `等待出现「${text.slice(0, 40)}」`;
     } else {
       const ms = Math.max(0, Math.min(15000, Number(args.ms) || 500));
@@ -303,7 +639,12 @@ const handlers = {
       .slice(0, 40)}.png`;
     const abs = path.join(shotDir, name);
     await page.screenshot({ path: abs, fullPage: Boolean(args.fullPage) });
-    return { file: name, bytes: fs.statSync(abs).size };
+    return {
+      file: name,
+      bytes: fs.statSync(abs).size,
+      url: page.url(),
+      title: await page.title(),
+    };
   },
 
   async console() {
@@ -372,42 +713,13 @@ async function start() {
     });
   }
   page = await context.newPage();
-  await navigationGuard?.guardPage(page);
-  page.setDefaultTimeout(15000);
-  // 文档编号随导航递增：旧 ref 在刷新后一定失效，而不是误指到别的元素
-  await page.addInitScript(() => {
-    try {
-      const next = Number(window.sessionStorage.getItem('__lantern_doc') || '0') + 1;
-      window.sessionStorage.setItem('__lantern_doc', String(next));
-      window.__lanternRefPrefix = `d${next}-`;
-    } catch {
-      window.__lanternRefPrefix = `d${Date.now().toString(36)}-`;
-    }
-  });
-
-  page.on('console', (message) => {
-    if (message.type() === 'error' || message.type() === 'warning') {
-      remember(consoleLog, { type: message.type(), text: message.text().slice(0, 500) });
-    }
-  });
-  page.on('pageerror', (error) => {
-    remember(consoleLog, { type: 'pageerror', text: String(error).slice(0, 500) });
-  });
-  page.on('response', (response) => {
-    if (response.status() >= 400) {
-      remember(networkLog, {
-        status: response.status(),
-        url: response.url().slice(0, 300),
-        method: response.request().method(),
+  await registerPage(page);
+  context.on('page', (opened) => {
+    void registerPage(opened).catch((error) => {
+      remember(consoleLog, {
+        type: 'page-handle',
+        text: `登记新页面失败：${describeError(error).slice(0, 300)}`,
       });
-    }
-  });
-  page.on('requestfailed', (request) => {
-    remember(networkLog, {
-      status: 0,
-      url: request.url().slice(0, 300),
-      method: request.method(),
-      failure: request.failure()?.errorText ?? 'failed',
     });
   });
 

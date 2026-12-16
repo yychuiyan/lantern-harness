@@ -388,10 +388,18 @@ const TOOL_LABELS: Record<string, string> = {
   ui_browser_observations: '查看快照历史',
   ui_browser_observation_diff: '比较页面变化',
   ui_browser_click: '点击',
+  ui_browser_dblclick: '双击',
+  ui_browser_rightclick: '右键点击',
   ui_browser_fill: '填写',
   ui_browser_select: '下拉选择',
   ui_browser_press: '按键',
   ui_browser_hover: '悬停',
+  ui_browser_drag: '拖拽',
+  ui_browser_upload: '上传文件',
+  ui_browser_download: '下载文件',
+  ui_browser_reload: '刷新页面',
+  ui_browser_switchPage: '切换页面',
+  ui_browser_closePage: '关闭页面',
   ui_browser_back: '后退',
   ui_browser_wait: '等待',
   ui_browser_screenshot: '截图',
@@ -461,6 +469,22 @@ function summarizeToolDetail(name: string, raw: string, phase: 'running' | 'done
     if (name === 'ui_browser_click') {
       return shortText(data.note || data.ref, 80);
     }
+    if (name === 'ui_browser_dblclick' || name === 'ui_browser_rightclick') {
+      return shortText(data.note || data.ref, 80);
+    }
+    if (name === 'ui_browser_drag') {
+      return `${shortText(data.ref, 28)} → ${shortText(data.targetRef, 28)}`;
+    }
+    if (name === 'ui_browser_upload') {
+      return `${Array.isArray(data.files) ? data.files.length : 0} 个文件`;
+    }
+    if (name === 'ui_browser_download') {
+      return shortText(data.ref, 80);
+    }
+    if (name === 'ui_browser_switchPage' || name === 'ui_browser_closePage') {
+      return shortText(data.pageId, 40);
+    }
+    if (name === 'ui_browser_reload') return '';
     if (name === 'ui_browser_fill') {
       const text = typeof data.text === 'string' ? maskSecret(data.text) : '';
       const bits = [shortText(data.note || data.ref, 40), text ? `内容 ${text}` : '']
@@ -534,9 +558,17 @@ function summarizeToolDetail(name: string, raw: string, phase: 'running' | 'done
   }
   if (
     name === 'ui_browser_click' ||
+    name === 'ui_browser_dblclick' ||
+    name === 'ui_browser_rightclick' ||
     name === 'ui_browser_fill' ||
     name === 'ui_browser_select' ||
     name === 'ui_browser_hover' ||
+    name === 'ui_browser_drag' ||
+    name === 'ui_browser_upload' ||
+    name === 'ui_browser_download' ||
+    name === 'ui_browser_reload' ||
+    name === 'ui_browser_switchPage' ||
+    name === 'ui_browser_closePage' ||
     name === 'ui_browser_press' ||
     name === 'ui_browser_back' ||
     name === 'ui_browser_wait'

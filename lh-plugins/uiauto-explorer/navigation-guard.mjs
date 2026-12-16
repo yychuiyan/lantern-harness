@@ -158,7 +158,7 @@ export async function installNavigationGuard(context, rawOrigins, options = {}) 
     return false;
   };
 
-  await context.route('**/*', async (route) => {
+  const contextRouteHandler = async (route) => {
     const request = route.request();
     if (!request.isNavigationRequest()) return route.continue();
     const allowed = isAllowedNavigationUrl(request.url(), allowedOrigins);
@@ -189,7 +189,8 @@ export async function installNavigationGuard(context, rawOrigins, options = {}) 
     if (allowed) return route.continue();
     recordBlocked(request.url(), 'route', pageUrl);
     return route.abort('blockedbyclient');
-  });
+  };
+  await context.route('**/*', contextRouteHandler);
 
   const guardPage = (page) => {
     if (disposed) return Promise.resolve();
@@ -249,7 +250,7 @@ export async function installNavigationGuard(context, rawOrigins, options = {}) 
         }),
       );
       sessions.clear();
-      await context.unroute('**/*').catch(() => undefined);
+      await context.unroute('**/*', contextRouteHandler).catch(() => undefined);
     },
   };
 }

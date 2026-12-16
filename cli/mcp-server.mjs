@@ -28,6 +28,7 @@ import {
 } from '../builtin/jobs/case-execution-job-adapter.mjs';
 import { casePlanJobEvents, casePlanToJob } from '../builtin/jobs/case-plan-job-adapter.mjs';
 import { buildJobRunBundle, jobEvidenceResources } from '../builtin/jobs/evidence-resources.mjs';
+import { INTERACTIVE_ACTION_NAMES } from '../lh-plugins/uiauto-explorer/actions.mjs';
 import { startLocalServer } from './server.mjs';
 
 const API_PREFIX = '/__tb_';
@@ -3092,6 +3093,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         sessionId: z.string(),
         depth: z.number().int().min(1).max(20).optional(),
         targetRef: z.string().optional(),
+        frameRef: z.string().optional(),
         view: z.enum(['full', 'reference']).optional(),
         stepId: z.string().optional(),
       },
@@ -3247,25 +3249,22 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '操作 UI 自动化探索页面',
       description:
-        '点击、填写、选择、悬停、按键、勾选、滚动、后退或刷新当前页面；可能修改目标系统数据，须符合用户授权。',
+        '点击、双击、右键、填写、多选、悬停、按键、勾选、拖拽、上传、下载、滚动、后退或刷新；上传只允许项目内文件，下载写入会话受控目录。',
       inputSchema: {
         sessionId: z.string(),
-        action: z.enum([
-          'click',
-          'fill',
-          'select',
-          'hover',
-          'press',
-          'check',
-          'uncheck',
-          'scroll',
-          'back',
-          'reload',
-        ]),
+        action: z.enum([...INTERACTIVE_ACTION_NAMES]),
         ref: z.string().optional(),
+        targetRef: z.string().optional(),
+        frameRef: z.string().optional(),
+        pageId: z.string().optional(),
+        dialogPolicy: z.enum(['accept', 'dismiss']).optional(),
+        dialogText: z.string().max(1000).optional(),
         text: z.string().optional(),
         value: z.string().optional(),
+        values: z.array(z.string()).max(30).optional(),
+        files: z.array(z.string()).max(20).optional(),
         key: z.string().optional(),
+        timeout: z.number().int().min(1000).max(60_000).optional(),
         note: z.string().optional(),
         snapshot: z.boolean().optional(),
         settle: z.number().int().min(0).max(10_000).optional(),
@@ -3295,6 +3294,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         text: z.string().optional(),
         ms: z.number().int().min(0).max(15_000).optional(),
         timeout: z.number().int().min(1000).max(60_000).optional(),
+        frameRef: z.string().optional(),
         view: z.enum(['full', 'reference']).optional(),
         stepId: z.string().optional(),
       },
@@ -3320,6 +3320,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         sessionId: z.string(),
         ref: z.string(),
         stepId: z.string().optional(),
+        frameRef: z.string().optional(),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
