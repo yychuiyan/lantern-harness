@@ -3897,20 +3897,26 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         status: z.string().optional(),
         rootBatchId: z.string().optional(),
         parentBatchId: z.string().optional(),
+        triggerId: z.string().optional(),
+        triggerKind: z.enum(['manual', 'api', 'ci', 'schedule']).optional(),
       },
       annotations: { readOnlyHint: true },
     },
-    protectedTool(async ({ limit, offset, status, rootBatchId, parentBatchId }) => {
-      const query = new URLSearchParams();
-      if (limit !== undefined) query.set('limit', String(limit));
-      if (offset !== undefined) query.set('offset', String(offset));
-      if (status) query.set('status', status);
-      if (rootBatchId) query.set('rootBatchId', rootBatchId);
-      if (parentBatchId) query.set('parentBatchId', parentBatchId);
-      return toolResult(
-        await apiRequest(apiBase, `${CASE_AUTOMATION_API}/runs${query.size ? `?${query}` : ''}`),
-      );
-    }),
+    protectedTool(
+      async ({ limit, offset, status, rootBatchId, parentBatchId, triggerId, triggerKind }) => {
+        const query = new URLSearchParams();
+        if (limit !== undefined) query.set('limit', String(limit));
+        if (offset !== undefined) query.set('offset', String(offset));
+        if (status) query.set('status', status);
+        if (rootBatchId) query.set('rootBatchId', rootBatchId);
+        if (parentBatchId) query.set('parentBatchId', parentBatchId);
+        if (triggerId) query.set('triggerId', triggerId);
+        if (triggerKind) query.set('triggerKind', triggerKind);
+        return toolResult(
+          await apiRequest(apiBase, `${CASE_AUTOMATION_API}/runs${query.size ? `?${query}` : ''}`),
+        );
+      },
+    ),
   );
 
   server.registerTool(
@@ -4027,6 +4033,154 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
       });
       return toolResult(
         await apiRequest(apiBase, `${CASE_AUTOMATION_API}/runs/compare?${query.toString()}`),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_trigger_list',
+    {
+      title: '分页列出自动化触发器',
+      description: '读取手动、API、CI 和定时触发器的配置、并发策略、下次运行时间与令牌摘要。',
+      inputSchema: {
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+        kind: z.enum(['manual', 'api', 'ci', 'schedule']).optional(),
+        enabled: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ limit, offset, kind, enabled }) => {
+      const query = new URLSearchParams();
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (offset !== undefined) query.set('offset', String(offset));
+      if (kind) query.set('kind', kind);
+      if (enabled !== undefined) query.set('enabled', String(enabled));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/triggers${query.size ? `?${query}` : ''}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_trigger_save',
+    {
+      title: '创建或修改自动化触发器',
+      description:
+        '保存手动、API、CI 或固定间隔定时触发器。更新必须携带 expectedRevision；MCP 不返回明文 API 令牌，令牌只在本地 HTTP 创建或轮换响应中返回一次。',
+      inputSchema: {
+        id: z.string().optional(),
+        expectedRevision: z.number().int().nonnegative().optional(),
+        name: z.string().min(1).max(200),
+        kind: z.enum(['manual', 'api', 'ci', 'schedule']),
+        enabled: z.boolean().optional(),
+        automationCaseIds: z.array(z.string()).min(1).max(500),
+        env: z.string().max(80).optional(),
+        shardPolicy: z
+          .object({
+            dimensions: z
+              .array(z.enum(['project', 'role', 'environment', 'version']))
+              .max(4)
+              .optional(),
+            maxShardSize: z.number().int().min(1).max(100).optional(),
+          })
+          .optional(),
+        concurrencyPolicy: z.enum(['queue', 'skip', 'replace']).optional(),
+        schedule: z
+          .object({
+            everyMinutes: z.number().int().min(1).max(10_080),
+            startAt: z.string().optional(),
+          })
+          .optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${CASE_AUTOMATION_API}/triggers?includeToken=0`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_trigger_delete',
+    {
+      title: '删除自动化触发器',
+      description: '按 expectedRevision 删除触发器；已创建的历史批次和调用回执继续保留。',
+      inputSchema: {
+        triggerId: z.string(),
+        expectedRevision: z.number().int().nonnegative(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ triggerId, expectedRevision }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/triggers/${encodeURIComponent(triggerId)}`,
+          {
+            method: 'DELETE',
+            body: { expectedRevision },
+          },
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_trigger_run',
+    {
+      title: '手动执行自动化触发器',
+      description:
+        '在本地立即执行一个已启用触发器，沿用其用例范围、分片和 queue / skip / replace 策略。',
+      inputSchema: {
+        triggerId: z.string(),
+        idempotencyKey: z.string().min(1).max(120).optional(),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async ({ triggerId, idempotencyKey }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/triggers/${encodeURIComponent(triggerId)}/run`,
+          { method: 'POST', body: { idempotencyKey } },
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_trigger_runs',
+    {
+      title: '读取自动化触发调用回执',
+      description:
+        '分页读取 accepted / skipped / rejected 调用回执、幂等键和对应批次，不返回触发令牌。',
+      inputSchema: {
+        triggerId: z.string().optional(),
+        status: z.enum(['accepted', 'skipped', 'rejected']).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ triggerId, status, limit, offset }) => {
+      const query = new URLSearchParams();
+      if (triggerId) query.set('triggerId', triggerId);
+      if (status) query.set('status', status);
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (offset !== undefined) query.set('offset', String(offset));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/trigger-runs${query.size ? `?${query}` : ''}`,
+        ),
       );
     }),
   );

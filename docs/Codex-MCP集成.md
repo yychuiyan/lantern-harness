@@ -27,6 +27,7 @@
 - 将功能用例评估和拆分为自动化用例，绑定 iteration 并生成 UI Plan
 - 通过受控浏览器探索定位器、预览和试跑脚本，再合并到项目 iteration 文件
 - 分片运行自动化批次，读取汇总与分页历史，仅重跑失败子集，比较前后批次并保留原始结果
+- 配置手动、API/CI 和定时触发器，按专属令牌与幂等键调度批次并读取调用回执
 - 通过统一 Job 提交、观察、等待、暂停恢复或取消自动化批次、目标驱动 Agent、单条 AI 用例和多用例执行计划
 - 为目标驱动 Agent 设置轮次、工具、时间、Token、费用和重复失败预算，并支持检查点恢复、人工接管和恢复建议
 - 将人工确认通过的目标 Agent 轨迹预览为 Playwright TypeScript 或 pytest 脚本
@@ -54,6 +55,8 @@
 | `lantern_job_bundle`                                                         | 汇总 Job、事件和证据引用为 Run Bundle       | 否          |
 | `lantern_case_automation_run_list` / `summary`                               | 分页列出批次，读取四维汇总和资源用量        | 否          |
 | `lantern_case_automation_run_retry` / `compare`                              | 仅重跑失败子集，比较两个批次的恢复或回归    | 重跑是      |
+| `lantern_case_automation_trigger_list` / `runs`                              | 分页查看触发器和调用回执                    | 否          |
+| `lantern_case_automation_trigger_save` / `delete` / `run`                    | 管理触发器并本地手动执行                    | 是          |
 | `lantern_run_bundle_export` / `list` / `get`                                 | 导出、列出或读取离线 Run Bundle v2          | 导出为是    |
 | `lantern_run_bundle_diff` / `trend`                                          | 比较两次运行或汇总跨运行质量趋势            | 否          |
 | `lantern_run_bundle_resources` / `resource_read`                             | 分页读取 Bundle 资源索引与脱敏文本          | 否          |
@@ -140,7 +143,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较和分页；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`。`features.locatorSelfHealing` 与 `features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页以及手动 / API/CI / 定时触发；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`。`features.locatorSelfHealing` 与 `features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受四类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
@@ -175,7 +178,7 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 
 本地 Worker 默认随 `lantern web` 或 `pnpm dev` 自动启动，默认并发 2。设置 `LANTERN_QUEUE_WORKER_AUTOSTART=0` 可关闭自动启动，`LANTERN_QUEUE_WORKER_CONCURRENCY=4` 可调整初始并发。还可通过 `GET /__tb_queue/worker/local` 查询状态，通过 `POST /__tb_queue/worker/local/start` / `stop` 显式控制；启动请求可传 `maxConcurrency`，停止请求可传 `abortInFlight`。切换数据空间后，可对新空间再调用一次启动接口。面板直接触发的旧式自动化运行继续使用原有并发保护，队列托管运行则由 Worker 并发与资源键控制。
 
-当前边界：定时 / API / CI 触发尚未实现；本地 Worker 先行，远程 Worker 继续复用同一队列协议。
+当前边界：定时触发当前为固定间隔并带可选首次时间，不解析 cron 表达式；本地 Worker 先行，远程 Worker 继续复用同一队列协议。
 
 ## 自动化批次分片、重跑与汇总
 
@@ -186,6 +189,28 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 读取汇总使用 `lantern_case_automation_run_summary`，返回通过 / 失败 / 跳过 / 未运行数量、四维分布、逐用例状态、分片完成情况，以及 Worker ID、领取次数、排队耗时、执行耗时和 wall time。`lantern_case_automation_run_compare` 只对两个完整批次给出比较结论，列出恢复、回归、仍失败和资源差值；未完成批次返回 `comparable=false`，不会把未运行项当成失败或通过。
 
 `lantern_case_automation_run_retry` 从原批次只选择实际失败项创建新子批次，并记录 `parentBatchId / retryOfBatchId / rootBatchId / generation`。原批次条目和报告不被改写，只追加 `retryBatchIds`；相同幂等键重复重试返回同一子批次。`lantern_case_automation_run_list` 按创建时间倒序分页，可按 `status / rootBatchId / parentBatchId` 查询重试链。HTTP 对应 `/__tb_case_automation/runs`、`/runs/:id/summary`、`/runs/compare` 和 `/runs/:id/retry`。
+
+## 触发策略、CI 与定时入口
+
+触发器在 `.lantern/local/case-automation/triggers.json` 保存名称、类型、用例范围、环境、分片策略、启停状态和 `queue / skip / replace` 策略。`queue` 直接创建新批次并由资源键排队；`skip` 在已有同触发器活动批次时记录 `skipped` 回执；`replace` 先停止旧批次再创建新批次。默认策略是 `queue`。
+
+API / CI 触发器在创建或轮换时返回一次 `ltr_...` 明文令牌，服务端只保存 SHA-256 和短前缀；令牌只可调用绑定触发器，不能调用其他触发器。轮换立即废止旧令牌，停用触发器返回 409。MCP 的 `trigger_save` 固定使用 `includeToken=0`，不会把明文令牌放进模型响应；需要令牌时从本地 HTTP 创建或轮换响应中保存到 CI Secret。调用示例：
+
+```bash
+curl -X POST http://127.0.0.1:4321/__tb_case_automation/triggers \
+  -H 'Content-Type: application/json' \
+  -d '{"name":"夜间回归","kind":"ci","automationCaseIds":["AUTO-1"],"concurrencyPolicy":"skip"}'
+
+curl -X POST http://127.0.0.1:4321/__tb_case_automation/triggers/<triggerId>/dispatch \
+  -H 'Authorization: Bearer <ltr-token>' \
+  -H 'Idempotency-Key: pipeline-20261217-01' \
+  -H 'Content-Type: application/json' \
+  -d '{}'
+```
+
+外部调度强制要求幂等键，审计来源固定为触发器配置的 `api` 或 `ci`，不能由请求体改写；相同来源和幂等键的重复调用返回原批次或跳过回执。每次调用写入独立回执，包含 `accepted / skipped / rejected`、原因、批次 ID 和被 `replace` 停止的批次，`lantern_case_automation_trigger_runs` 可分页查询。触发器读取、创建、修改、删除、手动执行和令牌轮换走 `/__tb_case_automation/triggers*`；本地手动执行不需要外部令牌，跨域请求仍需当前 Lantern 同源。
+
+定时触发器使用 `schedule: { everyMinutes, startAt? }`，间隔 1–10080 分钟，首次时间缺省为保存时加一个间隔。调度器默认每 15 秒检查；`LANTERN_TRIGGER_SCHEDULER_AUTOSTART=0` 可关闭随服务启动，`LANTERN_TRIGGER_SCHEDULER_POLL_MS` 可调整轮询间隔。服务恢复或停机跨过多个周期时只补一次到期调用，然后推进到当前时间之后；批次幂等键绑定目标运行时间，重复 tick 不会重复创建。切换数据空间后，新空间的触发器需要在对应空间执行；远程 Worker 不承接调度器职责。
 
 ## Run Manifest 与离线证据包
 

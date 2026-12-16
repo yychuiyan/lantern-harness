@@ -28,6 +28,18 @@ import {
 } from './case-automation/flows.mjs';
 import { ensurePluginPrompt, isPluginOnInSpace } from './plugin-prompts.mjs';
 import { automationSummaryForFile } from './case-automation/store.mjs';
+import {
+  deleteTrigger,
+  dispatchExternalTrigger,
+  getTrigger,
+  listTriggerRuns,
+  listTriggers,
+  rotateTriggerToken,
+  runTriggerNow,
+  saveTrigger,
+  startTriggerScheduler,
+  stopAllTriggerSchedulers,
+} from './case-automation/triggers.mjs';
 
 const PREFIX = '/__tb_case_automation';
 
@@ -65,10 +77,23 @@ function sameOrigin(req) {
   }
 }
 
-export function lhCaseAutomationPlugin() {
+export function lhCaseAutomationPlugin(options = {}) {
+  const configuredAutoStart = String(process.env.LANTERN_TRIGGER_SCHEDULER_AUTOSTART || '').trim();
+  const envAutoStart = configuredAutoStart
+    ? !/^(0|false|no|off)$/i.test(configuredAutoStart)
+    : true;
+  const autoStartScheduler = options.autoStartScheduler ?? envAutoStart;
   return {
     name: 'lh-case-automation',
     configureServer(server) {
+      if (autoStartScheduler) {
+        startTriggerScheduler(getDataRoot(), {
+          pollMs:
+            Number(options.schedulerPollMs || process.env.LANTERN_TRIGGER_SCHEDULER_POLL_MS) ||
+            undefined,
+        });
+      }
+      server.httpServer?.once('close', () => stopAllTriggerSchedulers());
       server.middlewares.use(async (req, res, next) => {
         const parsed = new URL(req.url || '/', 'http://127.0.0.1');
         if (!parsed.pathname.startsWith(PREFIX)) return next();
@@ -137,6 +162,91 @@ export function lhCaseAutomationPlugin() {
               flows: listAutomationFlows(root, parsed.searchParams.get('casePath') || ''),
             });
           }
+          if (method === 'GET' && tail === '/triggers') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...listTriggers(root, {
+                limit: parsed.searchParams.get('limit'),
+                offset: parsed.searchParams.get('offset'),
+                kind: parsed.searchParams.get('kind') || '',
+                enabled: parsed.searchParams.get('enabled') ?? '',
+              }),
+            });
+          }
+          if (method === 'GET' && tail === '/trigger-runs') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...listTriggerRuns(root, {
+                limit: parsed.searchParams.get('limit'),
+                offset: parsed.searchParams.get('offset'),
+                triggerId: parsed.searchParams.get('triggerId') || '',
+                status: parsed.searchParams.get('status') || '',
+              }),
+            });
+          }
+          if (method === 'POST' && tail === '/triggers') {
+            const result = saveTrigger(root, JSON.parse((await readBody(req)) || '{}'));
+            if (parsed.searchParams.get('includeToken') === '0') delete result.token;
+            res.setHeader('Cache-Control', 'no-store');
+            return sendJson(res, 200, { ok: true, ...result });
+          }
+          if (method === 'POST' && tail.startsWith('/triggers/') && tail.endsWith('/token')) {
+            const body = JSON.parse((await readBody(req)) || '{}');
+            res.setHeader('Cache-Control', 'no-store');
+            return sendJson(res, 200, {
+              ok: true,
+              ...rotateTriggerToken(root, tail.split('/')[2] || '', body),
+            });
+          }
+          if (method === 'POST' && tail.startsWith('/triggers/') && tail.endsWith('/run')) {
+            const body = JSON.parse((await readBody(req)) || '{}');
+            return sendJson(res, 200, {
+              ok: true,
+              ...runTriggerNow(root, tail.split('/')[2] || '', body),
+            });
+          }
+          if (method === 'POST' && tail.startsWith('/triggers/') && tail.endsWith('/dispatch')) {
+            const body = JSON.parse((await readBody(req)) || '{}');
+            const authorization = String(req.headers.authorization || '');
+            const token = authorization.toLowerCase().startsWith('bearer ')
+              ? authorization.slice(7).trim()
+              : String(req.headers['x-lantern-trigger-token'] || '').trim();
+            return sendJson(res, 200, {
+              ok: true,
+              ...dispatchExternalTrigger(root, tail.split('/')[2] || '', {
+                token,
+                source: body.source,
+                idempotencyKey: body.idempotencyKey || String(req.headers['idempotency-key'] || ''),
+              }),
+            });
+          }
+          if (method === 'POST' && tail.startsWith('/triggers/')) {
+            return sendJson(res, 404, { ok: false, error: '接口不存在' });
+          }
+          if (method === 'GET' && tail.startsWith('/triggers/') && tail.endsWith('/runs')) {
+            return sendJson(res, 200, {
+              ok: true,
+              ...listTriggerRuns(root, {
+                triggerId: tail.split('/')[2] || '',
+                limit: parsed.searchParams.get('limit'),
+                offset: parsed.searchParams.get('offset'),
+                status: parsed.searchParams.get('status') || '',
+              }),
+            });
+          }
+          if (method === 'GET' && tail.startsWith('/triggers/')) {
+            return sendJson(res, 200, {
+              ok: true,
+              ...getTrigger(root, tail.split('/')[2] || ''),
+            });
+          }
+          if (method === 'DELETE' && tail.startsWith('/triggers/')) {
+            const body = JSON.parse((await readBody(req)) || '{}');
+            return sendJson(res, 200, {
+              ok: true,
+              ...deleteTrigger(root, tail.split('/')[2] || '', body),
+            });
+          }
           if (method === 'GET' && tail === '/runs') {
             return sendJson(res, 200, {
               ok: true,
@@ -146,6 +256,8 @@ export function lhCaseAutomationPlugin() {
                 status: parsed.searchParams.get('status') || '',
                 rootBatchId: parsed.searchParams.get('rootBatchId') || '',
                 parentBatchId: parsed.searchParams.get('parentBatchId') || '',
+                triggerId: parsed.searchParams.get('triggerId') || '',
+                triggerKind: parsed.searchParams.get('triggerKind') || '',
               }),
             });
           }

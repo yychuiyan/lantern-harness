@@ -123,6 +123,12 @@ describe('异步 Job 契约', () => {
         parentBatchId: 'batch-000',
         rootBatchId: 'batch-000',
         generation: 1,
+        trigger: {
+          kind: 'ci',
+          id: 'trigger-ci',
+          name: '夜间回归',
+          source: 'ci',
+        },
         shards: [
           {
             id: 'shard-1',
@@ -150,6 +156,8 @@ describe('异步 Job 契约', () => {
     assert.equal(sharded.resource.parentBatchId, 'batch-000');
     assert.equal(sharded.resource.rootBatchId, 'batch-000');
     assert.equal(sharded.resource.generation, 1);
+    assert.equal(sharded.resource.trigger.kind, 'ci');
+    assert.equal(sharded.resource.trigger.id, 'trigger-ci');
     assert.equal(sharded.resource.shards.completed, 2);
     assert.equal(sharded.resource.summary.passRate, 0.5);
     assert.ok(

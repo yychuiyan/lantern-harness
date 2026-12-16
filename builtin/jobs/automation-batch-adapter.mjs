@@ -106,6 +106,12 @@ export function automationBatchToJob(batch, options = {}) {
       parentBatchId: batch.parentBatchId || '',
       rootBatchId: batch.rootBatchId || batch.id,
       generation: Math.max(0, Number(batch.generation) || 0),
+      trigger: {
+        kind: batch.trigger?.kind || 'manual',
+        id: batch.trigger?.id || '',
+        name: batch.trigger?.name || '',
+        source: batch.trigger?.source || 'lantern',
+      },
       shards:
         batch.summary?.shards ||
         (Array.isArray(batch.shards)

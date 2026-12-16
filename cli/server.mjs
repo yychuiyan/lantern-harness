@@ -33,6 +33,8 @@ import { lhBusinessMapPlugin } from '../lh-plugins/lh-business-map.mjs';
 import { lhDefectSubmitPlugin } from '../lh-plugins/lh-defect-submit.mjs';
 import { lhCaseDesignPlugin } from '../lh-plugins/lh-case-design.mjs';
 import { lhCaseExecutionPlugin } from '../lh-plugins/lh-case-execution.mjs';
+import { lhCaseAutomationPlugin } from '../lh-plugins/lh-case-automation.mjs';
+import { stopAllTriggerSchedulers } from '../lh-plugins/case-automation/triggers.mjs';
 import { lhStoryReviewPlugin } from '../lh-plugins/lh-story-review.mjs';
 import { lhTestPointsPlugin } from '../lh-plugins/lh-test-points.mjs';
 import { lhCaseBlindspotPlugin, lhCaseReviewPlugin } from '../lh-plugins/lh-case-review.mjs';
@@ -84,6 +86,7 @@ function attachPlugins(app, dataRoot) {
     lhBusinessMapPlugin(),
     lhDefectSubmitPlugin(),
     lhCaseExecutionPlugin(),
+    lhCaseAutomationPlugin(),
     lhCaseDesignPlugin(),
     lhStoryReviewPlugin(),
     lhTestPointsPlugin(),
@@ -164,6 +167,7 @@ export function startLocalServer(opts) {
   const server = http.createServer(app);
   server.once('close', () => {
     void stopAllLocalQueueWorkers({ abortInFlight: true });
+    stopAllTriggerSchedulers();
   });
 
   return new Promise((resolve, reject) => {

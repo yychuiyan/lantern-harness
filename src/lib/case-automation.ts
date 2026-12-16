@@ -175,6 +175,12 @@ export interface CaseAutomationBatchSummary {
   rootBatchId: string;
   parentBatchId: string;
   generation: number;
+  trigger?: {
+    kind: 'manual' | 'api' | 'ci' | 'schedule';
+    id: string;
+    name: string;
+    source: string;
+  };
   complete: boolean;
   status: string;
   total: number;
@@ -218,6 +224,47 @@ export interface CaseAutomationBatchSummary {
     reportUrl: string;
     error: string;
   }>;
+}
+
+export interface CaseAutomationTrigger {
+  id: string;
+  name: string;
+  kind: 'manual' | 'api' | 'ci' | 'schedule';
+  enabled: boolean;
+  automationCaseIds: string[];
+  env: string;
+  shardPolicy: {
+    version: number;
+    dimensions: Array<'project' | 'role' | 'environment' | 'version'>;
+    maxShardSize: number;
+  };
+  concurrencyPolicy: 'queue' | 'skip' | 'replace';
+  schedule?: {
+    everyMinutes: number;
+    startAt: string;
+    nextRunAt: string;
+  } | null;
+  nextRunAt?: string;
+  tokenConfigured: boolean;
+  tokenPrefix: string;
+  lastTriggeredAt: string;
+  lastStatus: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CaseAutomationTriggerInvocation {
+  id: string;
+  triggerId: string;
+  triggerKind: string;
+  triggerName: string;
+  source: string;
+  idempotencyKey: string;
+  requestedAt: string;
+  status: 'accepted' | 'skipped' | 'rejected';
+  reason: string;
+  batchId: string;
+  replacedBatchIds: string[];
 }
 
 async function request<T>(route: string, init?: RequestInit): Promise<T> {
@@ -357,6 +404,8 @@ export async function listCaseAutomationBatches(
     status?: string;
     rootBatchId?: string;
     parentBatchId?: string;
+    triggerId?: string;
+    triggerKind?: 'manual' | 'api' | 'ci' | 'schedule';
   } = {},
 ): Promise<{
   batches: CaseAutomationBatch[];
@@ -371,6 +420,8 @@ export async function listCaseAutomationBatches(
   if (params.status) query.set('status', params.status);
   if (params.rootBatchId) query.set('rootBatchId', params.rootBatchId);
   if (params.parentBatchId) query.set('parentBatchId', params.parentBatchId);
+  if (params.triggerId) query.set('triggerId', params.triggerId);
+  if (params.triggerKind) query.set('triggerKind', params.triggerKind);
   return request(`/runs${query.size ? `?${query.toString()}` : ''}`);
 }
 
@@ -396,6 +447,105 @@ export async function compareCaseAutomationBatches(
 ): Promise<{ comparison: Record<string, unknown> }> {
   const query = new URLSearchParams({ baseline, candidate });
   return request(`/runs/compare?${query.toString()}`);
+}
+
+export async function listCaseAutomationTriggers(
+  params: {
+    limit?: number;
+    offset?: number;
+    kind?: CaseAutomationTrigger['kind'];
+    enabled?: boolean;
+  } = {},
+): Promise<{
+  revision: number;
+  triggers: CaseAutomationTrigger[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  if (params.kind) query.set('kind', params.kind);
+  if (params.enabled !== undefined) query.set('enabled', String(params.enabled));
+  return request(`/triggers${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function saveCaseAutomationTrigger(params: {
+  id?: string;
+  expectedRevision?: number;
+  name: string;
+  kind: CaseAutomationTrigger['kind'];
+  enabled?: boolean;
+  automationCaseIds: string[];
+  env?: string;
+  shardPolicy?: {
+    dimensions?: Array<'project' | 'role' | 'environment' | 'version'>;
+    maxShardSize?: number;
+  };
+  concurrencyPolicy?: CaseAutomationTrigger['concurrencyPolicy'];
+  schedule?: { everyMinutes: number; startAt?: string };
+}): Promise<{ revision: number; trigger: CaseAutomationTrigger; token?: string }> {
+  return request('/triggers', { method: 'POST', body: JSON.stringify(params) });
+}
+
+export async function rotateCaseAutomationTriggerToken(
+  id: string,
+  expectedRevision: number,
+): Promise<{ revision: number; trigger: CaseAutomationTrigger; token: string }> {
+  return request(`/triggers/${encodeURIComponent(id)}/token`, {
+    method: 'POST',
+    body: JSON.stringify({ expectedRevision }),
+  });
+}
+
+export async function deleteCaseAutomationTrigger(
+  id: string,
+  expectedRevision: number,
+): Promise<{ revision: number; deletedId: string }> {
+  return request(`/triggers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({ expectedRevision }),
+  });
+}
+
+export async function runCaseAutomationTrigger(
+  id: string,
+  idempotencyKey?: string,
+): Promise<{
+  duplicate: boolean;
+  dispatched: boolean;
+  skipped: boolean;
+  invocation: CaseAutomationTriggerInvocation;
+  batch: CaseAutomationBatch | null;
+}> {
+  return request(`/triggers/${encodeURIComponent(id)}/run`, {
+    method: 'POST',
+    body: JSON.stringify({ idempotencyKey }),
+  });
+}
+
+export async function listCaseAutomationTriggerRuns(
+  params: {
+    triggerId?: string;
+    status?: CaseAutomationTriggerInvocation['status'];
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  invocations: CaseAutomationTriggerInvocation[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.triggerId) query.set('triggerId', params.triggerId);
+  if (params.status) query.set('status', params.status);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/trigger-runs${query.size ? `?${query.toString()}` : ''}`);
 }
 
 export type { UiPlanStep, UiTestTarget };

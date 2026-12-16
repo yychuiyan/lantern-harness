@@ -125,6 +125,11 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
       'lantern_case_automation_run_retry',
       'lantern_case_automation_run_compare',
       'lantern_case_automation_run_stop',
+      'lantern_case_automation_trigger_list',
+      'lantern_case_automation_trigger_save',
+      'lantern_case_automation_trigger_delete',
+      'lantern_case_automation_trigger_run',
+      'lantern_case_automation_trigger_runs',
       'lantern_uiauto_agent_session_get',
       'lantern_uiauto_agent_open',
       'lantern_uiauto_agent_snapshot',
@@ -211,6 +216,25 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
       candidateBatchId: 'batch-2',
     });
     await call('lantern_case_automation_run_stop', { batchId: 'batch-1' });
+    await call('lantern_case_automation_trigger_list', { kind: 'ci', limit: 10 });
+    await call('lantern_case_automation_trigger_save', {
+      name: 'CI 回归',
+      kind: 'ci',
+      automationCaseIds: ['AUTO-1'],
+      concurrencyPolicy: 'skip',
+    });
+    await call('lantern_case_automation_trigger_run', {
+      triggerId: 'trigger-1',
+      idempotencyKey: 'manual-1',
+    });
+    await call('lantern_case_automation_trigger_runs', {
+      triggerId: 'trigger-1',
+      limit: 10,
+    });
+    await call('lantern_case_automation_trigger_delete', {
+      triggerId: 'trigger-1',
+      expectedRevision: 2,
+    });
     await call('lantern_uiauto_agent_session_get', { sessionId: 'session-1' });
     await call('lantern_uiauto_agent_observations', { sessionId: 'session-1' });
     await call('lantern_uiauto_agent_observation', {
@@ -246,6 +270,36 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
           call.method === 'POST' &&
           call.path === '/__tb_case_automation/assess' &&
           call.body?.projectId === 'project-1',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_case_automation/triggers?includeToken=0' &&
+          call.body?.kind === 'ci' &&
+          call.body?.concurrencyPolicy === 'skip',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' && call.path === '/__tb_case_automation/triggers/trigger-1/run',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.path === '/__tb_case_automation/trigger-runs?triggerId=trigger-1&limit=10',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'DELETE' &&
+          call.path === '/__tb_case_automation/triggers/trigger-1' &&
+          call.body?.expectedRevision === 2,
       ),
     );
     assert.ok(

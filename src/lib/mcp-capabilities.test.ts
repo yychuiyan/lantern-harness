@@ -38,6 +38,12 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.features.batchSummaries, true);
     assert.equal(manifest.features.batchComparison, true);
     assert.equal(manifest.features.batchPagination, true);
+    assert.equal(manifest.features.triggerManual, true);
+    assert.equal(manifest.features.triggerApi, true);
+    assert.equal(manifest.features.triggerCi, true);
+    assert.equal(manifest.features.triggerSchedule, true);
+    assert.equal(manifest.features.triggerTokens, true);
+    assert.equal(manifest.features.triggerConcurrencyPolicies, true);
     assert.equal(manifest.features.dataOracle, true);
     assert.equal(manifest.features.oracleFixtures, true);
     assert.equal(manifest.features.runFixtureCleanup, true);

@@ -241,6 +241,7 @@ export function summarizeAutomationBatch(batch, shards = [], caseSnapshots = [])
     rootBatchId: batch.rootBatchId || batch.id,
     parentBatchId: batch.parentBatchId || '',
     generation: Math.max(0, Number(batch.generation) || 0),
+    trigger: batch.trigger || { kind: 'manual', id: '', name: '', source: 'lantern' },
     complete,
     status:
       running > 0 || shardCounts.running > 0

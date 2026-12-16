@@ -54,7 +54,7 @@ before(async () => {
     },
   ]);
   const app = connect();
-  const plugin = lhCaseAutomationPlugin();
+  const plugin = lhCaseAutomationPlugin({ autoStartScheduler: false });
   const configure = plugin.configureServer as unknown as (target: {
     middlewares: connect.Server;
   }) => void;
@@ -122,5 +122,77 @@ describe('自动化批次分片、汇总与重跑 API', () => {
     });
     assert.equal(emptyRetry.status, 409);
     assert.match(emptyRetry.data.error, /没有可重跑/);
+  });
+
+  it('触发器 API 创建专属令牌、隔离外部调用、记录幂等回执并支持本地手动运行', async () => {
+    const created = await call('/triggers', {
+      method: 'POST',
+      body: JSON.stringify({
+        name: 'CI 回归',
+        kind: 'ci',
+        automationCaseIds: ['API-BATCH-A'],
+        concurrencyPolicy: 'queue',
+      }),
+    });
+    assert.equal(created.status, 200);
+    const trigger = created.data.trigger;
+    const token = created.data.token;
+    assert.match(token, /^ltr_/);
+    assert.equal(trigger.tokenConfigured, true);
+
+    const unauthorized = await call(`/triggers/${trigger.id}/dispatch`, {
+      method: 'POST',
+      body: JSON.stringify({ idempotencyKey: 'ci-unauthorized' }),
+    });
+    assert.equal(unauthorized.status, 401);
+
+    const dispatched = await call(`/triggers/${trigger.id}/dispatch`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'idempotency-key': 'ci-pipeline-42',
+      },
+      body: '{}',
+    });
+    assert.equal(dispatched.status, 200);
+    assert.equal(dispatched.data.dispatched, true);
+    assert.equal(dispatched.data.batch.trigger.kind, 'ci');
+    assert.equal(dispatched.data.batch.trigger.source, 'ci');
+
+    const duplicate = await call(`/triggers/${trigger.id}/dispatch`, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'idempotency-key': 'ci-pipeline-42',
+      },
+      body: '{}',
+    });
+    assert.equal(duplicate.data.duplicate, true);
+    assert.equal(duplicate.data.batch.id, dispatched.data.batch.id);
+
+    const manual = await call(`/triggers/${trigger.id}/run`, {
+      method: 'POST',
+      body: JSON.stringify({ idempotencyKey: 'manual-check' }),
+    });
+    assert.equal(manual.status, 200);
+    assert.equal(manual.data.batch.trigger.source, 'manual');
+
+    const runs = await call(`/trigger-runs?triggerId=${trigger.id}&limit=10`);
+    assert.equal(runs.status, 200);
+    assert.equal(runs.data.total, 2);
+
+    const listed = await call('/triggers?kind=ci');
+    const rotated = await call(`/triggers/${trigger.id}/token`, {
+      method: 'POST',
+      body: JSON.stringify({ expectedRevision: listed.data.revision }),
+    });
+    assert.equal(rotated.status, 200);
+    assert.notEqual(rotated.data.token, token);
+    const oldToken = await call(`/triggers/${trigger.id}/dispatch`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${token}`, 'idempotency-key': 'old-token' },
+      body: '{}',
+    });
+    assert.equal(oldToken.status, 401);
   });
 });

@@ -86,6 +86,7 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const terminalQueueStates = new Set(['succeeded', 'failed', 'blocked', 'cancelled']);
 const queueCancelled = (message) =>
   Object.assign(new Error(message), { code: 'QUEUE_CANCELLED', statusCode: 409 });
+const TRIGGER_KINDS = new Set(['manual', 'api', 'ci', 'schedule']);
 
 const fail = (message, statusCode = 400) => {
   throw Object.assign(new Error(message), { statusCode });
@@ -1662,6 +1663,7 @@ export function startBatch(root, raw, lineage = {}) {
   const snapshots = links.map((link) => snapshotAutomationCase(link, raw.env || ''));
   const { policy, shards } = buildBatchShards(snapshots, raw.shardPolicy);
   const rootBatchId = clean(lineage.rootBatchId, 120) || '';
+  const triggerKind = TRIGGER_KINDS.has(raw.trigger?.kind) ? raw.trigger.kind : 'manual';
   const batch = {
     version: 2,
     id: crypto.randomUUID(),
@@ -1685,6 +1687,14 @@ export function startBatch(root, raw, lineage = {}) {
     retryOfBatchId: clean(lineage.retryOfBatchId, 120),
     generation: Math.max(0, Number(lineage.generation) || 0),
     retryBatchIds: [],
+    trigger: {
+      kind: triggerKind,
+      id: clean(raw.trigger?.id, 120),
+      name: clean(raw.trigger?.name, 200),
+      source: clean(raw.trigger?.source, 120) || 'lantern',
+      invocationId: clean(raw.trigger?.invocationId, 120),
+      requestedAt: clean(raw.trigger?.requestedAt, 80),
+    },
   };
   batch.rootBatchId ||= batch.id;
   writeBatch(root, batch);
@@ -1821,11 +1831,15 @@ export function listBatchRuns(root, raw = {}) {
   const status = clean(raw.status, 40);
   const rootBatchId = clean(raw.rootBatchId, 120);
   const parentBatchId = clean(raw.parentBatchId, 120);
+  const triggerId = clean(raw.triggerId, 120);
+  const triggerKind = clean(raw.triggerKind, 40);
   const batches = listBatches(root)
     .map((batch) => getBatch(root, batch.id))
     .filter((batch) => !status || batch.status === status)
     .filter((batch) => !rootBatchId || (batch.rootBatchId || batch.id) === rootBatchId)
     .filter((batch) => !parentBatchId || batch.parentBatchId === parentBatchId)
+    .filter((batch) => !triggerId || batch.trigger?.id === triggerId)
+    .filter((batch) => !triggerKind || (batch.trigger?.kind || 'manual') === triggerKind)
     .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
   const items = batches.slice(offset, offset + limit);
   return {
