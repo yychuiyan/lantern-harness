@@ -26,7 +26,7 @@
 - 挂载或生成 UI 自动化项目、安装项目环境
 - 将功能用例评估和拆分为自动化用例，绑定 iteration 并生成 UI Plan
 - 通过受控浏览器探索定位器、预览和试跑脚本，再合并到项目 iteration 文件
-- 正式运行自动化批次、轮询结果、停止运行和返回报告
+- 分片运行自动化批次，读取汇总与分页历史，仅重跑失败子集，比较前后批次并保留原始结果
 - 通过统一 Job 提交、观察、等待、暂停恢复或取消自动化批次、目标驱动 Agent、单条 AI 用例和多用例执行计划
 - 为目标驱动 Agent 设置轮次、工具、时间、Token、费用和重复失败预算，并支持检查点恢复、人工接管和恢复建议
 - 将人工确认通过的目标 Agent 轨迹预览为 Playwright TypeScript 或 pytest 脚本
@@ -52,6 +52,8 @@
 | `lantern_agent_trajectory_export`                                            | 将人工确认通过的 Agent 轨迹预览为脚本       | 否          |
 | `lantern_job_evidence` / `lantern_job_evidence_read`                         | 索引并读取任务截图、报告、日志和运行记录    | 否          |
 | `lantern_job_bundle`                                                         | 汇总 Job、事件和证据引用为 Run Bundle       | 否          |
+| `lantern_case_automation_run_list` / `summary`                               | 分页列出批次，读取四维汇总和资源用量        | 否          |
+| `lantern_case_automation_run_retry` / `compare`                              | 仅重跑失败子集，比较两个批次的恢复或回归    | 重跑是      |
 | `lantern_run_bundle_export` / `list` / `get`                                 | 导出、列出或读取离线 Run Bundle v2          | 导出为是    |
 | `lantern_run_bundle_diff` / `trend`                                          | 比较两次运行或汇总跨运行质量趋势            | 否          |
 | `lantern_run_bundle_resources` / `resource_read`                             | 分页读取 Bundle 资源索引与脱敏文本          | 否          |
@@ -138,11 +140,11 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放和持久任务队列基础；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`。`features.locatorSelfHealing` 与 `features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较和分页；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`。`features.locatorSelfHealing` 与 `features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受四类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
-- `automation_batch`：传入 `automationCaseIds` 和可选环境。
+- `automation_batch`：传入 `automationCaseIds`、可选环境和 `shardPolicy`；分片参数同时影响直接运行与统一 Job 提交。
 - `agent_run`：传入 `goal`、`url` 和可选 `acceptanceCriteria` 启动目标驱动 Agent；也可传入 `casePath`、`rowIndex`、`url` 执行单条已有用例。两种入口都可设置登录态、允许来源、网络模拟规则、关联夹具和预算。
 - `queue_batch`：传入 `casePath`、`expectedFileHash`、`caseIds`、`environment`，以及可选引擎、项目、测试任务、准备 / 清理任务和目标文件。
 - `queue_task`：传入 `queueKind / payload / requirements / resources / priority / maxAttempts` 等队列参数，映射为 `job_task_*`；`queueKind` 支持 `agent_run / automation_batch / case_item / case_execution_plan / custom`。MCP 支持 `get / events / wait / cancel`，当前不支持 `pause / resume`；通用任务需要显式启动与类型 / 能力匹配的 Worker。
@@ -169,11 +171,21 @@ Store 与 HTTP 两种传输共用同一任务协议。Worker 支持最大并发�
 
 `queue_task` 使用 `job_task_*` 映射到统一 Job 生命周期；MCP 通过现有 `lantern_job_submit / get / events / wait / cancel` 管理。`cancelling` 在统一 Job 中映射为 `running`，并保留 `resource.status` 与 `cancelRequested`。当前 `queue_task` 不支持 `pause / resume` 或人工接管。
 
-Case Execution Plan 与自动化批次已经接入同一队列。计划启动会创建 `case_execution_plan` 持久任务，批次创建 `automation_batch` 持久任务；停止排队任务时直接取消，执行中任务先确认运行进程停止再确认取消。计划项与批次项保留检查点，Worker 领取过期租约后可从未完成项继续，已经等待人工确认的结果不会因重启丢失。自动化项目使用 `project:<id>`，计划与批次使用 `environment:<name>`、`account:<role>` 等公开标识作为互斥资源，凭证值不进入任务载荷。
+Case Execution Plan 与自动化批次已经接入同一队列。计划启动会创建 `case_execution_plan` 持久任务，批次按分片创建一个或多个 `automation_batch` 持久任务；停止排队任务时直接取消，执行中任务先确认运行进程停止再确认取消。计划项与批次项保留检查点，Worker 领取过期租约后可从未完成项继续，已经等待人工确认的结果不会因重启丢失。自动化项目使用 `project:<id>`，计划与批次使用 `environment:<name>`、`account:<role>` 等公开标识作为互斥资源，凭证值不进入任务载荷。
 
 本地 Worker 默认随 `lantern web` 或 `pnpm dev` 自动启动，默认并发 2。设置 `LANTERN_QUEUE_WORKER_AUTOSTART=0` 可关闭自动启动，`LANTERN_QUEUE_WORKER_CONCURRENCY=4` 可调整初始并发。还可通过 `GET /__tb_queue/worker/local` 查询状态，通过 `POST /__tb_queue/worker/local/start` / `stop` 显式控制；启动请求可传 `maxConcurrency`，停止请求可传 `abortInFlight`。切换数据空间后，可对新空间再调用一次启动接口。面板直接触发的旧式自动化运行继续使用原有并发保护，队列托管运行则由 Worker 并发与资源键控制。
 
-当前边界：分片、失败子集重跑、定时 / API / CI 触发和批次比较汇总尚未实现；本版先完成单机本地 Worker、持久恢复和资源隔离，远程 Worker 继续复用同一协议。
+当前边界：定时 / API / CI 触发尚未实现；本地 Worker 先行，远程 Worker 继续复用同一队列协议。
+
+## 自动化批次分片、重跑与汇总
+
+`lantern_case_automation_run` 默认把批次快照按 `project / role / environment / version` 四个维度确定分组，`maxShardSize` 默认 20、范围 1–100；同组超过上限时顺序切块。可用 `shardPolicy.dimensions` 只选需要隔离的维度。分片身份、用例范围、项目、角色、迭代文件和在批次创建时的元数据快照会固化；运行中修改关联不会改变本次分组的比较口径。每个分片在 `.lantern/local/case-automation/batch-shards/<batchId>/` 保存独立结果，结束后按 `automationCaseId` 合并到批次视图。
+
+多分片任务的资源键按分片内真实项目与角色生成，因此不同项目可在 Worker 并发内同时执行；同项目或同账号仍互斥。单分片批次保留 `environment:<name>` 键。服务重启、租约回收和重复投递都不会重复写入已完成分片；分片内的 `running / interrupted` 项可从断点继续。
+
+读取汇总使用 `lantern_case_automation_run_summary`，返回通过 / 失败 / 跳过 / 未运行数量、四维分布、逐用例状态、分片完成情况，以及 Worker ID、领取次数、排队耗时、执行耗时和 wall time。`lantern_case_automation_run_compare` 只对两个完整批次给出比较结论，列出恢复、回归、仍失败和资源差值；未完成批次返回 `comparable=false`，不会把未运行项当成失败或通过。
+
+`lantern_case_automation_run_retry` 从原批次只选择实际失败项创建新子批次，并记录 `parentBatchId / retryOfBatchId / rootBatchId / generation`。原批次条目和报告不被改写，只追加 `retryBatchIds`；相同幂等键重复重试返回同一子批次。`lantern_case_automation_run_list` 按创建时间倒序分页，可按 `status / rootBatchId / parentBatchId` 查询重试链。HTTP 对应 `/__tb_case_automation/runs`、`/runs/:id/summary`、`/runs/compare` 和 `/runs/:id/retry`。
 
 ## Run Manifest 与离线证据包
 

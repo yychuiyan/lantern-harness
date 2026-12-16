@@ -119,7 +119,11 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
       'lantern_case_automation_flow_preview',
       'lantern_case_automation_flow_create',
       'lantern_case_automation_run',
+      'lantern_case_automation_run_list',
       'lantern_case_automation_run_get',
+      'lantern_case_automation_run_summary',
+      'lantern_case_automation_run_retry',
+      'lantern_case_automation_run_compare',
       'lantern_case_automation_run_stop',
       'lantern_uiauto_agent_session_get',
       'lantern_uiauto_agent_open',
@@ -178,7 +182,10 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
       selectedSourceCaseIds: ['case-1'],
       selectedAutomationCaseIds: ['AUTO-1'],
     });
-    await call('lantern_case_automation_run', { automationCaseIds: ['AUTO-1'] });
+    await call('lantern_case_automation_run', {
+      automationCaseIds: ['AUTO-1'],
+      shardPolicy: { dimensions: ['project', 'role'], maxShardSize: 10 },
+    });
     await call('lantern_case_automation_flow_preview', {
       casePath: 'OA_功能测试用例.xlsx',
       automationCaseIds: ['AUTO-1', 'AUTO-2'],
@@ -196,6 +203,13 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
       kind: 'smoke',
     });
     await call('lantern_case_automation_run_get', { batchId: 'batch-1' });
+    await call('lantern_case_automation_run_list', { limit: 10, offset: 0, status: 'completed' });
+    await call('lantern_case_automation_run_summary', { batchId: 'batch-1' });
+    await call('lantern_case_automation_run_retry', { batchId: 'batch-1' });
+    await call('lantern_case_automation_run_compare', {
+      baselineBatchId: 'batch-1',
+      candidateBatchId: 'batch-2',
+    });
     await call('lantern_case_automation_run_stop', { batchId: 'batch-1' });
     await call('lantern_uiauto_agent_session_get', { sessionId: 'session-1' });
     await call('lantern_uiauto_agent_observations', { sessionId: 'session-1' });
@@ -253,6 +267,40 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
     assert.ok(
       calls.some(
         (call) => call.method === 'POST' && call.path === '/__tb_case_automation/runs/batch-1/stop',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_case_automation/runs' &&
+          call.body?.shardPolicy?.dimensions?.includes('project'),
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.path.startsWith('/__tb_case_automation/runs?limit=10&offset=0&status=completed'),
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' && call.path === '/__tb_case_automation/runs/batch-1/summary',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' && call.path === '/__tb_case_automation/runs/batch-1/retry',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.path === '/__tb_case_automation/runs/compare?baseline=batch-1&candidate=batch-2',
       ),
     );
     assert.ok(

@@ -268,9 +268,17 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
       idempotencyKey: 'batch:key',
       automationCaseIds: ['AUTO-1'],
       env: 'test',
+      shardPolicy: { dimensions: ['project'], maxShardSize: 10 },
     });
     assert.equal(batchSubmitted.job.id, 'job_batch_batch-001');
     assert.equal(batchSubmitted.job.state, 'queued');
+    assert.ok(
+      calls.some(
+        (item) =>
+          item.path === '/__tb_case_automation/runs' &&
+          item.body?.shardPolicy?.dimensions?.[0] === 'project',
+      ),
+    );
     batchStatus = 'completed';
     const batchJob = await call('lantern_job_get', { jobId: 'job_batch_batch-001' });
     assert.equal(batchJob.job.state, 'succeeded');
@@ -406,7 +414,7 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
       .createHash('sha256')
       .update(JSON.stringify(criticalSnapshot))
       .digest('hex');
-    assert.equal(catalogHash, 'b82b3c76db303d98925e77761eff849e67e2047521d49eb5f66a8dd9c0a1f811');
+    assert.equal(catalogHash, 'da9a0b93893e08e35f69a56494efd618e9fe27866ee4516f2cd2716890be94cd');
   } finally {
     await client.close();
     await mcp.close();

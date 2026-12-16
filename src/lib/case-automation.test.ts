@@ -7,10 +7,14 @@ import { afterEach, beforeEach, describe, it } from 'node:test';
 import {
   applyAssessment,
   caseAutomationSkillHash,
+  compareBatchRuns,
   getBatch,
+  getBatchSummary,
+  listBatchRuns,
   listIterations,
   normalizeAssessments,
   refreshAutomationLinks,
+  retryFailedBatch,
   runQueuedAutomationBatch,
   sourceDocument,
   startBatch,
@@ -25,6 +29,8 @@ import {
   upsertAutomationLinks,
   writeAssessment,
   writeBatch,
+  writeBatchShard,
+  readBatch,
 } from '../../lh-plugins/case-automation/store.mjs';
 import { readTable, writeTableAtomic } from '../../lh-plugins/case-automation/tables.mjs';
 import { emitFiles } from '../../lh-plugins/uiauto-explorer/emit-files.mjs';
@@ -525,6 +531,76 @@ describe('功能用例转 UI 自动化', () => {
     assert.equal(firstTask?.payload.batchId, first.id);
   });
 
+  it('同一批次按项目、角色、版本拆成持久分片，停止时取消全部任务', () => {
+    upsertAutomationLinks(root, [
+      {
+        automationCaseId: 'AUTO-SHARD-A',
+        title: 'A',
+        status: 'connected',
+        projectId: 'project-a',
+        actorRoleId: 'buyer',
+        requiredRoleIds: ['buyer'],
+        iteration: 'v1',
+        iterationFile: 'tests/iteration/a.spec.ts',
+        tag: '@a',
+      },
+      {
+        automationCaseId: 'AUTO-SHARD-B',
+        title: 'B',
+        status: 'connected',
+        projectId: 'project-a',
+        actorRoleId: 'seller',
+        requiredRoleIds: ['seller'],
+        iteration: 'v1',
+        iterationFile: 'tests/iteration/b.spec.ts',
+        tag: '@b',
+      },
+      {
+        automationCaseId: 'AUTO-SHARD-C',
+        title: 'C',
+        status: 'connected',
+        projectId: 'project-b',
+        actorRoleId: 'buyer',
+        requiredRoleIds: ['buyer'],
+        iteration: 'v2',
+        iterationFile: 'tests/iteration/c.spec.ts',
+        tag: '@c',
+      },
+    ]);
+    const batch = startBatch(root, {
+      automationCaseIds: ['AUTO-SHARD-A', 'AUTO-SHARD-B', 'AUTO-SHARD-C'],
+      env: 'qa',
+      shardPolicy: {
+        dimensions: ['project', 'role', 'version'],
+        maxShardSize: 1,
+      },
+    });
+
+    assert.equal(batch.shards.length, 3);
+    assert.equal(batch.queueTaskIds.length, 3);
+    assert.equal(batch.summary.total, 3);
+    assert.equal(batch.summary.notRun, 3);
+    assert.equal(batch.summary.shards.pending, 3);
+    for (const shard of batch.shards) {
+      const task = getQueueTask(root, shard.queueTaskId);
+      assert.equal(task?.kind, 'automation_batch');
+      assert.equal(task?.state, 'queued');
+      assert.equal(task?.payload.shardId, shard.id);
+      assert.ok(task?.resources.some((resource: string) => resource.startsWith('project:')));
+      assert.ok(task?.resources.some((resource: string) => resource.startsWith('account:')));
+      assert.equal(task?.resources.includes('environment:qa'), false);
+    }
+
+    const stopped = stopBatch(root, batch.id);
+    assert.equal(stopped.status, 'stopped');
+    assert.equal(
+      batch.queueTaskIds.every(
+        (taskId: string) => getQueueTask(root, taskId)?.state === 'cancelled',
+      ),
+      true,
+    );
+  });
+
   it('停止排队中的自动化批次会取消对应持久任务', () => {
     upsertAutomationLinks(root, [
       {
@@ -561,12 +637,142 @@ describe('功能用例转 UI 自动化', () => {
       () =>
         runQueuedAutomationBatch(
           root,
-          { id: batch.queueTaskId, payload: { batchId: batch.id, executionVersion: 1 } },
+          {
+            id: batch.queueTaskId,
+            payload: {
+              batchId: batch.id,
+              executionVersion: 1,
+              shardId: batch.shards[0].id,
+            },
+          },
           { signal: controller.signal },
         ),
       (error: { code?: string }) => error.code === 'LEASE_LOST',
     );
     assert.equal(getBatch(root, batch.id).status, 'running');
+  });
+
+  it('仅按失败用例创建关联重试批次，保留原结果且重复提交返回同一子批次', () => {
+    upsertAutomationLinks(root, [
+      {
+        automationCaseId: 'AUTO-RETRY-A',
+        title: '已通过',
+        status: 'connected',
+        projectId: 'project-retry',
+        iterationFile: 'tests/iteration/a.spec.ts',
+      },
+      {
+        automationCaseId: 'AUTO-RETRY-B',
+        title: '失败 B',
+        status: 'connected',
+        projectId: 'project-retry',
+        iterationFile: 'tests/iteration/b.spec.ts',
+      },
+      {
+        automationCaseId: 'AUTO-RETRY-C',
+        title: '失败 C',
+        status: 'connected',
+        projectId: 'project-retry-2',
+        iterationFile: 'tests/iteration/c.spec.ts',
+      },
+    ]);
+    const parentId = '00000000-0000-4000-8000-000000000220';
+    writeBatch(root, {
+      id: parentId,
+      status: 'completed',
+      env: 'qa',
+      automationCaseIds: ['AUTO-RETRY-A', 'AUTO-RETRY-B', 'AUTO-RETRY-C', 'AUTO-RETRY-D'],
+      items: [
+        { automationCaseId: 'AUTO-RETRY-A', status: 'passed', runId: 'run-a' },
+        { automationCaseId: 'AUTO-RETRY-B', status: 'failed', runId: 'run-b' },
+        { automationCaseId: 'AUTO-RETRY-C', status: 'failed', runId: 'run-c' },
+        { automationCaseId: 'AUTO-RETRY-D', status: 'skipped' },
+      ],
+      stop: false,
+      activeRunId: '',
+      createdAt: '2026-12-16T12:00:00.000Z',
+    });
+    const sourceBefore = readBatch(root, parentId);
+    assert.equal(getBatchSummary(root, parentId).summary.skipped, 1);
+    const retry = retryFailedBatch(root, parentId);
+
+    assert.deepEqual(retry.automationCaseIds, ['AUTO-RETRY-B', 'AUTO-RETRY-C']);
+    assert.equal(retry.parentBatchId, parentId);
+    assert.equal(retry.retryOfBatchId, parentId);
+    assert.equal(retry.rootBatchId, parentId);
+    assert.equal(retry.generation, 1);
+    assert.equal(retry.shards.length, 2);
+    const sourceAfter = readBatch(root, parentId);
+    assert.deepEqual(sourceAfter?.items, sourceBefore?.items);
+    assert.deepEqual(sourceAfter?.retryBatchIds, [retry.id]);
+
+    const repeated = retryFailedBatch(root, parentId);
+    assert.equal(repeated.id, retry.id);
+    assert.deepEqual(readBatch(root, parentId)?.retryBatchIds, [retry.id]);
+
+    const page = listBatchRuns(root, { limit: 1, offset: 0 });
+    assert.equal(page.total, 2);
+    assert.equal(page.batches.length, 1);
+    assert.equal(page.batches[0].id, retry.id);
+    assert.equal(page.nextOffset, 1);
+    assert.equal(listBatchRuns(root, { rootBatchId: parentId }).total, 2);
+    assert.equal(getBatchSummary(root, retry.id).summary.parentBatchId, parentId);
+    assert.equal(compareBatchRuns(root, parentId, retry.id).comparable, false);
+  });
+
+  it('重复投递已完成分片任务不会再次启动自动化用例', async () => {
+    const batchId = '00000000-0000-4000-8000-000000000221';
+    const taskId = 'task-duplicate-shard';
+    writeBatch(root, {
+      version: 2,
+      id: batchId,
+      status: 'running',
+      env: 'qa',
+      automationCaseIds: ['AUTO-DUPLICATE'],
+      executionVersion: 1,
+      shards: [
+        {
+          id: 'shard-0001',
+          index: 1,
+          key: 'project=duplicate',
+          automationCaseIds: ['AUTO-DUPLICATE'],
+          status: 'pending',
+          queueTaskId: taskId,
+        },
+      ],
+      items: [],
+      stopRequested: false,
+      stop: false,
+      createdAt: new Date().toISOString(),
+    });
+    writeBatchShard(root, batchId, {
+      id: 'shard-0001',
+      automationCaseIds: ['AUTO-DUPLICATE'],
+      status: 'completed',
+      items: [
+        {
+          automationCaseId: 'AUTO-DUPLICATE',
+          status: 'passed',
+          runId: 'run-original',
+        },
+      ],
+      usage: { workerId: 'worker-1', attempts: 1 },
+    });
+
+    const duplicate = await runQueuedAutomationBatch(
+      root,
+      {
+        id: taskId,
+        payload: {
+          batchId,
+          executionVersion: 1,
+          shardId: 'shard-0001',
+        },
+      },
+      {},
+    );
+    assert.equal(duplicate.result.duplicate, true);
+    assert.equal(getBatch(root, batchId).items[0]?.runId, 'run-original');
   });
 
   it('本地 Worker 从持久批次执行自动化项目并回写单条结果', async () => {
@@ -655,6 +861,11 @@ describe('功能用例转 UI 自动化', () => {
     assert.equal(readAutomationLinks(root).items[0]?.status, 'passed');
     assert.match(readAutomationLinks(root).items[0]?.latestRunId || '', /^uar_/);
     assert.equal(getQueueTask(root, batch.queueTaskId)?.state, 'succeeded');
+    assert.equal(completed.summary.passed, 1);
+    assert.equal(completed.summary.failed, 0);
+    assert.equal(completed.summary.shards.completed, 1);
+    assert.equal(completed.summary.resources.attempts, 1);
+    assert.equal(completed.summary.resources.workers.length, 1);
   });
 
   it('不同自动化项目并行执行，同项目资源冲突时后续批次保持排队', async () => {
@@ -756,9 +967,11 @@ describe('功能用例转 UI 自动化', () => {
       },
     ]);
 
-    const first = startBatch(root, { automationCaseIds: ['AUTO-PARALLEL-A'] });
-    const second = startBatch(root, { automationCaseIds: ['AUTO-PARALLEL-B'] });
-    const third = startBatch(root, { automationCaseIds: ['AUTO-PARALLEL-FOLLOWUP'] });
+    const first = startBatch(root, {
+      automationCaseIds: ['AUTO-PARALLEL-A', 'AUTO-PARALLEL-B'],
+    });
+    const followup = startBatch(root, { automationCaseIds: ['AUTO-PARALLEL-FOLLOWUP'] });
+    assert.equal(first.shards.length, 2);
     await startLocalQueueWorker(root, {
       maxConcurrency: 2,
       pollIntervalMs: 25,
@@ -766,27 +979,25 @@ describe('功能用例转 UI 自动化', () => {
       leaseMs: 1000,
     });
     await waitUntil(
-      () =>
-        Boolean(getBatch(root, first.id).activeRunId) &&
-        Boolean(getBatch(root, second.id).activeRunId),
-      '两个不同项目开始执行',
+      () => getBatch(root, first.id).activeRunIds.length === 2,
+      '同一批次的两个项目分片并行执行',
     );
 
-    assert.equal(getQueueTask(root, third.queueTaskId)?.state, 'queued');
-    assert.equal(getBatch(root, third.id).activeRunId, '');
+    assert.equal(getQueueTask(root, followup.queueTaskId)?.state, 'queued');
+    assert.equal(getBatch(root, followup.id).activeRunId, '');
     fs.writeFileSync(path.join(projectA, 'release'), 'release');
     await waitUntil(
-      () => getBatch(root, third.id).status === 'completed',
+      () => getBatch(root, followup.id).status === 'completed',
       '同项目后续批次在资源释放后完成',
       6000,
     );
     await waitUntil(
-      () =>
-        getBatch(root, first.id).status === 'completed' &&
-        getBatch(root, second.id).status === 'completed',
-      '并行批次完成',
+      () => getBatch(root, first.id).status === 'completed',
+      '并行分片批次完成',
       6000,
     );
+    assert.equal(getBatch(root, first.id).summary.total, 2);
+    assert.equal(getBatch(root, first.id).summary.shards.completed, 2);
   });
 
   it('同一来源可拆多条原子用例，只写入明确勾选的条目，手动项不进入自动化文件', async () => {

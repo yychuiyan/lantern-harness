@@ -116,6 +116,48 @@ describe('异步 Job 契约', () => {
     );
     assert.equal(events[0].type, 'case.finished');
     assert.equal(events[1].type, 'job.succeeded');
+
+    const sharded = automationBatchToJob(
+      {
+        ...batch,
+        parentBatchId: 'batch-000',
+        rootBatchId: 'batch-000',
+        generation: 1,
+        shards: [
+          {
+            id: 'shard-1',
+            status: 'completed',
+            automationCaseIds: ['AUTO-1'],
+          },
+          {
+            id: 'shard-2',
+            status: 'completed',
+            automationCaseIds: ['AUTO-2'],
+          },
+        ],
+        summary: {
+          status: 'partial',
+          total: 2,
+          passed: 1,
+          failed: 1,
+          notRun: 0,
+          passRate: 0.5,
+          shards: { total: 2, completed: 2, running: 0 },
+        },
+      },
+      { spaceId: 'space-1' },
+    );
+    assert.equal(sharded.resource.parentBatchId, 'batch-000');
+    assert.equal(sharded.resource.rootBatchId, 'batch-000');
+    assert.equal(sharded.resource.generation, 1);
+    assert.equal(sharded.resource.shards.completed, 2);
+    assert.equal(sharded.resource.summary.passRate, 0.5);
+    assert.ok(
+      automationBatchJobEvents({
+        ...batch,
+        shards: [{ id: 'shard-1', status: 'completed', automationCaseIds: ['AUTO-1'] }],
+      }).some((item) => item.type === 'shard.finished'),
+    );
   });
 
   it('把单条 AI 浏览器执行映射成 agent_run、等待人工状态和事件', () => {

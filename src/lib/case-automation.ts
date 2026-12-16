@@ -143,15 +143,81 @@ export interface CaseAutomationBatch {
   env: string;
   error?: string;
   automationCaseIds: string[];
+  parentBatchId?: string;
+  rootBatchId?: string;
+  retryOfBatchId?: string;
+  generation?: number;
+  retryBatchIds?: string[];
+  shards?: Array<{
+    id: string;
+    key: string;
+    status: string;
+    automationCaseIds: string[];
+    error?: string;
+    queueTaskId?: string;
+  }>;
   items: Array<{
     automationCaseId: string;
     status: string;
     runId?: string;
     error?: string;
     reportUrl?: string;
+    shardId?: string;
+    durationMs?: number;
   }>;
+  summary?: CaseAutomationBatchSummary;
   createdAt: string;
   updatedAt: string;
+}
+
+export interface CaseAutomationBatchSummary {
+  batchId: string;
+  rootBatchId: string;
+  parentBatchId: string;
+  generation: number;
+  complete: boolean;
+  status: string;
+  total: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  running: number;
+  notRun: number;
+  passRate: number;
+  shards: Record<string, number>;
+  resources: {
+    shards: number;
+    attempts: number;
+    workers: string[];
+    queueMs: number;
+    executionMs: number;
+    wallTimeMs: number;
+  };
+  dimensions: Record<
+    'project' | 'role' | 'environment' | 'version',
+    Array<{
+      key: string;
+      total: number;
+      passed: number;
+      failed: number;
+      skipped: number;
+      notRun: number;
+    }>
+  >;
+  cases: Array<{
+    automationCaseId: string;
+    title: string;
+    status: string;
+    shardId: string;
+    projectId: string;
+    roleId: string;
+    environment: string;
+    version: string;
+    runId: string;
+    durationMs: number;
+    reportUrl: string;
+    error: string;
+  }>;
 }
 
 async function request<T>(route: string, init?: RequestInit): Promise<T> {
@@ -267,6 +333,11 @@ export async function fetchCaseAutomationFlows(casePath = ''): Promise<{
 export async function startCaseAutomationBatch(params: {
   automationCaseIds: string[];
   env?: string;
+  idempotencyKey?: string;
+  shardPolicy?: {
+    dimensions?: Array<'project' | 'role' | 'environment' | 'version'>;
+    maxShardSize?: number;
+  };
 }): Promise<{ batch: CaseAutomationBatch }> {
   return request('/runs', { method: 'POST', body: JSON.stringify(params) });
 }
@@ -277,6 +348,54 @@ export async function getCaseAutomationBatch(id: string): Promise<{ batch: CaseA
 
 export async function stopCaseAutomationBatch(id: string): Promise<{ batch: CaseAutomationBatch }> {
   return request(`/runs/${encodeURIComponent(id)}/stop`, { method: 'POST', body: '{}' });
+}
+
+export async function listCaseAutomationBatches(
+  params: {
+    limit?: number;
+    offset?: number;
+    status?: string;
+    rootBatchId?: string;
+    parentBatchId?: string;
+  } = {},
+): Promise<{
+  batches: CaseAutomationBatch[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  if (params.status) query.set('status', params.status);
+  if (params.rootBatchId) query.set('rootBatchId', params.rootBatchId);
+  if (params.parentBatchId) query.set('parentBatchId', params.parentBatchId);
+  return request(`/runs${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getCaseAutomationBatchSummary(
+  id: string,
+): Promise<{ batch: CaseAutomationBatch; summary: CaseAutomationBatchSummary }> {
+  return request(`/runs/${encodeURIComponent(id)}/summary`);
+}
+
+export async function retryFailedCaseAutomationBatch(
+  id: string,
+  idempotencyKey?: string,
+): Promise<{ batch: CaseAutomationBatch }> {
+  return request(`/runs/${encodeURIComponent(id)}/retry`, {
+    method: 'POST',
+    body: JSON.stringify({ idempotencyKey }),
+  });
+}
+
+export async function compareCaseAutomationBatches(
+  baseline: string,
+  candidate: string,
+): Promise<{ comparison: Record<string, unknown> }> {
+  const query = new URLSearchParams({ baseline, candidate });
+  return request(`/runs/compare?${query.toString()}`);
 }
 
 export type { UiPlanStep, UiTestTarget };

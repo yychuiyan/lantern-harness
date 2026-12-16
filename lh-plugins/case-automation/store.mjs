@@ -23,6 +23,8 @@ const rootDir = (root) => path.join(path.resolve(root), '.lantern', 'local', 'ca
 export const linksPath = (root) => path.join(rootDir(root), 'links.json');
 export const assessmentsDir = (root) => path.join(rootDir(root), 'assessments');
 export const batchesDir = (root) => path.join(rootDir(root), 'runs');
+export const batchShardsDir = (root, batchId) =>
+  path.join(rootDir(root), 'batch-shards', String(batchId || ''));
 export const flowsPath = (root) => path.join(rootDir(root), 'flows.json');
 export const projectsMapPath = (root) => spaceLocalFile(root, 'case-automation/projects.json');
 
@@ -118,6 +120,31 @@ export function writeBatch(root, batch) {
     updatedAt: new Date().toISOString(),
   });
   return batch;
+}
+
+export function readBatchShard(root, batchId, shardId) {
+  if (
+    !/^[a-z0-9-]{36}$/i.test(String(batchId || '')) ||
+    !/^[a-z0-9-]{1,80}$/i.test(String(shardId || ''))
+  )
+    return null;
+  return readJson(path.join(batchShardsDir(root, batchId), `${shardId}.json`), null);
+}
+
+export function writeBatchShard(root, batchId, shard) {
+  if (
+    !/^[a-z0-9-]{36}$/i.test(String(batchId || '')) ||
+    !/^[a-z0-9-]{1,80}$/i.test(String(shard?.id || ''))
+  ) {
+    throw new Error('自动化分片标识无效');
+  }
+  const file = path.join(batchShardsDir(root, batchId), `${shard.id}.json`);
+  writeJson(file, {
+    ...shard,
+    batchId,
+    updatedAt: new Date().toISOString(),
+  });
+  return shard;
 }
 
 function aggregate(items, assessments) {

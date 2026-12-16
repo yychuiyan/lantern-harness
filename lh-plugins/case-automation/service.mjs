@@ -39,10 +39,19 @@ import {
   upsertFlowCases,
   writeAssessment,
   writeBatch,
+  writeBatchShard,
   readBatch,
+  readBatchShard,
   listBatches,
   automationSummaryForCase,
 } from './store.mjs';
+import {
+  buildBatchShards,
+  compareBatchSummaries,
+  normalizeBatchShardPolicy,
+  snapshotAutomationCase,
+  summarizeAutomationBatch,
+} from './batch-shards.mjs';
 
 export const AUTOMATION_HEADERS = [
   '用例类型',
@@ -1113,21 +1122,119 @@ export function refreshAutomationLinks(root, document) {
   return refreshed;
 }
 
-function batchResources(root, batch) {
-  const projects = [
-    ...new Set(
-      batch.automationCaseIds
-        .map((id) => findLink(root, id)?.projectId)
-        .filter(Boolean)
-        .map((id) => `project:${String(id).trim().slice(0, 160)}`),
+function resourcePart(prefix, value) {
+  const text = String(value || '')
+    .trim()
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .slice(0, 160);
+  return text ? `${prefix}:${text}` : '';
+}
+function shardResources(batch, shard, snapshots, sharded = true) {
+  const ids = new Set(shard.automationCaseIds);
+  const cases = snapshots.filter((item) => ids.has(item.automationCaseId));
+  const resources = [
+    ...cases.map((item) =>
+      item.projectId && item.projectId !== 'unassigned'
+        ? resourcePart('project', item.projectId)
+        : '',
+    ),
+    ...cases.flatMap((item) =>
+      (item.requiredRoleIds || []).map((role) => resourcePart('account', role)),
     ),
   ];
-  return [
-    ...new Set([
-      batch.env ? `environment:${String(batch.env).trim().slice(0, 160)}` : '',
-      ...projects,
-    ]),
-  ].filter(Boolean);
+  if (!sharded) resources.push(resourcePart('environment', batch.env));
+  return [...new Set(resources.filter(Boolean))];
+}
+function shardRequirements(shard, snapshots) {
+  const ids = new Set(shard.automationCaseIds);
+  return {
+    projects: [
+      ...new Set(
+        snapshots
+          .filter((item) => ids.has(item.automationCaseId))
+          .map((item) => item.projectId)
+          .filter((item) => item && item !== 'unassigned'),
+      ),
+    ],
+  };
+}
+function shardStatusFromQueueState(state) {
+  if (state === 'queued') return 'pending';
+  if (state === 'running' || state === 'cancelling') return 'running';
+  if (state === 'succeeded') return 'completed';
+  if (state === 'cancelled') return 'stopped';
+  if (state === 'failed' || state === 'blocked') return 'error';
+  return 'pending';
+}
+function shardView(root, batch, shard) {
+  const stored = readBatchShard(root, batch.id, shard.id);
+  const task = shard.queueTaskId ? getQueueTask(root, shard.queueTaskId) : null;
+  const merged = {
+    ...shard,
+    items: [],
+    error: '',
+    usage: {},
+    ...(stored || {}),
+  };
+  if (['completed', 'error', 'stopped'].includes(merged.status)) return merged;
+  if (!task) {
+    return {
+      ...merged,
+      status: shard.queueTaskId ? 'error' : 'pending',
+      error: shard.queueTaskId ? '分片队列任务不存在' : '',
+    };
+  }
+  const status = shardStatusFromQueueState(task.state);
+  if (status === 'pending' && stored?.status === 'running') {
+    return {
+      ...merged,
+      status: 'running',
+    };
+  }
+  if (status === 'completed' && !['completed', 'error', 'stopped'].includes(stored?.status)) {
+    return {
+      ...merged,
+      status: 'error',
+      error: '分片任务已完成，但单条结果没有落盘',
+    };
+  }
+  return {
+    ...merged,
+    status,
+    error: status === 'error' ? task.lastError || '队列任务执行失败' : merged.error,
+  };
+}
+function mergeBatchView(batch, shards, summary) {
+  const byCase = new Map();
+  for (const shard of shards) {
+    for (const item of Array.isArray(shard.items) ? shard.items : []) {
+      byCase.set(item.automationCaseId, { ...item, shardId: item.shardId || shard.id });
+    }
+  }
+  return {
+    ...batch,
+    shards,
+    activeRunIds: shards.map((shard) => shard.activeRunId).filter(Boolean),
+    activeRunId: batch.activeRunId || shards.find((shard) => shard.activeRunId)?.activeRunId || '',
+    items: batch.automationCaseIds.map((id) => byCase.get(id)).filter(Boolean),
+    summary,
+  };
+}
+function deriveShardedBatchStatus(batch, shards) {
+  if (batch.stopRequested || batch.stop) {
+    if (['pending', 'running'].includes(batch.status) || !batch.status) return 'stopped';
+  }
+  if (!shards.length) return batch.status || 'pending';
+  if (shards.every((item) => item.status === 'pending')) return 'pending';
+  if (shards.every((item) => ['completed', 'error', 'stopped'].includes(item.status))) {
+    if (shards.some((item) => item.status === 'error')) return 'error';
+    if (shards.some((item) => item.status === 'stopped')) return 'stopped';
+    return 'completed';
+  }
+  if (shards.some((item) => ['running', 'completed', 'error', 'stopped'].includes(item.status))) {
+    return 'running';
+  }
+  return 'pending';
 }
 function stopRequested(root, batch) {
   const current = readBatch(root, batch.id);
@@ -1146,13 +1253,45 @@ function saveProgress(root, batch) {
   writeBatch(root, batch);
   return true;
 }
+function saveShardProgress(root, batch, shard) {
+  writeBatchShard(root, batch.id, {
+    ...shard,
+    batchId: batch.id,
+  });
+  return true;
+}
 
-async function executeBatch(root, batch, context = {}) {
-  batch.status = 'running';
-  if (!saveProgress(root, batch)) return { interrupted: true };
+function leaseLost(context) {
+  return context.signal?.aborted && context.signal?.reason?.code !== 'QUEUE_CANCELLED';
+}
+function finishShardUsage(state, task, context) {
+  const finishedAt = new Date().toISOString();
+  const startedAt = String(task.startedAt || state.startedAt || finishedAt);
+  const queuedAt = String(task.createdAt || startedAt);
+  const startMs = new Date(startedAt).getTime();
+  const finishMs = new Date(finishedAt).getTime();
+  const queueMs = startMs - new Date(queuedAt).getTime();
+  state.startedAt = startedAt;
+  state.finishedAt = finishedAt;
+  state.usage = {
+    workerId: String(task.workerId || context.workerId || ''),
+    attempts: Math.max(1, Number(task.attempts) || 1),
+    queuedAt,
+    startedAt,
+    finishedAt,
+    queueMs: Number.isFinite(queueMs) ? Math.max(0, queueMs) : 0,
+    executionMs:
+      Number.isFinite(startMs) && Number.isFinite(finishMs) ? Math.max(0, finishMs - startMs) : 0,
+  };
+}
+
+async function executeBatchCases(root, batch, state, ids, context, save) {
+  state.status = 'running';
+  state.startedAt ||= new Date().toISOString();
+  if (!save(state)) return { interrupted: true };
   const requestedStop = () => context.signal?.aborted || Boolean(stopRequested(root, batch));
   const documents = new Map();
-  for (const id of batch.automationCaseIds) {
+  for (const id of ids) {
     const link = findLink(root, id);
     const casePath = link?.source?.casePath;
     if (!casePath || documents.has(casePath)) continue;
@@ -1160,34 +1299,35 @@ async function executeBatch(root, batch, context = {}) {
     documents.set(casePath, document);
     if (document) refreshAutomationLinks(root, document);
   }
-  for (const id of batch.automationCaseIds) {
+  for (const id of ids) {
     if (requestedStop()) break;
     let link = findLink(root, id);
-    let item = [...batch.items].reverse().find((entry) => entry.automationCaseId === id);
-    if (item && item.status !== 'running') continue;
+    let item = [...state.items].reverse().find((entry) => entry.automationCaseId === id);
+    if (item && !['running', 'interrupted'].includes(item.status)) continue;
     if (!item) {
       item = { automationCaseId: id, status: 'running' };
-      batch.items.push(item);
+      state.items.push(item);
     }
     item.status = 'running';
     item.error = '';
-    if (!saveProgress(root, batch)) break;
+    if (state.id && state.batchId) item.shardId = state.id;
+    if (!save(state)) break;
     if (!link) {
       item.status = 'failed';
       item.error = '自动化关联不存在';
-      saveProgress(root, batch);
+      save(state);
       continue;
     }
     if (link.status === 'stale') {
       item.status = 'failed';
       item.error = '自动化用例已过期';
-      saveProgress(root, batch);
+      save(state);
       continue;
     }
     if (!link.iterationFile) {
       item.status = 'failed';
       item.error = '缺少 iteration 文件绑定';
-      saveProgress(root, batch);
+      save(state);
       continue;
     }
     link = { ...link, status: 'running' };
@@ -1205,12 +1345,12 @@ async function executeBatch(root, batch, context = {}) {
       ]);
       item.status = 'failed';
       item.error = started.error;
-      saveProgress(root, batch);
+      save(state);
       continue;
     }
-    batch.activeRunId = started.run.id;
+    state.activeRunId = started.run.id;
     item.runId = started.run.id;
-    saveProgress(root, batch);
+    save(state);
     let run = started.run;
     while (!requestedStop() && run.status === 'running') {
       await sleep(250);
@@ -1218,8 +1358,14 @@ async function executeBatch(root, batch, context = {}) {
     }
     if (requestedStop()) {
       stopAutomationProjectRun(started.run.id);
-      item.status = 'failed';
-      item.error = stopRequested(root, batch) === 'stop' ? '用户已停止运行' : '队列 Worker 已中断';
+      if (leaseLost(context)) {
+        item.status = 'interrupted';
+        item.error = '队列租约失效；恢复后重试该用例';
+      } else {
+        item.status = 'failed';
+        item.error =
+          stopRequested(root, batch) === 'stop' ? '用户已停止运行' : '队列 Worker 已中断';
+      }
     } else {
       const status = runStatus(link, run);
       const tests = Array.isArray(run.tests) ? run.tests : [];
@@ -1282,36 +1428,62 @@ async function executeBatch(root, batch, context = {}) {
       item.runId = run.id;
       item.reportUrl = run.reportUrl || '';
       item.error = link.error || errors[0] || '';
+      item.durationMs = Math.max(0, Number(run.durationMs) || 0);
     }
-    batch.activeRunId = '';
-    saveProgress(root, batch);
+    state.activeRunId = '';
+    save(state);
     if (requestedStop()) break;
   }
   await syncPassedSources(root, [
-    ...new Set(
-      batch.automationCaseIds.map((id) => findLink(root, id)?.source?.casePath).filter(Boolean),
-    ),
+    ...new Set(ids.map((id) => findLink(root, id)?.source?.casePath).filter(Boolean)),
   ]);
-  if (context.signal?.aborted && context.signal?.reason?.code !== 'QUEUE_CANCELLED') {
+  if (leaseLost(context)) {
     return { stopped: false, interrupted: true, leaseLost: true };
   }
   const writtenStop = requestedStop() ? stopRequested(root, batch) : '';
   const stopReason = writtenStop || (context.signal?.aborted ? 'signal' : '');
   if (stopReason === 'stop') {
-    batch.status = 'stopped';
-    batch.error = '用户已停止运行';
+    state.status = 'stopped';
+    state.error = '用户已停止运行';
   } else if (stopReason) {
-    batch.status = 'interrupted';
-    batch.error = '队列 Worker 已中断；可重新发起批次';
+    state.status = 'interrupted';
+    state.error = '队列 Worker 已中断；可重新发起批次';
   } else {
-    batch.status = 'completed';
-    batch.error = '';
+    state.status = 'completed';
+    state.error = '';
   }
-  saveProgress(root, batch);
+  save(state);
   return {
     stopped: stopReason === 'stop',
     interrupted: Boolean(stopReason),
   };
+}
+
+function reconcileShardedBatch(root, batch, persist = true) {
+  if (!Array.isArray(batch.shards) || !batch.shards.length) return batch;
+  const shards = batch.shards.map((shard) => shardView(root, batch, shard));
+  const status = deriveShardedBatchStatus(batch, shards);
+  const current = { ...batch, status };
+  const summary = summarizeAutomationBatch(
+    current,
+    shards,
+    Array.isArray(batch.caseSnapshots) ? batch.caseSnapshots : [],
+  );
+  const view = mergeBatchView(current, shards, summary);
+  if (
+    persist &&
+    (batch.status !== status ||
+      !batch.summary ||
+      JSON.stringify(batch.summary.cases) !== JSON.stringify(summary.cases) ||
+      JSON.stringify(batch.summary.shards) !== JSON.stringify(summary.shards))
+  ) {
+    writeBatch(root, {
+      ...batch,
+      status,
+      summary,
+    });
+  }
+  return view;
 }
 
 export async function runQueuedAutomationBatch(root, task, context = {}) {
@@ -1321,8 +1493,7 @@ export async function runQueuedAutomationBatch(root, task, context = {}) {
   if (!batch) throw Object.assign(new Error('运行批次不存在'), { code: 'BATCH_NOT_FOUND' });
   if (
     Number(batch.executionVersion) !== executionVersion ||
-    !['pending', 'running'].includes(batch.status) ||
-    (batch.queueTaskId && batch.queueTaskId !== task.id)
+    !['pending', 'running'].includes(batch.status)
   ) {
     return {
       state: 'blocked',
@@ -1330,23 +1501,95 @@ export async function runQueuedAutomationBatch(root, task, context = {}) {
       result: { batchId, status: batch.status, executionVersion },
     };
   }
-  batch.status = 'running';
-  batch.error = '';
-  saveProgress(root, batch);
+  const shardId = String(task?.payload?.shardId || '').trim();
+  const shardMeta = shardId ? (batch.shards || []).find((item) => item.id === shardId) : null;
+  if (Array.isArray(batch.shards) && batch.shards.length) {
+    if (!shardMeta) {
+      return {
+        state: 'blocked',
+        error: '自动化分片不存在',
+        result: { batchId, shardId, executionVersion },
+      };
+    }
+    if (shardMeta.queueTaskId && shardMeta.queueTaskId !== task.id) {
+      return {
+        state: 'blocked',
+        error: '自动化分片已由新的队列任务接管',
+        result: { batchId, shardId, executionVersion },
+      };
+    }
+  } else if (batch.queueTaskId && batch.queueTaskId !== task.id) {
+    return {
+      state: 'blocked',
+      error: '自动化批次已由新的队列任务接管',
+      result: { batchId, status: batch.status, executionVersion },
+    };
+  }
   try {
-    const outcome = await executeBatch(root, batch, context);
+    if (shardMeta) {
+      const stored = readBatchShard(root, batch.id, shardMeta.id);
+      const state = stored || {
+        ...shardMeta,
+        batchId: batch.id,
+        items: [],
+        status: 'pending',
+        error: '',
+        activeRunId: '',
+      };
+      if (['completed', 'error', 'stopped'].includes(state.status)) {
+        reconcileShardedBatch(root, readBatch(root, batchId));
+        return {
+          state: 'succeeded',
+          result: { batchId, shardId: shardMeta.id, duplicate: true, status: state.status },
+        };
+      }
+      state.queueTaskId = task.id;
+      state.status = 'running';
+      state.startedAt ||= String(task.startedAt || new Date().toISOString());
+      const outcome = await executeBatchCases(
+        root,
+        batch,
+        state,
+        shardMeta.automationCaseIds,
+        context,
+        (next) => saveShardProgress(root, batch, next),
+      );
+      if (outcome.leaseLost) {
+        saveShardProgress(root, batch, state);
+        throw (
+          context.signal?.reason ||
+          Object.assign(new Error('队列租约已失效'), { code: 'LEASE_LOST' })
+        );
+      }
+      finishShardUsage(state, task, context);
+      saveShardProgress(root, batch, state);
+      reconcileShardedBatch(root, readBatch(root, batchId));
+      if (outcome.interrupted || context.signal?.aborted) {
+        throw queueCancelled('自动化分片已停止或中断');
+      }
+      return {
+        state: 'succeeded',
+        result: { batchId, shardId: shardMeta.id, status: state.status },
+      };
+    }
+
+    batch.status = 'running';
+    batch.error = '';
+    saveProgress(root, batch);
+    const outcome = await executeBatchCases(
+      root,
+      batch,
+      batch,
+      batch.automationCaseIds,
+      context,
+      (next) => saveProgress(root, next),
+    );
     if (outcome.leaseLost) {
       throw (
         context.signal?.reason || Object.assign(new Error('队列租约已失效'), { code: 'LEASE_LOST' })
       );
     }
     if (outcome.interrupted || context.signal?.aborted) {
-      const current = readBatch(root, batchId);
-      if (current && ['pending', 'running'].includes(current.status)) {
-        current.status = 'interrupted';
-        current.error = '队列 Worker 已中断；可重新发起批次';
-        writeBatch(root, current);
-      }
       throw queueCancelled('自动化批次已停止或中断');
     }
     return {
@@ -1354,20 +1597,33 @@ export async function runQueuedAutomationBatch(root, task, context = {}) {
       result: { batchId, executionVersion, status: readBatch(root, batchId)?.status || '' },
     };
   } catch (error) {
-    if (context.signal?.aborted && context.signal?.reason?.code !== 'QUEUE_CANCELLED') {
+    if (leaseLost(context)) {
       throw (
         context.signal.reason || Object.assign(new Error('队列租约已失效'), { code: 'LEASE_LOST' })
       );
     }
     if (error?.code === 'QUEUE_CANCELLED' || context.signal?.reason?.code === 'QUEUE_CANCELLED') {
-      const current = readBatch(root, batchId);
-      if (current && ['pending', 'running'].includes(current.status)) {
-        current.status = current.stopRequested || current.stop ? 'stopped' : 'interrupted';
-        current.error =
-          current.status === 'stopped' ? '用户已停止运行' : '队列 Worker 已中断；可重新发起批次';
-        writeBatch(root, current);
-      }
       throw queueCancelled(error?.message || '自动化批次已取消');
+    }
+    if (shardMeta) {
+      const state = readBatchShard(root, batch.id, shardMeta.id) || {
+        ...shardMeta,
+        batchId: batch.id,
+        items: [],
+        activeRunId: '',
+      };
+      state.status = batch.stopRequested || batch.stop ? 'stopped' : 'error';
+      state.error = error instanceof Error ? error.message : String(error || '自动化分片执行失败');
+      if (state.activeRunId) stopAutomationProjectRun(state.activeRunId);
+      state.activeRunId = '';
+      finishShardUsage(state, task, context);
+      saveShardProgress(root, batch, state);
+      reconcileShardedBatch(root, readBatch(root, batchId));
+      return {
+        state: 'failed',
+        error: state.error,
+        result: { batchId, shardId: shardMeta.id },
+      };
     }
     const current = readBatch(root, batchId);
     if (current) {
@@ -1383,7 +1639,7 @@ export async function runQueuedAutomationBatch(root, task, context = {}) {
   }
 }
 
-export function startBatch(root, raw) {
+export function startBatch(root, raw, lineage = {}) {
   const ids = [
     ...new Set(
       (Array.isArray(raw.automationCaseIds) ? raw.automationCaseIds : [])
@@ -1403,41 +1659,70 @@ export function startBatch(root, raw) {
   if (flowOnly) {
     fail(`自动化用例「${flowOnly.title}」依赖前序流程数据，请从对应冒烟/回归流程运行`, 422);
   }
+  const snapshots = links.map((link) => snapshotAutomationCase(link, raw.env || ''));
+  const { policy, shards } = buildBatchShards(snapshots, raw.shardPolicy);
+  const rootBatchId = clean(lineage.rootBatchId, 120) || '';
   const batch = {
+    version: 2,
     id: crypto.randomUUID(),
     createdAt: new Date().toISOString(),
     idempotencyKey,
     status: 'pending',
     env: clean(raw.env, 80),
     automationCaseIds: ids,
+    caseSnapshots: snapshots,
+    shardPolicy: policy,
+    shards,
     items: [],
     stop: false,
     stopRequested: false,
     activeRunId: '',
     queueTaskId: '',
+    queueTaskIds: [],
     executionVersion: 1,
+    parentBatchId: clean(lineage.parentBatchId, 120),
+    rootBatchId,
+    retryOfBatchId: clean(lineage.retryOfBatchId, 120),
+    generation: Math.max(0, Number(lineage.generation) || 0),
+    retryBatchIds: [],
   };
+  batch.rootBatchId ||= batch.id;
   writeBatch(root, batch);
+  const queuedIds = [];
   try {
-    const queued = enqueueQueueTask(root, {
-      idempotencyKey: `automation-batch:${batch.id}:1`,
-      kind: 'automation_batch',
-      environment: batch.env,
-      requirements: {
-        projects: [...new Set(links.map((link) => link.projectId).filter(Boolean))],
-      },
-      resources: batchResources(root, batch),
-      payload: { batchId: batch.id, executionVersion: 1 },
-    });
-    batch.queueTaskId = queued.task.id;
+    for (const shard of shards) {
+      const queued = enqueueQueueTask(root, {
+        idempotencyKey: `automation-batch:${batch.id}:${shard.id}:1`,
+        kind: 'automation_batch',
+        environment: batch.env,
+        requirements: shardRequirements(shard, snapshots),
+        resources: shardResources(batch, shard, snapshots, shards.length > 1),
+        payload: {
+          batchId: batch.id,
+          executionVersion: 1,
+          shardId: shard.id,
+        },
+      });
+      shard.queueTaskId = queued.task.id;
+      queuedIds.push(queued.task.id);
+    }
+    batch.queueTaskIds = queuedIds;
+    batch.queueTaskId = queuedIds[0] || '';
     writeBatch(root, batch);
   } catch (error) {
+    for (const taskId of queuedIds) {
+      try {
+        requestQueueCancel(root, taskId, 'batch_enqueue_failed');
+      } catch {
+        // 仅清理本次已经创建的任务。
+      }
+    }
     batch.status = 'error';
     batch.error = error instanceof Error ? error.message : String(error);
     writeBatch(root, batch);
     throw error;
   }
-  return batch;
+  return reconcileShardedBatch(root, batch, false);
 }
 
 export function stopBatch(root, id) {
@@ -1450,20 +1735,37 @@ export function stopBatch(root, id) {
   batch.stopRequested = true;
   batch.stop = true;
   writeBatch(root, batch);
-  if (batch.queueTaskId) {
+  const taskIds = new Set([
+    ...(Array.isArray(batch.queueTaskIds) ? batch.queueTaskIds : []),
+    ...(Array.isArray(batch.shards)
+      ? batch.shards.map((shard) => shard.queueTaskId).filter(Boolean)
+      : []),
+    batch.queueTaskId,
+  ]);
+  for (const taskId of taskIds) {
     try {
-      requestQueueCancel(root, batch.queueTaskId, 'stopped');
+      requestQueueCancel(root, taskId, 'stopped');
     } catch {
       // 任务已结束时只更新批次本身。
     }
   }
-  if (batch.activeRunId) stopAutomationProjectRun(batch.activeRunId);
-  return batch;
+  const activeRunIds = new Set([batch.activeRunId]);
+  for (const shard of batch.shards || []) {
+    const state = readBatchShard(root, batch.id, shard.id);
+    if (state?.activeRunId) activeRunIds.add(state.activeRunId);
+  }
+  for (const runId of activeRunIds) {
+    if (runId) stopAutomationProjectRun(runId);
+  }
+  return getBatch(root, id);
 }
 
 export function getBatch(root, id) {
   const batch = readBatch(root, id);
   if (!batch) fail('运行批次不存在', 404);
+  if (Array.isArray(batch.shards) && batch.shards.length) {
+    return reconcileShardedBatch(root, batch, true);
+  }
   if (['pending', 'running'].includes(batch.status)) {
     const task = batch.queueTaskId ? getQueueTask(root, batch.queueTaskId) : null;
     if (!batch.queueTaskId) {
@@ -1485,7 +1787,116 @@ export function getBatch(root, id) {
     }
     writeBatch(root, batch);
   }
-  return batch;
+  const legacyShard = {
+    id: 'legacy',
+    status: ['pending', 'running'].includes(batch.status)
+      ? batch.status
+      : batch.status === 'completed'
+        ? 'completed'
+        : 'error',
+    automationCaseIds: batch.automationCaseIds || [],
+    items: batch.items || [],
+    error: batch.error || '',
+    usage: {},
+  };
+  const snapshots = (batch.automationCaseIds || []).map((automationCaseId) => {
+    const link = findLink(root, automationCaseId);
+    return link
+      ? snapshotAutomationCase(link, batch.env || '')
+      : snapshotAutomationCase({ automationCaseId, title: automationCaseId }, batch.env || '');
+  });
+  return {
+    ...batch,
+    rootBatchId: batch.rootBatchId || batch.id,
+    parentBatchId: batch.parentBatchId || '',
+    generation: Math.max(0, Number(batch.generation) || 0),
+    shards: [legacyShard],
+    summary: summarizeAutomationBatch(batch, [legacyShard], snapshots),
+  };
+}
+
+export function listBatchRuns(root, raw = {}) {
+  const limit = Math.max(1, Math.min(100, Number(raw.limit) || 20));
+  const offset = Math.max(0, Number(raw.offset) || 0);
+  const status = clean(raw.status, 40);
+  const rootBatchId = clean(raw.rootBatchId, 120);
+  const parentBatchId = clean(raw.parentBatchId, 120);
+  const batches = listBatches(root)
+    .map((batch) => getBatch(root, batch.id))
+    .filter((batch) => !status || batch.status === status)
+    .filter((batch) => !rootBatchId || (batch.rootBatchId || batch.id) === rootBatchId)
+    .filter((batch) => !parentBatchId || batch.parentBatchId === parentBatchId)
+    .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+  const items = batches.slice(offset, offset + limit);
+  return {
+    batches: items,
+    total: batches.length,
+    limit,
+    offset,
+    nextOffset: offset + items.length < batches.length ? offset + items.length : null,
+  };
+}
+
+export function getBatchSummary(root, id) {
+  const batch = getBatch(root, id);
+  return { batch, summary: batch.summary };
+}
+
+export function compareBatchRuns(root, baselineId, candidateId) {
+  const baseline = getBatch(root, baselineId);
+  const candidate = getBatch(root, candidateId);
+  return compareBatchSummaries(baseline.summary, candidate.summary);
+}
+
+export function retryFailedBatch(root, id, raw = {}) {
+  const source = getBatch(root, id);
+  if (['pending', 'running'].includes(source.status)) {
+    fail('批次仍在运行，结束后再重跑失败子集', 409);
+  }
+  const failedIds = (source.summary?.cases || [])
+    .filter(
+      (item) =>
+        item.status &&
+        !['passed', 'skipped', 'not_run', 'pending', 'queued', 'running', 'cancelling'].includes(
+          item.status,
+        ),
+    )
+    .map((item) => item.automationCaseId);
+  if (!failedIds.length) fail('当前批次没有可重跑的失败用例', 409);
+  const fingerprint = crypto
+    .createHash('sha256')
+    .update([...new Set(failedIds)].sort().join('\n'))
+    .digest('hex')
+    .slice(0, 16);
+  const idempotencyKey = clean(raw.idempotencyKey, 120) || `retry:${source.id}:${fingerprint}`;
+  const existing = listBatches(root).find((batch) => batch.idempotencyKey === idempotencyKey);
+  if (existing) return getBatch(root, existing.id);
+  const retried = startBatch(
+    root,
+    {
+      automationCaseIds: failedIds,
+      env: source.env,
+      idempotencyKey,
+      shardPolicy: source.shardPolicy,
+    },
+    {
+      parentBatchId: source.id,
+      rootBatchId: source.rootBatchId || source.id,
+      generation: Math.max(0, Number(source.generation) || 0) + 1,
+      retryOfBatchId: source.id,
+    },
+  );
+  const parent = readBatch(root, source.id);
+  if (parent) {
+    parent.retryBatchIds = [
+      ...new Set([
+        ...(Array.isArray(parent.retryBatchIds) ? parent.retryBatchIds : []),
+        retried.id,
+      ]),
+    ];
+    writeBatch(root, parent);
+  }
+  return retried;
 }
 
 export async function syncPassedSources(root, casePaths) {

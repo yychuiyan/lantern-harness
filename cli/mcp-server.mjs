@@ -1337,6 +1337,15 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         idempotencyKey: z.string().min(1).max(120),
         automationCaseIds: z.array(z.string()).min(1).optional(),
         env: z.string().max(80).optional(),
+        shardPolicy: z
+          .object({
+            dimensions: z
+              .array(z.enum(['project', 'role', 'environment', 'version']))
+              .max(4)
+              .optional(),
+            maxShardSize: z.number().int().min(1).max(100).optional(),
+          })
+          .optional(),
         title: z.string().max(200).optional(),
         goal: z
           .union([
@@ -1417,6 +1426,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
             automationCaseIds: args.automationCaseIds,
             env: args.env,
             idempotencyKey: args.idempotencyKey,
+            shardPolicy: args.shardPolicy,
           },
           timeoutMs: 30_000,
         });
@@ -3849,10 +3859,20 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '正式运行自动化用例',
       description:
-        '按 automationCaseId 启动已写入 iteration 文件的自动化测试批次；串行运行，返回批次 ID 供轮询。',
+        '按 automationCaseId 启动已写入 iteration 文件的自动化测试批次；按项目、角色、环境、版本生成确定分片，返回批次 ID 供轮询。',
       inputSchema: {
         automationCaseIds: z.array(z.string()).min(1),
         env: z.string().optional(),
+        idempotencyKey: z.string().min(1).max(120).optional(),
+        shardPolicy: z
+          .object({
+            dimensions: z
+              .array(z.enum(['project', 'role', 'environment', 'version']))
+              .max(4)
+              .optional(),
+            maxShardSize: z.number().int().min(1).max(100).optional(),
+          })
+          .optional(),
       },
       annotations: { destructiveHint: true, openWorldHint: true },
     },
@@ -3864,6 +3884,33 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         }),
       ),
     ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_run_list',
+    {
+      title: '分页列出自动化运行批次',
+      description: '按创建时间倒序分页读取批次，可按状态过滤；每条包含分片、子批次关系和汇总。',
+      inputSchema: {
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+        status: z.string().optional(),
+        rootBatchId: z.string().optional(),
+        parentBatchId: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ limit, offset, status, rootBatchId, parentBatchId }) => {
+      const query = new URLSearchParams();
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (offset !== undefined) query.set('offset', String(offset));
+      if (status) query.set('status', status);
+      if (rootBatchId) query.set('rootBatchId', rootBatchId);
+      if (parentBatchId) query.set('parentBatchId', parentBatchId);
+      return toolResult(
+        await apiRequest(apiBase, `${CASE_AUTOMATION_API}/runs${query.size ? `?${query}` : ''}`),
+      );
+    }),
   );
 
   server.registerTool(
@@ -3914,6 +3961,74 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         ),
       ),
     ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_run_summary',
+    {
+      title: '读取自动化批次汇总',
+      description:
+        '读取批次的分片、通过/失败/未运行数量、四维分布、逐用例结果与真实 Worker 资源用量。',
+      inputSchema: { batchId: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ batchId }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/runs/${encodeURIComponent(batchId)}/summary`,
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_run_retry',
+    {
+      title: '仅重跑自动化失败子集',
+      description:
+        '从已完成批次选择失败项创建一个关联子批次；原批次结果保持不变，重复提交使用相同幂等键返回原子批次。',
+      inputSchema: {
+        batchId: z.string(),
+        idempotencyKey: z.string().min(1).max(120).optional(),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async ({ batchId, idempotencyKey }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/runs/${encodeURIComponent(batchId)}/retry`,
+          {
+            method: 'POST',
+            body: { idempotencyKey },
+          },
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_run_compare',
+    {
+      title: '比较两个自动化批次',
+      description:
+        '按自动化用例比较基线批次与候选批次，列出恢复、回归、仍失败和资源耗时差值；未完成批次标记为不可比较。',
+      inputSchema: {
+        baselineBatchId: z.string(),
+        candidateBatchId: z.string(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ baselineBatchId, candidateBatchId }) => {
+      const query = new URLSearchParams({
+        baseline: baselineBatchId,
+        candidate: candidateBatchId,
+      });
+      return toolResult(
+        await apiRequest(apiBase, `${CASE_AUTOMATION_API}/runs/compare?${query.toString()}`),
+      );
+    }),
   );
 
   server.registerTool(

@@ -27,6 +27,7 @@ const TASK_KIND_LABELS = Object.freeze({
   agent_run: 'Agent 运行',
   automation_batch: '自动化批次',
   case_item: '单条用例',
+  case_execution_plan: '用例执行计划',
   custom: '自定义任务',
 });
 

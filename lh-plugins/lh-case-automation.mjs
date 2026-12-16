@@ -8,10 +8,14 @@ import {
 import {
   assessCases,
   applyAssessment,
+  compareBatchRuns,
   getBatch,
+  getBatchSummary,
   listIterations,
+  listBatchRuns,
   projectSelection,
   refreshAutomationFile,
+  retryFailedBatch,
   startBatch,
   sourceDocument,
   statuses,
@@ -133,6 +137,34 @@ export function lhCaseAutomationPlugin() {
               flows: listAutomationFlows(root, parsed.searchParams.get('casePath') || ''),
             });
           }
+          if (method === 'GET' && tail === '/runs') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...listBatchRuns(root, {
+                limit: parsed.searchParams.get('limit'),
+                offset: parsed.searchParams.get('offset'),
+                status: parsed.searchParams.get('status') || '',
+                rootBatchId: parsed.searchParams.get('rootBatchId') || '',
+                parentBatchId: parsed.searchParams.get('parentBatchId') || '',
+              }),
+            });
+          }
+          if (method === 'GET' && tail === '/runs/compare') {
+            return sendJson(res, 200, {
+              ok: true,
+              comparison: compareBatchRuns(
+                root,
+                parsed.searchParams.get('baseline') || '',
+                parsed.searchParams.get('candidate') || '',
+              ),
+            });
+          }
+          if (method === 'GET' && tail.startsWith('/runs/') && tail.endsWith('/summary')) {
+            return sendJson(res, 200, {
+              ok: true,
+              ...getBatchSummary(root, tail.split('/')[2] || ''),
+            });
+          }
           if (method === 'GET' && tail.startsWith('/runs/')) {
             const id = tail.split('/')[2] || '';
             return sendJson(res, 200, { ok: true, batch: getBatch(root, id) });
@@ -185,6 +217,16 @@ export function lhCaseAutomationPlugin() {
             return sendJson(res, 200, {
               ok: true,
               batch: stopBatch(root, tail.split('/')[2] || ''),
+            });
+          }
+          if (method === 'POST' && tail.endsWith('/retry') && tail.startsWith('/runs/')) {
+            return sendJson(res, 200, {
+              ok: true,
+              batch: retryFailedBatch(
+                root,
+                tail.split('/')[2] || '',
+                JSON.parse((await readBody(req)) || '{}'),
+              ),
             });
           }
           return sendJson(res, 404, { ok: false, error: '接口不存在' });

@@ -40,6 +40,16 @@ export function automationBatchJobEvents(batch, options = {}) {
   if (status !== 'queued') {
     events.push(event(jobId, 2, created, 'job.running'));
   }
+  for (const shard of Array.isArray(batch.shards) ? batch.shards : []) {
+    events.push(
+      event(jobId, events.length + 1, updated, 'shard.finished', {
+        shardId: shard.id || '',
+        status: shard.status || '',
+        automationCaseIds: Array.isArray(shard.automationCaseIds) ? shard.automationCaseIds : [],
+        error: shard.error || '',
+      }),
+    );
+  }
   for (const item of Array.isArray(batch.items) ? batch.items : []) {
     events.push(
       event(jobId, events.length + 1, updated, 'case.finished', {
@@ -74,7 +84,11 @@ export function automationBatchToJob(batch, options = {}) {
       idempotencyKey: batch.idempotencyKey || batch.id,
       summary: {
         title: `自动化批次 · ${batch.env || '默认环境'}`,
-        target: `${Array.isArray(batch.automationCaseIds) ? batch.automationCaseIds.length : 0} 条用例`,
+        target: `${Array.isArray(batch.automationCaseIds) ? batch.automationCaseIds.length : 0} 条用例${
+          Array.isArray(batch.shards) && batch.shards.length
+            ? ` / ${batch.shards.length} 个分片`
+            : ''
+        }`,
       },
     },
     created,
@@ -89,6 +103,30 @@ export function automationBatchToJob(batch, options = {}) {
       id: batch.id,
       status: batch.status,
       error: batch.error || '',
+      parentBatchId: batch.parentBatchId || '',
+      rootBatchId: batch.rootBatchId || batch.id,
+      generation: Math.max(0, Number(batch.generation) || 0),
+      shards:
+        batch.summary?.shards ||
+        (Array.isArray(batch.shards)
+          ? {
+              total: batch.shards.length,
+              completed: batch.shards.filter((item) => item.status === 'completed').length,
+              running: batch.shards.filter((item) =>
+                ['running', 'cancelling'].includes(item.status),
+              ).length,
+            }
+          : {}),
+      summary: batch.summary
+        ? {
+            status: batch.summary.status,
+            total: batch.summary.total,
+            passed: batch.summary.passed,
+            failed: batch.summary.failed,
+            notRun: batch.summary.notRun,
+            passRate: batch.summary.passRate,
+          }
+        : {},
     },
   };
 }
