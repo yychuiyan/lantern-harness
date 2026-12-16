@@ -17,6 +17,58 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
     const path = request.url || '/';
     calls.push({ method: request.method || 'GET', path, body });
     response.setHeader('Content-Type', 'application/json; charset=utf-8');
+    if (path === '/__tb_uiauto/agent/screenshot') {
+      response.end(
+        JSON.stringify({
+          ok: true,
+          file: '01-snapshot.png',
+          artifactId: 'art_demo',
+          artifact: { id: 'art_demo', mediaType: 'image/png', modelVisible: true },
+        }),
+      );
+      return;
+    }
+    if (path === '/__tb_uiauto/agent/artifact') {
+      response.end(
+        JSON.stringify({
+          ok: true,
+          id: 'art_demo',
+          mediaType: 'image/png',
+          modelVisible: true,
+          data: 'aGVsbG8=',
+        }),
+      );
+      return;
+    }
+    if (path === '/__tb_uiauto/agent/observations') {
+      response.end(JSON.stringify({ ok: true, items: [{ id: 'obs_demo' }] }));
+      return;
+    }
+    if (path === '/__tb_uiauto/agent/observation') {
+      response.end(
+        JSON.stringify({
+          ok: true,
+          id: 'obs_demo',
+          observationId: 'obs_demo',
+          title: '订单列表',
+          url: 'https://oa.test/orders',
+          count: 1,
+          truncated: false,
+          snapshot: '- button "查询"',
+        }),
+      );
+      return;
+    }
+    if (path === '/__tb_uiauto/agent/observation-diff') {
+      response.end(
+        JSON.stringify({ ok: true, added: 1, removed: 0, changes: [{ type: 'added' }] }),
+      );
+      return;
+    }
+    if (path === '/__tb_uiauto/agent/observation-delete') {
+      response.end(JSON.stringify({ ok: true, requested: 1, deleted: ['obs_demo'], missing: [] }));
+      return;
+    }
     if (path.startsWith('/__tb_uiauto/agent/session')) {
       response.end(
         JSON.stringify({
@@ -72,6 +124,11 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
       'lantern_uiauto_agent_session_get',
       'lantern_uiauto_agent_open',
       'lantern_uiauto_agent_snapshot',
+      'lantern_uiauto_agent_screenshot',
+      'lantern_uiauto_agent_observations',
+      'lantern_uiauto_agent_observation',
+      'lantern_uiauto_agent_observation_diff',
+      'lantern_uiauto_agent_observation_delete',
       'lantern_uiauto_agent_action',
       'lantern_uiauto_agent_wait',
       'lantern_uiauto_agent_probe',
@@ -141,6 +198,31 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
     await call('lantern_case_automation_run_get', { batchId: 'batch-1' });
     await call('lantern_case_automation_run_stop', { batchId: 'batch-1' });
     await call('lantern_uiauto_agent_session_get', { sessionId: 'session-1' });
+    await call('lantern_uiauto_agent_observations', { sessionId: 'session-1' });
+    await call('lantern_uiauto_agent_observation', {
+      sessionId: 'session-1',
+      observationId: 'obs_demo',
+      query: '查询',
+    });
+    await call('lantern_uiauto_agent_observation_diff', {
+      sessionId: 'session-1',
+      beforeObservationId: 'obs_before',
+      afterObservationId: 'obs_after',
+    });
+    await call('lantern_uiauto_agent_observation_delete', {
+      sessionId: 'session-1',
+      observationIds: ['obs_demo'],
+    });
+    const screenshot = await client.callTool({
+      name: 'lantern_uiauto_agent_screenshot',
+      arguments: { sessionId: 'session-1', label: '结果' },
+    });
+    assert.equal(
+      (screenshot.content as Array<{ type: string; data?: string }>).some(
+        (item) => item.type === 'image' && item.data === 'aGVsbG8=',
+      ),
+      true,
+    );
     await call('lantern_uiauto_agent_emit', { sessionId: 'session-1' });
     await call('lantern_uiauto_agent_write', { sessionId: 'session-1' });
 
@@ -150,6 +232,22 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
           call.method === 'POST' &&
           call.path === '/__tb_case_automation/assess' &&
           call.body?.projectId === 'project-1',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (item) =>
+          item.method === 'POST' &&
+          item.path === '/__tb_uiauto/agent/observation' &&
+          item.body?.query === '查询',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (item) =>
+          item.method === 'POST' &&
+          item.path === '/__tb_uiauto/agent/screenshot' &&
+          item.body?.allowModel === true,
       ),
     );
     assert.ok(

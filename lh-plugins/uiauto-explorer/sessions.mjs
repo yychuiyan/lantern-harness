@@ -54,6 +54,11 @@ export function onExplorerClosed(handler) {
 
 export const SESSIONS_DIR_NAME = 'sessions';
 
+/** 一次探索回合的稳定关联 ID；页面观测、步骤和后续证据都挂在它下面。 */
+export function newExplorationRunId() {
+  return `exp_${Date.now().toString(36)}_${crypto.randomBytes(4).toString('hex')}`;
+}
+
 export function sessionsDir(baseDir) {
   return path.join(baseDir, SESSIONS_DIR_NAME);
 }
@@ -356,6 +361,7 @@ export function startExplorer({
   headed,
   storageState,
   allowedOrigins,
+  strictRefs = false,
 }) {
   const existing = RUNNING.get(sessionId);
   if (existing) return Promise.resolve(existing);
@@ -369,6 +375,7 @@ export function startExplorer({
     baseURL: baseURL || '',
     headed: Boolean(headed),
     storageState: storageState || '',
+    strictRefs: strictRefs === true,
     ...(allowedOrigins ? { allowedOrigins } : {}),
   };
 

@@ -7,6 +7,7 @@
  *   2. 命中的元素就是刚才 ref 指的那个 —— 语义对得上，不是碰巧同名
  * 校验不通过的候选只保留信息，不会被推荐。
  */
+import { LOCATOR_KINDS } from './contracts.mjs';
 
 /** 候选类型的默认权重，越大越稳 */
 const KIND_SCORE = {
@@ -114,6 +115,9 @@ export function locatorKey(spec) {
 /** 结构化 locator → Playwright Locator（Node 侧） */
 export function buildLocator(page, spec) {
   if (!spec || !spec.kind) throw new Error('定位器缺少 kind');
+  if (!LOCATOR_KINDS.includes(spec.kind)) {
+    throw new Error(`不支持的定位器类型：${spec.kind}`);
+  }
   if (spec.kind === 'testid') return page.getByTestId(spec.value);
   if (spec.kind === 'role') {
     const options = {};

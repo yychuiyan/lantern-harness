@@ -384,6 +384,9 @@ const TOOL_LABELS: Record<string, string> = {
   ui_plan_steps: '更新步骤计划',
   ui_browser_open: '打开页面',
   ui_browser_snapshot: '查看页面结构',
+  ui_browser_observation: '读取已保存快照',
+  ui_browser_observations: '查看快照历史',
+  ui_browser_observation_diff: '比较页面变化',
   ui_browser_click: '点击',
   ui_browser_fill: '填写',
   ui_browser_select: '下拉选择',
@@ -494,12 +497,40 @@ function summarizeToolDetail(name: string, raw: string, phase: 'running' | 'done
     if (name === 'ui_browser_snapshot') {
       return shortText(data.targetRef, 40);
     }
+    if (name === 'ui_browser_observation') {
+      return shortText(data.observationId, 40);
+    }
+    if (name === 'ui_browser_observations') {
+      return data.limit != null ? `最近 ${Number(data.limit) || 10} 条` : '';
+    }
+    if (name === 'ui_browser_observation_diff') {
+      return [shortText(data.beforeObservationId, 28), shortText(data.afterObservationId, 28)]
+        .filter(Boolean)
+        .join(' → ');
+    }
     return '';
   }
 
   // done：结果摘要
   if (name === 'ui_browser_open' || name === 'ui_browser_snapshot') {
     return [shortText(data.title, 40), shortUrl(data.url)].filter(Boolean).join(' · ');
+  }
+  if (name === 'ui_browser_observation') {
+    return [shortText(data.title, 40), shortText(data.observationId, 40)]
+      .filter(Boolean)
+      .join(' · ');
+  }
+  if (name === 'ui_browser_observations') {
+    return data.count != null ? `${Number(data.count) || 0} 条` : '';
+  }
+  if (name === 'ui_browser_observation_diff') {
+    return [
+      Number(data.added) ? `新增 ${Number(data.added)}` : '',
+      Number(data.removed) ? `删除 ${Number(data.removed)}` : '',
+      data.urlChanged ? '地址变化' : '',
+    ]
+      .filter(Boolean)
+      .join(' · ');
   }
   if (
     name === 'ui_browser_click' ||

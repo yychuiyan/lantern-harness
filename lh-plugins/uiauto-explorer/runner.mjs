@@ -15,7 +15,12 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { createRequire } from 'node:module';
 
-import { takeSnapshot, describeElement } from './snapshot.mjs';
+import {
+  takeSnapshot,
+  describeElement,
+  nextSnapshotGeneration,
+  refMatchesSnapshotGeneration,
+} from './snapshot.mjs';
 import { probeLocators } from './locators.mjs';
 import { installNavigationGuard, normalizeAllowedOrigins } from './navigation-guard.mjs';
 
@@ -31,6 +36,7 @@ const projectDir = path.resolve(config.projectDir || '.');
 const shotDir = path.resolve(config.shotDir || path.join(projectDir, '.lantern-shots'));
 const storageState = config.storageState ? path.resolve(projectDir, config.storageState) : '';
 const slowMo = Number.isFinite(Number(config.slowMo)) ? Number(config.slowMo) : 120;
+const strictRefs = config.strictRefs === true;
 
 fs.mkdirSync(shotDir, { recursive: true });
 
@@ -57,6 +63,7 @@ let shotSeq = 0;
 let lastAction = '';
 let blockedSeq = 0;
 let navigationGuard = null;
+let currentSnapshotGeneration = '';
 const consoleLog = [];
 const networkLog = [];
 const navigationBlockedLog = [];
@@ -103,6 +110,13 @@ function navigationFailure(error, seq) {
 }
 
 async function resolveRef(ref) {
+  if (
+    strictRefs &&
+    currentSnapshotGeneration &&
+    !refMatchesSnapshotGeneration(ref, currentSnapshotGeneration)
+  ) {
+    throw new Error(`ref ${ref} 已过期（属于旧快照），请重新获取快照`);
+  }
   const handle = await page.evaluateHandle((key) => {
     const store = window.__lanternRefs;
     return store ? (store.get(key) ?? null) : null;
@@ -116,19 +130,34 @@ async function resolveRef(ref) {
 }
 
 async function snapshotResult(options = {}) {
+  const targetRef = String(options.targetRef ?? '');
+  if (
+    strictRefs &&
+    targetRef &&
+    currentSnapshotGeneration &&
+    !refMatchesSnapshotGeneration(targetRef, currentSnapshotGeneration)
+  ) {
+    throw new Error(`targetRef ${targetRef} 已过期（属于旧快照），请重新获取快照`);
+  }
+  const generation = nextSnapshotGeneration(currentSnapshotGeneration);
   const snapshot = await takeSnapshot(page, {
     maxNodes: options.maxNodes ?? 400,
     maxText: options.maxText ?? 80,
     maxDepth: options.depth ?? 6,
-    targetRef: options.targetRef ?? '',
+    targetRef,
     includeBoxes: Boolean(options.boxes),
+    strictRefs,
+    generation,
   });
+  currentSnapshotGeneration = generation;
   return {
     url: snapshot.url,
     title: snapshot.title,
     count: snapshot.count,
     truncated: snapshot.truncated,
     snapshot: snapshot.text || '（页面上没有可交互元素）',
+    generation,
+    strictRefs,
   };
 }
 
@@ -224,6 +253,13 @@ const handlers = {
     await ensurePage();
     const ref = String(args.ref || '');
     if (!ref) throw new Error('缺少 ref');
+    if (
+      strictRefs &&
+      currentSnapshotGeneration &&
+      !refMatchesSnapshotGeneration(ref, currentSnapshotGeneration)
+    ) {
+      throw new Error(`ref ${ref} 已过期（属于旧快照），请重新获取快照`);
+    }
     const result = await probeLocators(page, { describeElement }, ref);
     return {
       ref,

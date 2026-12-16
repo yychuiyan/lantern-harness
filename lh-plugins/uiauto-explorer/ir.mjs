@@ -7,21 +7,11 @@
  * - 代码风格、转义、环境变量读取都由模板保证，不受模型心情影响
  */
 
-/** 允许的步骤动作 */
-export const STEP_ACTIONS = [
-  'goto',
-  'click',
-  'fill',
-  'select',
-  'press',
-  'hover',
-  'expect',
-  'expectUrl',
-  'wait',
-  'screenshot',
-];
+import { ACTION_LOCATOR_REQUIRED, LOCATOR_KINDS, STEP_ACTIONS } from './contracts.mjs';
 
-const LOCATOR_ACTIONS = new Set(['click', 'fill', 'select', 'press', 'hover', 'expect']);
+export { STEP_ACTIONS };
+
+const LOCATOR_ACTIONS = new Set(ACTION_LOCATOR_REQUIRED);
 
 /**
  * 分级标签：与骨架的 `@smoke` / `@regression` / `@edge` 一致。
@@ -126,8 +116,7 @@ export function normalizeIr(raw, fallback = {}) {
 export function normalizeLocator(raw) {
   if (!raw || typeof raw !== 'object') return null;
   const kind = String(raw.kind ?? '').trim();
-  if (!['testid', 'role', 'label', 'placeholder', 'text', 'attr', 'css'].includes(kind))
-    return null;
+  if (!LOCATOR_KINDS.includes(kind)) return null;
   const spec = { kind };
   if (kind === 'role') {
     const role = String(raw.role ?? '').trim();

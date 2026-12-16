@@ -163,6 +163,10 @@ export interface UiGenSession {
   baseURL: string;
   storageState: string;
   roleStorageStates?: Record<string, string>;
+  /** 严格引用模式：每次快照开启新一代，旧 ref 必须重新观察 */
+  strictRefs?: boolean;
+  /** 当前探索回合 ID；快照和后续证据关联到同一次运行 */
+  runId?: string;
   source: string;
   /** 功能测试用例自动化关联 */
   automationCaseId?: string;
@@ -210,6 +214,69 @@ export interface UiSnapshotResult {
   count: number;
   truncated: boolean;
   snapshot: string;
+  generation?: string;
+  runId?: string;
+  stepId?: string;
+  strictRefs?: boolean;
+  observationId?: string;
+  observation?: {
+    kind: string;
+    id: string;
+    capturedAt: string;
+    generation: string;
+    runId: string;
+    stepId: string;
+    strictRefs: boolean;
+    url: string;
+    title: string;
+    count: number;
+    truncated: boolean;
+    bytes: number;
+    sha256: string;
+    redacted: boolean;
+    textTruncated: boolean;
+  };
+  referenceOnly?: boolean;
+  hint?: string;
+  selection?: {
+    totalLines: number;
+    returnedLines: number;
+    truncated: boolean;
+    filters: Record<string, unknown>;
+  };
+}
+
+export interface UiObservationSummary {
+  version: number;
+  kind: string;
+  id: string;
+  capturedAt: string;
+  generation: string;
+  runId: string;
+  stepId: string;
+  strictRefs: boolean;
+  url: string;
+  title: string;
+  count: number;
+  truncated: boolean;
+  bytes: number;
+  sha256: string;
+  redacted: boolean;
+  textTruncated: boolean;
+}
+
+export interface UiObservationDiff {
+  beforeId: string;
+  afterId: string;
+  beforeCapturedAt: string;
+  afterCapturedAt: string;
+  urlChanged: boolean;
+  titleChanged: boolean;
+  added: number;
+  removed: number;
+  changes: Array<{ type: 'added' | 'removed'; text: string }>;
+  truncated: boolean;
+  maxChanges: number;
 }
 
 export interface UiProbeCandidate {
@@ -345,6 +412,7 @@ export interface UiPrepareParams {
   baseURL: string;
   storageState: string;
   roleStorageStates?: Record<string, string>;
+  strictRefs?: boolean;
   source: string;
   headed: boolean;
   /** 传了就复用这个会话（改计划 / 重新规划都不用新开会话） */
@@ -371,19 +439,29 @@ export async function startGeneration(params: {
   baseURL: string;
   storageState: string;
   roleStorageStates?: Record<string, string>;
+  strictRefs?: boolean;
   source: string;
   headed: boolean;
 }): Promise<{ session: UiGenSession; suggestedPath: string }> {
   return request('/start', { method: 'POST', body: JSON.stringify(params) });
 }
 
-export async function openBrowser(sessionId: string, url: string): Promise<UiSnapshotResult> {
-  return request('/open', { method: 'POST', body: JSON.stringify({ sessionId, url }) });
+export async function openBrowser(
+  sessionId: string,
+  url: string,
+  options: { view?: 'full' | 'reference'; stepId?: string } = {},
+): Promise<UiSnapshotResult> {
+  return request('/open', { method: 'POST', body: JSON.stringify({ sessionId, url, ...options }) });
 }
 
 export async function snapshotPage(
   sessionId: string,
-  options: { depth?: number; targetRef?: string } = {},
+  options: {
+    depth?: number;
+    targetRef?: string;
+    view?: 'full' | 'reference';
+    stepId?: string;
+  } = {},
 ): Promise<UiSnapshotResult> {
   return request('/snapshot', { method: 'POST', body: JSON.stringify({ sessionId, ...options }) });
 }
@@ -398,6 +476,8 @@ export async function browserAction(
     key?: string;
     note?: string;
     snapshot?: boolean;
+    view?: 'full' | 'reference';
+    stepId?: string;
   },
 ): Promise<UiSnapshotResult & { action: string }> {
   return request('/action', { method: 'POST', body: JSON.stringify({ sessionId, ...params }) });
@@ -405,9 +485,48 @@ export async function browserAction(
 
 export async function waitForPage(
   sessionId: string,
-  options: { text?: string; ms?: number; timeout?: number } = {},
+  options: {
+    text?: string;
+    ms?: number;
+    timeout?: number;
+    view?: 'full' | 'reference';
+    stepId?: string;
+  } = {},
 ): Promise<UiSnapshotResult & { action: string }> {
   return request('/wait', { method: 'POST', body: JSON.stringify({ sessionId, ...options }) });
+}
+
+export async function readObservation(
+  sessionId: string,
+  observationId: string,
+  options: { focusRef?: string; depth?: number; query?: string; limit?: number } = {},
+): Promise<UiSnapshotResult & { id: string; capturedAt: string; items?: unknown[] }> {
+  return request('/observation', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId, observationId, ...options }),
+  });
+}
+
+export async function listSessionObservations(
+  sessionId: string,
+  options: { limit?: number; runId?: string; stepId?: string } = {},
+): Promise<{ items: UiObservationSummary[] }> {
+  return request('/observations', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId, ...options }),
+  });
+}
+
+export async function diffSessionObservations(
+  sessionId: string,
+  beforeObservationId: string,
+  afterObservationId: string,
+  maxChanges = 200,
+): Promise<UiObservationDiff> {
+  return request('/observation-diff', {
+    method: 'POST',
+    body: JSON.stringify({ sessionId, beforeObservationId, afterObservationId, maxChanges }),
+  });
 }
 
 export async function fetchConsole(
@@ -686,7 +805,19 @@ export async function cleanDraft(
 
 /* ------------------------------ 模型工具 ------------------------------ */
 
-const refParam = { type: 'string', description: '快照里的 ref，例如 d1-e12。页面导航后会失效。' };
+const refParam = {
+  type: 'string',
+  description: '最新快照里的 ref；严格模式下每次新快照后旧 ref 都会失效。',
+};
+const viewParam = {
+  type: 'string',
+  enum: ['full', 'reference'],
+  description: '默认 full 返回正文；reference 只保存并返回 observationId，适合长流程',
+};
+const stepIdParam = {
+  type: 'string',
+  description: '可选：这次观察或动作对应的计划步骤 id（如 p2），用于把证据关联到步骤。',
+};
 
 /**
  * 只做测试设计、不碰浏览器的工具。
@@ -774,7 +905,11 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
       description: '在浏览器里打开一个地址（相对地址会用 baseURL 拼接），返回页面快照。',
       parameters: {
         type: 'object',
-        properties: { url: { type: 'string', description: '绝对地址或 / 开头的相对地址' } },
+        properties: {
+          url: { type: 'string', description: '绝对地址或 / 开头的相对地址' },
+          view: viewParam,
+          stepId: stepIdParam,
+        },
         required: ['url'],
       },
     },
@@ -789,7 +924,58 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
         properties: {
           depth: { type: 'number', description: '快照深度，默认 6，越大越啰嗦' },
           targetRef: { type: 'string', description: '只看某个元素的子树' },
+          view: viewParam,
+          stepId: stepIdParam,
         },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ui_browser_observation',
+      description: '按 observationId 读取已经落盘的页面快照，不会改变当前页面或 ref。',
+      parameters: {
+        type: 'object',
+        properties: {
+          observationId: { type: 'string', description: '快照结果里的 observationId' },
+          focusRef: { type: 'string', description: '只读取指定 ref 的子树' },
+          depth: { type: 'number', description: '相对 focusRef 的语义深度' },
+          query: { type: 'string', description: '只保留包含该文本的行' },
+          limit: { type: 'number', description: '最多返回行数，默认 120' },
+        },
+        required: ['observationId'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ui_browser_observations',
+      description: '列出已保存的页面快照摘要，可按 runId 或 stepId 筛选。',
+      parameters: {
+        type: 'object',
+        properties: {
+          runId: { type: 'string' },
+          stepId: { type: 'string' },
+          limit: { type: 'number' },
+        },
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'ui_browser_observation_diff',
+      description: '比较两次已保存快照的语义变化，忽略临时 ref 变化。',
+      parameters: {
+        type: 'object',
+        properties: {
+          beforeObservationId: { type: 'string' },
+          afterObservationId: { type: 'string' },
+          maxChanges: { type: 'number' },
+        },
+        required: ['beforeObservationId', 'afterObservationId'],
       },
     },
   },
@@ -800,7 +986,12 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
       description: '点击一个元素。成功后会自动返回新快照。',
       parameters: {
         type: 'object',
-        properties: { ref: refParam, note: { type: 'string', description: '这一步在做什么' } },
+        properties: {
+          ref: refParam,
+          note: { type: 'string', description: '这一步在做什么' },
+          view: viewParam,
+          stepId: stepIdParam,
+        },
         required: ['ref'],
       },
     },
@@ -819,6 +1010,8 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
             description: '要填入的内容；占位数据用 ${ENV_NAME} 表示环境变量',
           },
           note: { type: 'string' },
+          view: viewParam,
+          stepId: stepIdParam,
         },
         required: ['ref', 'text'],
       },
@@ -831,7 +1024,13 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
       description: '选择下拉框选项（按 value 或可见文本）。',
       parameters: {
         type: 'object',
-        properties: { ref: refParam, value: { type: 'string' }, note: { type: 'string' } },
+        properties: {
+          ref: refParam,
+          value: { type: 'string' },
+          note: { type: 'string' },
+          view: viewParam,
+          stepId: stepIdParam,
+        },
         required: ['ref', 'value'],
       },
     },
@@ -843,7 +1042,12 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
       description: '按一个键，例如 Enter / Tab / Escape。',
       parameters: {
         type: 'object',
-        properties: { key: { type: 'string' }, ref: { type: 'string' } },
+        properties: {
+          key: { type: 'string' },
+          ref: { type: 'string' },
+          view: viewParam,
+          stepId: stepIdParam,
+        },
         required: ['key'],
       },
     },
@@ -855,7 +1059,12 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
       description: '悬停到元素上（用于展开菜单）。',
       parameters: {
         type: 'object',
-        properties: { ref: refParam, note: { type: 'string' } },
+        properties: {
+          ref: refParam,
+          note: { type: 'string' },
+          view: viewParam,
+          stepId: stepIdParam,
+        },
         required: ['ref'],
       },
     },
@@ -865,7 +1074,7 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
     function: {
       name: 'ui_browser_back',
       description: '浏览器后退一步。',
-      parameters: { type: 'object', properties: {} },
+      parameters: { type: 'object', properties: { view: viewParam, stepId: stepIdParam } },
     },
   },
   {
@@ -880,6 +1089,8 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
           text: { type: 'string', description: '要等待出现的可见文案' },
           ms: { type: 'number', description: '没有 text 时等待的毫秒数' },
           timeout: { type: 'number', description: '等待 text 的超时毫秒数，默认 15000' },
+          view: viewParam,
+          stepId: stepIdParam,
         },
       },
     },
@@ -1078,6 +1289,27 @@ export function isBrowserClosedOutput(text: string): boolean {
 const clip = (value: string, max: number) =>
   value.length > max ? `${value.slice(0, max)}…（已截断）` : value;
 
+function snapshotToolPayload(result: UiSnapshotResult, maxChars = 12000) {
+  const payload: Record<string, unknown> = {
+    url: result.url,
+    title: result.title,
+    elements: result.count,
+    truncated: result.truncated,
+    generation: result.generation,
+    runId: result.runId || result.observation?.runId,
+    stepId: result.stepId || result.observation?.stepId,
+    strictRefs: result.strictRefs,
+    observationId: result.observationId,
+  };
+  if (result.referenceOnly) {
+    payload.referenceOnly = true;
+    payload.hint = result.hint;
+  } else {
+    payload.snapshot = clip(result.snapshot, maxChars);
+  }
+  return payload;
+}
+
 /** 执行一条模型工具；返回值必须是字符串（写进 role=tool） */
 export async function runUiAutoAgentTool(
   name: string,
@@ -1126,28 +1358,56 @@ export async function runUiAutoAgentTool(
     }
 
     if (name === 'ui_browser_open') {
-      const result = await openBrowser(sessionId, str('url'));
-      return JSON.stringify({
-        url: result.url,
-        title: result.title,
-        elements: result.count,
-        truncated: result.truncated,
-        snapshot: clip(result.snapshot, 12000),
+      const result = await openBrowser(sessionId, str('url'), {
+        view: str('view') === 'reference' ? 'reference' : 'full',
+        stepId: str('stepId') || undefined,
       });
+      return JSON.stringify(snapshotToolPayload(result));
     }
 
     if (name === 'ui_browser_snapshot') {
       const result = await snapshotPage(sessionId, {
         depth: Number(args.depth) || undefined,
         targetRef: str('targetRef') || undefined,
+        view: str('view') === 'reference' ? 'reference' : 'full',
+        stepId: str('stepId') || undefined,
+      });
+      return JSON.stringify(snapshotToolPayload(result));
+    }
+
+    if (name === 'ui_browser_observation') {
+      const observationId = str('observationId');
+      if (!observationId) return JSON.stringify({ error: '缺少 observationId' });
+      const result = await readObservation(sessionId, observationId, {
+        focusRef: str('focusRef') || undefined,
+        depth: Number.isFinite(Number(args.depth)) ? Number(args.depth) : undefined,
+        query: str('query') || undefined,
+        limit: Number.isFinite(Number(args.limit)) ? Number(args.limit) : 120,
       });
       return JSON.stringify({
-        url: result.url,
-        title: result.title,
-        elements: result.count,
-        truncated: result.truncated,
-        snapshot: clip(result.snapshot, 12000),
+        ...snapshotToolPayload({ ...result, referenceOnly: false }),
+        capturedAt: result.capturedAt,
+        selection: result.selection,
       });
+    }
+
+    if (name === 'ui_browser_observations') {
+      const result = await listSessionObservations(sessionId, {
+        limit: Math.max(1, Math.min(100, Number(args.limit) || 10)),
+        runId: str('runId') || undefined,
+        stepId: str('stepId') || undefined,
+      });
+      return JSON.stringify({ ok: true, count: result.items.length, items: result.items });
+    }
+
+    if (name === 'ui_browser_observation_diff') {
+      const result = await diffSessionObservations(
+        sessionId,
+        str('beforeObservationId'),
+        str('afterObservationId'),
+        Math.max(1, Math.min(500, Number(args.maxChanges) || 200)),
+      );
+      return JSON.stringify({ ok: true, ...result });
     }
 
     if (
@@ -1163,12 +1423,13 @@ export async function runUiAutoAgentTool(
         text: str('text'),
         value: str('value'),
         note: str('note'),
+        view: str('view') === 'reference' ? 'reference' : 'full',
+        stepId: str('stepId') || undefined,
       });
       return JSON.stringify({
         ok: true,
         action: result.action,
-        url: result.url,
-        snapshot: clip(result.snapshot, 9000),
+        ...snapshotToolPayload(result, 9000),
       });
     }
 
@@ -1177,13 +1438,19 @@ export async function runUiAutoAgentTool(
         action: 'press',
         ref: str('ref'),
         key: str('key'),
+        view: str('view') === 'reference' ? 'reference' : 'full',
+        stepId: str('stepId') || undefined,
       });
-      return JSON.stringify({ ok: true, url: result.url, snapshot: clip(result.snapshot, 9000) });
+      return JSON.stringify({ ok: true, ...snapshotToolPayload(result, 9000) });
     }
 
     if (name === 'ui_browser_back') {
-      const result = await browserAction(sessionId, { action: 'back' });
-      return JSON.stringify({ ok: true, url: result.url, snapshot: clip(result.snapshot, 9000) });
+      const result = await browserAction(sessionId, {
+        action: 'back',
+        view: str('view') === 'reference' ? 'reference' : 'full',
+        stepId: str('stepId') || undefined,
+      });
+      return JSON.stringify({ ok: true, ...snapshotToolPayload(result, 9000) });
     }
 
     if (name === 'ui_browser_wait') {
@@ -1191,12 +1458,13 @@ export async function runUiAutoAgentTool(
         text: str('text') || undefined,
         ms: Number(args.ms) || undefined,
         timeout: Number(args.timeout) || undefined,
+        view: str('view') === 'reference' ? 'reference' : 'full',
+        stepId: str('stepId') || undefined,
       });
       return JSON.stringify({
         ok: true,
         action: result.action,
-        url: result.url,
-        snapshot: clip(result.snapshot, 9000),
+        ...snapshotToolPayload(result, 9000),
       });
     }
 

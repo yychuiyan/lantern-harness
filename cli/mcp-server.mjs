@@ -2463,6 +2463,8 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         sessionId: z.string(),
         url: z.string(),
         settle: z.number().int().min(0).max(10_000).optional(),
+        view: z.enum(['full', 'reference']).optional(),
+        stepId: z.string().optional(),
       },
       annotations: { destructiveHint: true, openWorldHint: true },
     },
@@ -2486,6 +2488,8 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         sessionId: z.string(),
         depth: z.number().int().min(1).max(20).optional(),
         targetRef: z.string().optional(),
+        view: z.enum(['full', 'reference']).optional(),
+        stepId: z.string().optional(),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -2495,6 +2499,140 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           method: 'POST',
           body: args,
           timeoutMs: 45_000,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_agent_screenshot',
+    {
+      title: '截取 UI 自动化页面并交给视觉模型',
+      description:
+        '为当前页面生成截图证据并把 PNG 作为 MCP 图片内容返回，同时附带 runId、stepId、哈希和资源 ID；仅用于明确需要视觉判断的调用。',
+      inputSchema: {
+        sessionId: z.string(),
+        label: z.string().min(1).max(60).optional(),
+        fullPage: z.boolean().optional(),
+        stepId: z.string().optional(),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    protectedTool(async (args) => {
+      const shot = await apiRequest(apiBase, `${UI_AUTO_API}/agent/screenshot`, {
+        method: 'POST',
+        body: { ...args, allowModel: true },
+        timeoutMs: 60_000,
+      });
+      const artifact = await apiRequest(apiBase, `${UI_AUTO_API}/agent/artifact`, {
+        method: 'POST',
+        body: { sessionId: args.sessionId, artifactId: shot.artifactId },
+        timeoutMs: 30_000,
+      });
+      const { data, ...meta } = artifact;
+      return {
+        content: [
+          { type: 'text', text: JSON.stringify(shot, null, 2) },
+          {
+            type: 'image',
+            mimeType: String(meta.mimeType || 'image/png'),
+            data,
+          },
+        ],
+        structuredContent: shot,
+      };
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_agent_observations',
+    {
+      title: '列出 UI 页面观测',
+      description: '列出已落盘的页面快照摘要，可按探索运行 ID 或计划步骤筛选，不返回快照正文。',
+      inputSchema: {
+        sessionId: z.string(),
+        limit: z.number().int().min(1).max(100).optional(),
+        runId: z.string().optional(),
+        stepId: z.string().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/observations`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_agent_observation',
+    {
+      title: '读取指定 UI 页面观测',
+      description:
+        '按 observationId 读取历史快照，可按 ref 子树、语义深度、文本和行数筛选；不会操作浏览器或改变当前 ref。',
+      inputSchema: {
+        sessionId: z.string(),
+        observationId: z.string(),
+        focusRef: z.string().optional(),
+        depth: z.number().int().min(0).max(20).optional(),
+        query: z.string().optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/observation`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_agent_observation_diff',
+    {
+      title: '比较两次 UI 页面观测',
+      description: '比较两次已保存快照，只返回新增、删除的语义页面内容；临时 ref 变化不计入差异。',
+      inputSchema: {
+        sessionId: z.string(),
+        beforeObservationId: z.string(),
+        afterObservationId: z.string(),
+        maxChanges: z.number().int().min(1).max(500).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/observation-diff`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_agent_observation_delete',
+    {
+      title: '删除指定 UI 页面观测',
+      description:
+        '只删除明确列出的 observationId，不提供清空全部；用于人工清理不再需要的历史证据。',
+      inputSchema: {
+        sessionId: z.string(),
+        observationIds: z.array(z.string()).min(1).max(100),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/observation-delete`, {
+          method: 'POST',
+          body: args,
         }),
       ),
     ),
@@ -2527,6 +2665,8 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         note: z.string().optional(),
         snapshot: z.boolean().optional(),
         settle: z.number().int().min(0).max(10_000).optional(),
+        view: z.enum(['full', 'reference']).optional(),
+        stepId: z.string().optional(),
       },
       annotations: { destructiveHint: true, openWorldHint: true },
     },
@@ -2551,6 +2691,8 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         text: z.string().optional(),
         ms: z.number().int().min(0).max(15_000).optional(),
         timeout: z.number().int().min(1000).max(60_000).optional(),
+        view: z.enum(['full', 'reference']).optional(),
+        stepId: z.string().optional(),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },

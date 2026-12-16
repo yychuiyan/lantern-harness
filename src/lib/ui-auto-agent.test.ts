@@ -8,11 +8,35 @@ import { bindPlanStep, normalizePlan } from '../../lh-plugins/uiauto-explorer/pl
 import { diffText } from '../../lh-plugins/uiauto-explorer/diff.mjs';
 import { parseUiAutoPrompt } from '../../lh-plugins/uiauto-prompt.mjs';
 import {
+  UI_AUTO_AGENT_TOOLS,
   buildUiAgentSystemPrompt,
   buildUiAgentUserPrompt,
   buildUiPlanSystemPrompt,
   type UiPlanStep,
 } from './ui-auto-agent';
+
+describe('UI Agent 观测工具', () => {
+  it('暴露观测回读、列表和语义 diff，并允许动作只返回引用', () => {
+    const names = UI_AUTO_AGENT_TOOLS.map((tool) => tool.function.name);
+    assert.equal(names.includes('ui_browser_observation'), true);
+    assert.equal(names.includes('ui_browser_observations'), true);
+    assert.equal(names.includes('ui_browser_observation_diff'), true);
+
+    for (const name of [
+      'ui_browser_open',
+      'ui_browser_snapshot',
+      'ui_browser_click',
+      'ui_browser_wait',
+    ]) {
+      const tool = UI_AUTO_AGENT_TOOLS.find((item) => item.function.name === name);
+      const parameters = tool?.function.parameters as
+        { properties?: Record<string, { enum?: string[]; type?: string }> } | undefined;
+      const view = parameters?.properties?.view;
+      assert.deepEqual(view?.enum, ['full', 'reference']);
+      assert.equal(parameters?.properties?.stepId?.type, 'string');
+    }
+  });
+});
 
 const sample = {
   title: '登录后加购',

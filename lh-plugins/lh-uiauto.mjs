@@ -132,6 +132,7 @@ import {
   stopAllExplorers,
   stopDebugSession,
   stopExplorer,
+  newExplorationRunId,
   suggestedPath,
   verifySession,
   writeGeneratedFiles,
@@ -144,6 +145,14 @@ import { emitCode } from './uiauto-explorer/emit.mjs';
 import { emitFiles } from './uiauto-explorer/emit-files.mjs';
 import { appIcon, defaultOpenApp, listOpenApps, openWith } from './uiauto-explorer/apps.mjs';
 import { bindPlanStep, mergePlanWithModel } from './uiauto-explorer/plan.mjs';
+import { readArtifact, saveScreenshotArtifact } from './uiauto-explorer/artifacts.mjs';
+import {
+  deleteObservations,
+  diffObservations,
+  listObservations,
+  readObservation,
+  saveObservation,
+} from './uiauto-explorer/observations.mjs';
 
 const PREFIX = '/__tb_uiauto';
 const VERSION = 2;
@@ -4558,6 +4567,34 @@ export function lhUiautoPlugin() {
           /** 生成会话与应用图标属于本机数据，放 `.lantern/local/uiauto`，不落进项目目录 */
           const agentBaseDir = uiautoCachePaths(root).dir;
 
+          /**
+           * 所有带页面快照的结果先落盘，再把轻量引用返回给模型。
+           * 默认仍带正文，兼容现有提示词和调用方；reference 模式只返回摘要。
+           */
+          const recordSnapshotResult = (sessionId, result, view = 'full', links = {}) => {
+            if (!result || typeof result.snapshot !== 'string' || !result.snapshot) {
+              return { ...result };
+            }
+            const { items: _items, ...rest } = result;
+            const session = readGeneratedSession(agentBaseDir, sessionId);
+            const observation = saveObservation(agentBaseDir, sessionId, result, {
+              runId: session?.runId || '',
+              stepId: text(links.stepId, 80),
+            });
+            const saved = {
+              ...rest,
+              observationId: observation.id,
+              observation,
+            };
+            if (view !== 'reference') return saved;
+            return {
+              ...saved,
+              snapshot: '',
+              referenceOnly: true,
+              hint: '完整快照已保存；需要正文时调用 ui_browser_observation，传入 observationId。',
+            };
+          };
+
           // 过期生成会话（含截图）顺手清：不进工作台侧栏，留着只是盲盒缓存
           // 限流避免每个请求都扫磁盘；prepare / 列会话时仍会强制再跑一次
           maybeCleanupStaleSessions(agentBaseDir);
@@ -4611,10 +4648,16 @@ export function lhUiautoPlugin() {
           };
 
           const requireExplorer = async (sessionId) => {
-            const record = readGeneratedSession(agentBaseDir, sessionId);
+            let record = readGeneratedSession(agentBaseDir, sessionId);
             if (!record) throw new Error('生成会话不存在');
             const project = agentProject(record.projectId);
             if (!project) throw new Error('项目不存在或已移出挂载列表');
+            if (!record.runId) {
+              record = saveGeneratedSession(agentBaseDir, {
+                id: sessionId,
+                runId: newExplorationRunId(),
+              });
+            }
             if (!hasExplorer(sessionId)) {
               await startExplorer({
                 baseDir: agentBaseDir,
@@ -4623,6 +4666,7 @@ export function lhUiautoPlugin() {
                 baseURL: record.baseURL || '',
                 headed: record.headed !== false,
                 storageState: record.storageState || '',
+                strictRefs: record.strictRefs === true,
               });
               // 浏览器起得来才算真的在探索；失败时不改状态，前端能看出会话还停在草稿
               if (record.status !== 'exploring') {
@@ -4697,6 +4741,10 @@ export function lhUiautoPlugin() {
                 roleStorageStates,
                 source: text(body.source, 4000) || existing.source,
                 headed: typeof body.headed === 'boolean' ? body.headed : existing.headed,
+                strictRefs:
+                  typeof body.strictRefs === 'boolean'
+                    ? body.strictRefs
+                    : existing.strictRefs === true,
                 plan: Array.isArray(body.plan) ? body.plan : undefined,
                 ...(reset
                   ? {
@@ -4704,6 +4752,7 @@ export function lhUiautoPlugin() {
                       lastVerify: null,
                       savedPath: '',
                       status: 'draft',
+                      runId: newExplorationRunId(),
                       // 新一轮清空控制台 / 网络快照；试跑结果一并作废
                       consoleLog: [],
                       networkLog: [],
@@ -4730,8 +4779,11 @@ export function lhUiautoPlugin() {
               roleStorageStates,
               source: text(body.source, 4000),
               headed: body.headed !== false,
+              // 新会话默认严格：每次新快照后旧 ref 失效；显式传 false 可兼容旧策略
+              strictRefs: body.strictRefs !== false,
               plan: Array.isArray(body.plan) ? body.plan : undefined,
               status: 'draft',
+              runId: newExplorationRunId(),
             });
             return { project, session };
           };
@@ -4758,6 +4810,7 @@ export function lhUiautoPlugin() {
             const started = saveGeneratedSession(agentBaseDir, {
               id: session.id,
               status: 'exploring',
+              runId: newExplorationRunId(),
             });
             await startExplorer({
               baseDir: agentBaseDir,
@@ -4766,6 +4819,7 @@ export function lhUiautoPlugin() {
               baseURL: started.baseURL,
               headed: started.headed,
               storageState: started.storageState,
+              strictRefs: started.strictRefs === true,
             });
             return sendJson(res, 200, {
               ok: true,
@@ -4779,7 +4833,12 @@ export function lhUiautoPlugin() {
             const sessionId = text(body.sessionId, 64);
             await requireExplorer(sessionId);
             const result = await callExplorer(sessionId, 'open', { url: text(body.url, 2000) });
-            return sendJson(res, 200, { ok: true, ...result });
+            return sendJson(res, 200, {
+              ok: true,
+              ...recordSnapshotResult(sessionId, result, text(body.view, 20), {
+                stepId: body.stepId,
+              }),
+            });
           }
 
           if (method === 'POST' && tail === '/agent/snapshot') {
@@ -4790,7 +4849,12 @@ export function lhUiautoPlugin() {
               depth: intOr(body.depth, 6, 1, 20),
               targetRef: text(body.targetRef, 32),
             });
-            return sendJson(res, 200, { ok: true, ...result });
+            return sendJson(res, 200, {
+              ok: true,
+              ...recordSnapshotResult(sessionId, result, text(body.view, 20), {
+                stepId: body.stepId,
+              }),
+            });
           }
 
           if (method === 'POST' && tail === '/agent/action') {
@@ -4812,7 +4876,12 @@ export function lhUiautoPlugin() {
               },
               90000,
             );
-            return sendJson(res, 200, { ok: true, ...result });
+            return sendJson(res, 200, {
+              ok: true,
+              ...recordSnapshotResult(sessionId, result, text(body.view, 20), {
+                stepId: body.stepId,
+              }),
+            });
           }
 
           if (method === 'POST' && tail === '/agent/probe') {
@@ -4898,6 +4967,70 @@ export function lhUiautoPlugin() {
               },
               90000,
             );
+            return sendJson(res, 200, {
+              ok: true,
+              ...recordSnapshotResult(sessionId, result, text(body.view, 20), {
+                stepId: body.stepId,
+              }),
+            });
+          }
+
+          if (method === 'POST' && tail === '/agent/observations') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            const sessionId = text(body.sessionId, 64);
+            return sendJson(res, 200, {
+              ok: true,
+              items: listObservations(agentBaseDir, sessionId, {
+                limit: intOr(body.limit, 20, 1, 100),
+                runId: text(body.runId, 96) || undefined,
+                stepId: text(body.stepId, 80) || undefined,
+              }),
+            });
+          }
+
+          if (method === 'POST' && tail === '/agent/observation') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            const sessionId = text(body.sessionId, 64);
+            const observationId = text(body.observationId, 120);
+            const observation = readObservation(agentBaseDir, sessionId, observationId, {
+              focusRef: text(body.focusRef, 64) || undefined,
+              depth: Number.isFinite(Number(body.depth)) ? intOr(body.depth, 0, 0, 20) : undefined,
+              query: text(body.query, 200) || undefined,
+              maxLines: Number.isFinite(Number(body.limit))
+                ? intOr(body.limit, 120, 1, 500)
+                : undefined,
+            });
+            if (!observation) {
+              return sendJson(res, 404, { ok: false, error: '观测记录不存在' });
+            }
+            const { items: _items, ...payload } = observation;
+            return sendJson(res, 200, { ok: true, ...payload });
+          }
+
+          if (method === 'POST' && tail === '/agent/observation-diff') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            const sessionId = text(body.sessionId, 64);
+            const beforeId = text(body.beforeObservationId, 120);
+            const afterId = text(body.afterObservationId, 120);
+            const diff = diffObservations(agentBaseDir, sessionId, beforeId, afterId, {
+              maxChanges: intOr(body.maxChanges, 200, 1, 500),
+            });
+            if (!diff) {
+              return sendJson(res, 404, { ok: false, error: '前后观测记录不存在' });
+            }
+            return sendJson(res, 200, { ok: true, ...diff });
+          }
+
+          if (method === 'POST' && tail === '/agent/observation-delete') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            const sessionId = text(body.sessionId, 64);
+            const result = deleteObservations(
+              agentBaseDir,
+              sessionId,
+              Array.isArray(body.observationIds)
+                ? body.observationIds.slice(0, 100).map((id) => text(id, 120))
+                : [],
+            );
             return sendJson(res, 200, { ok: true, ...result });
           }
 
@@ -4909,10 +5042,41 @@ export function lhUiautoPlugin() {
               label: text(body.label, 60),
               fullPage: Boolean(body.fullPage),
             });
+            const session = readGeneratedSession(agentBaseDir, sessionId);
+            const artifact = saveScreenshotArtifact(agentBaseDir, sessionId, result, {
+              runId: session?.runId || '',
+              stepId: text(body.stepId, 80),
+              modelVisible: body.allowModel === true,
+            });
             return sendJson(res, 200, {
               ok: true,
               ...result,
+              artifactId: artifact.id,
+              artifact,
               url: `${PREFIX}/agent/shot/${sessionId}/${encodeURIComponent(result.file)}`,
+            });
+          }
+
+          if (method === 'POST' && tail === '/agent/artifact') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            const sessionId = text(body.sessionId, 64);
+            const artifactId = text(body.artifactId, 120);
+            const artifact = readArtifact(agentBaseDir, sessionId, artifactId);
+            if (!artifact) {
+              return sendJson(res, 404, { ok: false, error: '证据资源不存在' });
+            }
+            if (!artifact.modelVisible) {
+              return sendJson(res, 403, { ok: false, error: '该截图未授权给模型读取' });
+            }
+            const data = fs.readFileSync(artifact.dataFile);
+            if (data.length > 8 * 1024 * 1024) {
+              return sendJson(res, 413, { ok: false, error: '截图超过 8MB，不能发送给模型' });
+            }
+            const { dataFile: _dataFile, ...payload } = artifact;
+            return sendJson(res, 200, {
+              ok: true,
+              ...payload,
+              data: data.toString('base64'),
             });
           }
 

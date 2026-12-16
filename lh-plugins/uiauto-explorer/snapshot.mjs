@@ -12,6 +12,19 @@
 /** 元素上记 ref 的属性名（只在页面内存里，不进 DOM 序列化） */
 const REF_PROP = '__lanternRef';
 
+/** 严格引用模式按快照递增，格式固定为 g1、g2…… */
+export function nextSnapshotGeneration(previous = '') {
+  const match = /^g(\d+)$/.exec(String(previous ?? ''));
+  const current = match ? Number(match[1]) : 0;
+  return `g${current + 1}`;
+}
+
+/** 快照 A 产生的 ref 只能按 A 的代次使用 */
+export function refMatchesSnapshotGeneration(ref, generation) {
+  const current = String(generation ?? '');
+  return Boolean(current) && String(ref ?? '').includes(`${current}-e`);
+}
+
 /**
  * 注意：这个函数会被 `page.evaluate` 序列化到页面里执行，
  * 不能引用模块作用域的任何变量。
@@ -23,11 +36,17 @@ export function snapshotInPage(options) {
   const maxDepth = Number(opts.maxDepth) > 0 ? Number(opts.maxDepth) : 12;
   const includeBoxes = Boolean(opts.includeBoxes);
   const targetRef = opts.targetRef || '';
+  const strictRefs = opts.strictRefs === true;
+  const generation = String(opts.generation || '');
 
   const refStore = window.__lanternRefs || (window.__lanternRefs = new Map());
   let seq = Number(window.__lanternRefSeq) || 0;
   // 每次导航后文档编号会变，旧 ref 不会恰好指向新页面里的同名序号
   const prefix = window.__lanternRefPrefix || '';
+  const requestedRoot = targetRef ? refStore.get(targetRef) : null;
+
+  // 严格模式下每次快照都开启新一代；上一代 ref 不再能操作元素。
+  if (strictRefs) refStore.clear();
 
   // 清掉已经离开文档的旧 ref，避免 Map 无限长
   for (const [key, element] of refStore) {
@@ -36,9 +55,11 @@ export function snapshotInPage(options) {
 
   const refOf = (element) => {
     // 不能引用模块作用域常量：这个函数会被序列化到页面里执行
-    if (element.__lanternRef) return element.__lanternRef;
+    if (!strictRefs && element.__lanternRef && refStore.get(element.__lanternRef) === element) {
+      return element.__lanternRef;
+    }
     seq += 1;
-    const ref = `${prefix}e${seq}`;
+    const ref = strictRefs ? `${prefix}${generation}-e${seq}` : `${prefix}e${seq}`;
     element.__lanternRef = ref;
     refStore.set(ref, element);
     return ref;
@@ -241,7 +262,7 @@ export function snapshotInPage(options) {
     return parts.length ? ` [${parts.join(' ')}]` : '';
   };
 
-  const root = targetRef ? refStore.get(targetRef) : document.body;
+  const root = targetRef ? requestedRoot : document.body;
   if (!root) {
     return { text: '', count: 0, url: location.href, title: document.title, missing: targetRef };
   }
@@ -307,6 +328,7 @@ export function snapshotInPage(options) {
 
   walk(root, 0, 0);
   window.__lanternRefSeq = seq;
+  if (strictRefs) window.__lanternRefGeneration = generation;
 
   return {
     text: lines.join('\n'),
@@ -314,6 +336,7 @@ export function snapshotInPage(options) {
     truncated,
     url: location.href,
     title: document.title,
+    generation,
     items,
   };
 }
