@@ -33,6 +33,7 @@
 - 按任务索引真实存在的截图、报告、日志、trace 和运行记录，生成可校验的 Run Bundle 清单
 - 配置脱敏的文件 / HTTP / SQLite 只读连接器，采集可回溯证据并执行确定性 Oracle 判定
 - 为 Agent 设置带 `simulated` 标记的网络 Mock / Block，预览并应用 SQLite 测试数据夹具，按账本清理并保留高风险写审批与审计
+- 导出带版本清单、用量、失败诊断和脱敏资源的离线 Run Bundle v2，比较运行、汇总趋势并生成受控重放
 - 返回 `analysisId`、产物路径和 Lantern 页面链接
 
 首版采用“Codex 推理、Lantern 持久化”的委托分析模式：Codex 读取 Lantern 技能正文和需求内容后生成结构化结果，再由 Lantern 校验、编号和落盘。
@@ -50,6 +51,10 @@
 | `lantern_agent_trajectory_export`                                            | 将人工确认通过的 Agent 轨迹预览为脚本       | 否          |
 | `lantern_job_evidence` / `lantern_job_evidence_read`                         | 索引并读取任务截图、报告、日志和运行记录    | 否          |
 | `lantern_job_bundle`                                                         | 汇总 Job、事件和证据引用为 Run Bundle       | 否          |
+| `lantern_run_bundle_export` / `list` / `get`                                 | 导出、列出或读取离线 Run Bundle v2          | 导出为是    |
+| `lantern_run_bundle_diff` / `trend`                                          | 比较两次运行或汇总跨运行质量趋势            | 否          |
+| `lantern_run_bundle_resources` / `resource_read`                             | 分页读取 Bundle 资源索引与脱敏文本          | 否          |
+| `lantern_run_bundle_replay_preview` / `replay_start`                         | 预览失败步骤重放，或启动全新的受控重放 Run  | 启动为是    |
 | `lantern_oracle_providers`                                                   | 查看脱敏后的连接器能力与配置 revision       | 否          |
 | `lantern_oracle_provider_preview` / `provider_apply`                         | 校验、预览并按 revision 保存连接器配置      | 保存为是    |
 | `lantern_oracle_query`                                                       | 通过只读连接器采集证据引用                  | 否          |
@@ -132,7 +137,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 证据 / Oracle 契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批和写审计；`features.locatorSelfHealing` 与 `features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源和受控重放；`features.locatorSelfHealing` 与 `features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受三类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
@@ -151,6 +156,40 @@
 目标 Agent 运行记录定位器探测和断言工具。只有 `status=confirmed` 且人工确认结果为“通过”的运行，才允许调用 `lantern_agent_trajectory_export` 生成步骤 IR 与 Playwright TypeScript / pytest 代码预览。字面量输入会转换成 `${LANTERN_INPUT_n}` / `${LANTERN_SELECT_n}` 环境变量占位；缺少唯一定位器或显式断言的动作会被跳过并在 `warnings / skipped` 中说明，不会臆造 CSS 或自动写入项目。
 
 `lantern_job_evidence` 返回统一证据引用：`agent_run` 可列出执行截图、真实存在的 trace 和运行记录，`automation_batch` 可列出逐用例报告、日志、trace 和批次记录，`queue_batch` 可列出已完成用例的运行记录及计划报告 / 日志。`lantern_job_evidence_read` 对文本支持 `offset / maxBytes`，截图以 MCP 图片内容返回并限制 8MB；只允许读取当前 Lantern 服务 `/__tb_*` 范围内的资源。`lantern_job_bundle` 汇总当前 Job、增量事件和证据引用，生成带 SHA-256 的版本化 Run Bundle；它不内嵌大文件，具体内容仍按需读取。没有真实 URI 的 trace 不会凭空出现在清单中。
+
+## Run Manifest 与离线证据包
+
+Agent 启动时会固化 Run Manifest，包含包版本、Agent 运行时与提示词版本、技能正文哈希、模型名 / 推理强度 / API 来源 origin、环境、脱敏目标 URL、输入用例文件哈希、网络规则哈希和夹具 ID。API Key、登录态和原始 URL 查询参数不会进入清单。`lantern_capabilities` 报告 `trace.manifestVersion=1` 和 `trace.failureDiagnosticsVersion=1`。
+
+执行过程中记录：
+
+- 每轮模型的 `latencyMs`、累计 `inputTokens / outputTokens / estimatedCost` 和工具调用数量。
+- 每个工具调用的 `callId`、成功 / 失败状态和 `durationMs`；控制台和网络检查只记录计数、模拟标记与规则 ID，不记录原始敏感响应。
+- 每次工具调用生成稳定 `stepId`；浏览器动作和快照写入独立 `observationId`，定位器、断言、网络、控制台、截图和恢复事件都引用同一 `stepId`。
+- 截图、定位器、恢复、预算、人工接管、夹具清理等事件继续进入同一时间线。
+
+调用 `lantern_run_bundle_export` 会生成离线 Bundle v2，写入当前空间 `.lantern/local/case-execution/bundles/<runId>/<bundleId>/`：
+
+- `bundle.json`：Bundle 清单、资源索引、脱敏时间线、用量摘要、失败分类、checksum 和下载地址。
+- `manifest.json`、`index.json`、`timeline.json`、`steps.json`：便于 CI 工具单独读取；`steps.json` 汇总每步动作、状态、耗时、观测 ID、截图 / 定位器 / 网络 / 控制台 / 断言 / 恢复事件序号。
+- `bundle.zip`：可直接上传 CI 的标准压缩包，包含以上文件、脱敏运行记录和按策略纳入的资源。
+- 默认不打包截图，资源索引会标记 `included=false / visual_redaction_policy`。只有显式传 `includeScreenshots=true` 才复制截图，并记录大小与 SHA-256。
+- 页面快照以独立 redacted observation JSON 写到 `resources/observations/<observationId>.json`，默认纳入 Bundle；步骤索引通过 `observationIds / resourceIds` 回指，不把完整快照重复塞进时间线。
+- 登录态 `authPath`、API Key、凭据字段和 URL 中 `token / key / secret` 查询参数会被移除或替换；`bundle.json` 不内嵌大二进制，ZIP 才包含获准纳入的文件。
+
+失败分类只用于诊断，不改变用例状态。当前可区分 `product_defect`、`script_locator`、`data`、`environment`、`model` 和 `unknown`，并返回原因与关联事件序号。`lantern_run_bundle_list` / `get` 可按 `runId` 查询离线包，下载地址由 Case Execution API 提供。
+
+`lantern_run_bundle_diff` 比较两个 v2 Bundle 的包 / Prompt / 模型 / 环境 / 文件哈希、运行状态、失败分类、Token / 费用 / 耗时和步骤级增删改，返回首个差异。步骤只按 `stepId` 对齐；时长变化记录为 delta，不单独制造结构差异。
+
+Bundle 资源通过 `lantern_run_bundle_resources` 按 kind / offset / limit 分页；`lantern_run_bundle_resource_read` 按字节 offset / maxBytes 增量读取 JSON 文本。截图和 trace 只返回二进制标记与 ZIP 内路径，不把图片或大文件注入模型。所有资源路径都来自当前空间 Bundle，不允许任意本机路径。
+
+`lantern_run_bundle_replay_preview` 会选择显式指定的失败步骤，或首个错误 / 失败断言 / 定位器 / 恢复步骤，生成前置环境、关联夹具、观测 ID、断言和警告。预览始终 `executable=false`、`requiresUserConfirmation=true`，不会复用旧 ref，也不会自动执行写入动作。预览同时返回 `/case-execution/`、`/pm/bugs/` 和人工接管链接，安全参数只包含 runId / stepId。
+
+`lantern_run_bundle_replay_start` 不直接重放旧动作，而是创建全新的 `agent_run`：继承目标 URL、允许来源、环境和网络模拟规则，要求重新观察、重新采集证据并禁止复用旧 ref。原运行有关联夹具时，必须为新 `idempotencyKey` 重新准备 `fixtureIds`，否则返回 `428`。新运行的 Manifest 和执行事件记录来源 runId / bundleId / stepId，`reusedOldRefs=false`。
+
+`lantern_run_bundle_trend` 聚合当前空间离线 Bundle，可按 `projectId / casePath / packageVersion / environment / model` 过滤和分组，返回运行数、通过 / 失败 / 阻塞率、失败分类、Token、费用、模型与工具耗时、重试次数。重试只统计“同参数工具上一次失败后再次调用”，正常重复点击不会算作重试。
+
+当前边界：`lantern_job_bundle` 仍是轻量 Job 引用清单，v1 契约保持兼容；新的离线 v2 Bundle 面向 Agent Run。重放通过新 Agent Run 重新决策，不是携带旧 ref 的确定性动作回放。
 
 ## 数据 Oracle 与独立证据
 

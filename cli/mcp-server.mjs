@@ -1673,6 +1673,267 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_run_bundle_export',
+    {
+      title: '导出离线 Run Bundle',
+      description:
+        '将 Agent Run 的版本清单、时间线、模型 / 工具耗时、Token、费用、失败分类和资源索引写入离线目录并生成 bundle.zip；默认不打包截图。',
+      inputSchema: {
+        runId: z.string().min(1).max(120),
+        includeScreenshots: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false },
+    },
+    protectedTool(async ({ runId, includeScreenshots = false }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/bundles`,
+          {
+            method: 'POST',
+            body: { includeScreenshots },
+            timeoutMs: 60_000,
+          },
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_run_bundle_list',
+    {
+      title: '列出 Run Bundle',
+      description: '按 Agent runId 列出已导出的离线证据包、耗时费用摘要和失败分类。',
+      inputSchema: { runId: z.string().min(1).max(120) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ runId }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/bundles`,
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_run_bundle_get',
+    {
+      title: '读取 Run Bundle',
+      description: '读取已导出的版本清单、脱敏时间线、资源索引、失败诊断和下载地址。',
+      inputSchema: {
+        runId: z.string().min(1).max(120),
+        bundleId: z.string().min(1).max(120),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ runId, bundleId }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/bundles/${encodeURIComponent(bundleId)}`,
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_run_bundle_diff',
+    {
+      title: '比较两次 Run Bundle',
+      description:
+        '比较两个已导出 v2 Bundle 的清单、状态、失败分类、Token / 费用 / 耗时和结构化步骤，返回首个差异与步骤级增删改。',
+      inputSchema: {
+        baseRunId: z.string().min(1).max(120),
+        baseBundleId: z.string().min(1).max(120),
+        currentRunId: z.string().min(1).max(120),
+        currentBundleId: z.string().min(1).max(120),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${CASE_EXECUTION_API}/bundles/diff`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_run_bundle_trend',
+    {
+      title: '汇总 Run Bundle 质量趋势',
+      description:
+        '按用例、版本、环境和模型聚合离线 Bundle 的通过率、失败分类、Token、费用、耗时和重试次数。',
+      inputSchema: {
+        casePath: z.string().max(1000).optional(),
+        projectId: z.string().max(120).optional(),
+        packageVersion: z.string().max(80).optional(),
+        environment: z.string().max(120).optional(),
+        model: z.string().max(160).optional(),
+        groupBy: z
+          .array(z.enum(['projectId', 'casePath', 'packageVersion', 'environment', 'model']))
+          .max(5)
+          .optional(),
+        limit: z.number().int().min(1).max(2000).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(
+      async ({ projectId, casePath, packageVersion, environment, model, groupBy, limit = 500 }) => {
+        const query = new URLSearchParams({ limit: String(limit) });
+        for (const [key, value] of Object.entries({
+          projectId,
+          casePath,
+          packageVersion,
+          environment,
+          model,
+        })) {
+          if (value) query.set(key, String(value));
+        }
+        if (groupBy?.length) query.set('groupBy', groupBy.join(','));
+        return toolResult(
+          await apiRequest(apiBase, `${CASE_EXECUTION_API}/bundles/trend?${query}`),
+        );
+      },
+    ),
+  );
+
+  server.registerTool(
+    'lantern_run_bundle_resources',
+    {
+      title: '分页列出 Bundle 资源',
+      description:
+        '按 kind、offset、limit 增量读取离线 Bundle 资源索引；返回是否纳入、脱敏、大小、SHA-256 与省略原因。',
+      inputSchema: {
+        runId: z.string().min(1).max(120),
+        bundleId: z.string().min(1).max(120),
+        kind: z.enum(['run-record', 'observation', 'screenshot', 'trace']).optional(),
+        offset: z.number().int().min(0).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ runId, bundleId, kind, offset = 0, limit = 50 }) => {
+      const query = new URLSearchParams({ offset: String(offset), limit: String(limit) });
+      if (kind) query.set('kind', kind);
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/bundles/${encodeURIComponent(bundleId)}/resources?${query}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_run_bundle_resource_read',
+    {
+      title: '增量读取 Bundle 文本资源',
+      description:
+        '按 resourceId、offset、maxBytes 读取 JSON 文本资源；二进制截图与 trace 只返回索引和 ZIP 内路径，不直接注入模型。',
+      inputSchema: {
+        runId: z.string().min(1).max(120),
+        bundleId: z.string().min(1).max(120),
+        resourceId: z.string().min(1).max(120),
+        offset: z.number().int().min(0).optional(),
+        maxBytes: z.number().int().min(256).max(262_144).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ runId, bundleId, resourceId, offset = 0, maxBytes = 32_768 }) => {
+      const query = new URLSearchParams({
+        offset: String(offset),
+        maxBytes: String(maxBytes),
+      });
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/bundles/${encodeURIComponent(bundleId)}/resources/${encodeURIComponent(resourceId)}?${query}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_run_bundle_replay_preview',
+    {
+      title: '生成失败步骤重放预览',
+      description:
+        '按 Bundle 步骤索引选择失败步骤并生成安全重放计划；只返回前置条件与警告，不自动复用旧 ref 或执行写入动作。',
+      inputSchema: {
+        runId: z.string().min(1).max(120),
+        bundleId: z.string().min(1).max(120),
+        stepId: z.string().max(120).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ runId, bundleId, stepId }) => {
+      const query = stepId ? `?stepId=${encodeURIComponent(stepId)}` : '';
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/bundles/${encodeURIComponent(bundleId)}/replay-preview${query}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_run_bundle_replay_start',
+    {
+      title: '启动受控失败步骤重放',
+      description:
+        '基于已导出的 Bundle 启动一条全新的 Agent Run：重新观察、重新采集证据，不复用旧 ref；原运行关联夹具时必须为新幂等键重新准备夹具。',
+      inputSchema: {
+        runId: z.string().min(1).max(120),
+        bundleId: z.string().min(1).max(120),
+        stepId: z.string().max(120).optional(),
+        idempotencyKey: z.string().min(1).max(120),
+        url: z.string().max(4000).optional(),
+        storageStatePath: z.string().max(2000).optional(),
+        fixtureIds: z.array(z.string().min(1).max(120)).max(20).optional(),
+        networkRules: z.array(z.record(z.string(), z.unknown())).max(50).optional(),
+        environment: z
+          .object({
+            name: z.string().max(100),
+            role: z.string().max(100).optional(),
+            build: z.string().max(200).optional(),
+            dataNote: z.string().max(2000).optional(),
+          })
+          .optional(),
+        budget: z.record(z.string(), z.unknown()).optional(),
+      },
+      annotations: { readOnlyHint: false, destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(args.runId)}/bundles/${encodeURIComponent(args.bundleId)}/replay`,
+          {
+            method: 'POST',
+            body: {
+              stepId: args.stepId,
+              idempotencyKey: args.idempotencyKey,
+              url: args.url,
+              storageStatePath: args.storageStatePath,
+              fixtureIds: args.fixtureIds,
+              networkRules: args.networkRules,
+              environment: args.environment,
+              budget: args.budget,
+            },
+            timeoutMs: 60_000,
+          },
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
     'lantern_job_pause',
     {
       title: '暂停 Lantern 异步任务',

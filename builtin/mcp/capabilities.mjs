@@ -10,10 +10,17 @@ import {
 import {
   EVIDENCE_CONTRACT_VERSION,
   EVIDENCE_KINDS,
+  PORTABLE_RUN_BUNDLE_VERSION,
   RUN_BUNDLE_CONTRACT_VERSION,
 } from '../jobs/evidence-resources.mjs';
 import { jobContractSummary } from '../jobs/job-contract.mjs';
 import { createOracleContractSummary } from '../oracle/contracts.mjs';
+import { FAILURE_DIAGNOSTICS_VERSION } from '../trace/diagnostics.mjs';
+import { RUN_MANIFEST_VERSION } from '../trace/run-manifest.mjs';
+import { STEP_INDEX_VERSION } from '../trace/steps.mjs';
+import { RUN_DIFF_VERSION } from '../trace/run-diff.mjs';
+import { REPLAY_PREVIEW_VERSION } from '../trace/replay-preview.mjs';
+import { RUN_TREND_VERSION } from '../trace/run-trend.mjs';
 
 export const MCP_CAPABILITY_VERSION = 1;
 
@@ -106,6 +113,17 @@ export function mcpCapabilityManifest(options = {}) {
       humanWriteApproval: true,
       writeAudit: true,
       networkSimulation: true,
+      runManifest: true,
+      portableRunBundle: true,
+      usageTracing: true,
+      failureDiagnostics: true,
+      stepAssociations: true,
+      runDiff: true,
+      replayPreview: true,
+      controlledReplay: true,
+      workspaceLinks: true,
+      runTrend: true,
+      bundlePagination: true,
       locatorSelfHealing: false,
       visualDiff: false,
     },
@@ -124,8 +142,17 @@ export function mcpCapabilityManifest(options = {}) {
         version: EVIDENCE_CONTRACT_VERSION,
         kinds: [...EVIDENCE_KINDS],
         runBundleVersion: RUN_BUNDLE_CONTRACT_VERSION,
+        portableRunBundleVersion: PORTABLE_RUN_BUNDLE_VERSION,
       },
       oracle: createOracleContractSummary(),
+      trace: {
+        manifestVersion: RUN_MANIFEST_VERSION,
+        failureDiagnosticsVersion: FAILURE_DIAGNOSTICS_VERSION,
+        stepIndexVersion: STEP_INDEX_VERSION,
+        runDiffVersion: RUN_DIFF_VERSION,
+        replayPreviewVersion: REPLAY_PREVIEW_VERSION,
+        runTrendVersion: RUN_TREND_VERSION,
+      },
     },
   };
 }

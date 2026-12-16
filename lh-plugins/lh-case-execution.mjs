@@ -35,6 +35,18 @@ import {
   subscribeRun,
 } from './case-execution/service.mjs';
 import {
+  buildCaseRunBundle,
+  caseRunBundleZip,
+  listAllCaseRunBundles,
+  listCaseRunBundleResources,
+  listCaseRunBundles,
+  readCaseRunBundleResource,
+  readCaseRunBundle,
+} from './case-execution/bundle.mjs';
+import { diffRunBundles } from '../builtin/trace/run-diff.mjs';
+import { summarizeRunBundles } from '../builtin/trace/run-trend.mjs';
+import { createReplayPreview, createReplayRunRequest } from '../builtin/trace/replay-preview.mjs';
+import {
   applyCaseFieldUpdates,
   prepareExecutionColumns,
   listCaseDocuments,
@@ -288,6 +300,184 @@ export function lhCaseExecutionPlugin() {
               ...exportRunTrajectory(root, tail.split('/')[2] || '', {
                 target: parsed.searchParams.get('target') || 'ts',
               }),
+            });
+          }
+          if (method === 'POST' && tail === '/bundles/diff') {
+            const body = JSON.parse((await readBody(req)) || '{}');
+            const base = readCaseRunBundle(
+              root,
+              decodeURIComponent(String(body.baseRunId || '')),
+              decodeURIComponent(String(body.baseBundleId || '')),
+            );
+            const current = readCaseRunBundle(
+              root,
+              decodeURIComponent(String(body.currentRunId || '')),
+              decodeURIComponent(String(body.currentBundleId || '')),
+            );
+            return sendJson(res, 200, {
+              ok: true,
+              diff: diffRunBundles(base, current),
+            });
+          }
+          if (method === 'GET' && tail === '/bundles/trend') {
+            const bundles = listAllCaseRunBundles(root, {
+              limit: parsed.searchParams.get('limit') || 500,
+            });
+            const groupBy = (parsed.searchParams.get('groupBy') || '')
+              .split(',')
+              .map((item) => item.trim())
+              .filter(Boolean);
+            return sendJson(res, 200, {
+              ok: true,
+              trend: summarizeRunBundles(bundles, {
+                groupBy,
+                filters: {
+                  projectId: parsed.searchParams.get('projectId') || '',
+                  casePath: parsed.searchParams.get('casePath') || '',
+                  packageVersion: parsed.searchParams.get('packageVersion') || '',
+                  environment: parsed.searchParams.get('environment') || '',
+                  model: parsed.searchParams.get('model') || '',
+                },
+              }),
+            });
+          }
+          if (method === 'GET' && tail.startsWith('/runs/') && tail.endsWith('/replay-preview')) {
+            const parts = tail.split('/');
+            const runId = decodeURIComponent(parts[2] || '');
+            const bundleId = decodeURIComponent(parts[4] || '');
+            const bundle = readCaseRunBundle(root, runId, bundleId);
+            return sendJson(res, 200, {
+              ok: true,
+              preview: createReplayPreview(bundle, {
+                stepId: parsed.searchParams.get('stepId') || '',
+              }),
+            });
+          }
+          if (
+            method === 'POST' &&
+            tail.startsWith('/runs/') &&
+            tail.includes('/bundles/') &&
+            tail.endsWith('/replay')
+          ) {
+            const parts = tail.split('/');
+            const sourceRunId = decodeURIComponent(parts[2] || '');
+            const bundleId = decodeURIComponent(parts[4] || '');
+            const body = JSON.parse((await readBody(req)) || '{}');
+            const sourceRun = getRun(root, sourceRunId);
+            const bundle = readCaseRunBundle(root, sourceRunId, bundleId);
+            const preview = createReplayPreview(bundle, {
+              stepId: body.stepId || '',
+            });
+            const request = createReplayRunRequest({
+              bundle,
+              preview,
+              sourceRun,
+              idempotencyKey: body.idempotencyKey,
+              stepId: body.stepId,
+              fixtureIds: body.fixtureIds,
+              networkRules: body.networkRules,
+              environment: body.environment,
+              storageStatePath: body.storageStatePath,
+              budget: body.budget,
+              url: body.url,
+            });
+            const run = startGoalRun(root, request);
+            return sendJson(res, 202, {
+              ok: true,
+              run,
+              preview,
+              replayContext: run.replayContext || request.replayContext,
+              workspaceLinks: preview.workspaceLinks,
+            });
+          }
+          if (
+            method === 'GET' &&
+            tail.startsWith('/runs/') &&
+            tail.includes('/bundles/') &&
+            tail.endsWith('/resources')
+          ) {
+            const parts = tail.split('/');
+            const runId = decodeURIComponent(parts[2] || '');
+            const bundleId = decodeURIComponent(parts[4] || '');
+            return sendJson(res, 200, {
+              ok: true,
+              ...listCaseRunBundleResources(root, runId, bundleId, {
+                offset: parsed.searchParams.get('offset'),
+                limit: parsed.searchParams.get('limit'),
+                kind: parsed.searchParams.get('kind') || '',
+              }),
+            });
+          }
+          if (
+            method === 'GET' &&
+            tail.startsWith('/runs/') &&
+            tail.includes('/bundles/') &&
+            tail.includes('/resources/')
+          ) {
+            const parts = tail.split('/');
+            const runId = decodeURIComponent(parts[2] || '');
+            const bundleId = decodeURIComponent(parts[4] || '');
+            const resourceId = decodeURIComponent(parts[6] || '');
+            return sendJson(res, 200, {
+              ok: true,
+              ...(await readCaseRunBundleResource(root, runId, bundleId, resourceId, {
+                offset: parsed.searchParams.get('offset'),
+                maxBytes: parsed.searchParams.get('maxBytes'),
+              })),
+            });
+          }
+          if (method === 'GET' && tail.startsWith('/runs/') && tail.endsWith('/bundles')) {
+            const runId = decodeURIComponent(tail.split('/')[2] || '');
+            return sendJson(res, 200, {
+              ok: true,
+              bundles: listCaseRunBundles(root, runId),
+            });
+          }
+          if (method === 'POST' && tail.startsWith('/runs/') && tail.endsWith('/bundles')) {
+            const runId = decodeURIComponent(tail.split('/')[2] || '');
+            const body = JSON.parse((await readBody(req)) || '{}');
+            const built = await buildCaseRunBundle(root, getRun(root, runId), {
+              includeScreenshots: body.includeScreenshots === true,
+            });
+            return sendJson(res, 200, {
+              ok: true,
+              bundleId: built.bundleId,
+              runId: built.runId,
+              zipPath: built.zipPath,
+              zipBytes: built.zipBytes,
+              zipSha256: built.zipSha256,
+              downloadUrl: built.downloadUrl,
+              bundle: built.bundle,
+            });
+          }
+          if (
+            method === 'GET' &&
+            tail.startsWith('/runs/') &&
+            tail.includes('/bundles/') &&
+            tail.endsWith('/download')
+          ) {
+            const parts = tail.split('/');
+            const runId = decodeURIComponent(parts[2] || '');
+            const bundleId = decodeURIComponent(parts[4] || '');
+            const file = caseRunBundleZip(root, runId, bundleId);
+            const stat = fs.statSync(file);
+            res.statusCode = 200;
+            res.setHeader('Content-Type', 'application/zip');
+            res.setHeader('Content-Length', String(stat.size));
+            res.setHeader(
+              'Content-Disposition',
+              `attachment; filename*=UTF-8''${encodeURIComponent(`${runId}-${bundleId}.zip`)}`,
+            );
+            res.setHeader('Cache-Control', 'no-store');
+            return fs.createReadStream(file).pipe(res);
+          }
+          if (method === 'GET' && tail.startsWith('/runs/') && tail.includes('/bundles/')) {
+            const parts = tail.split('/');
+            const runId = decodeURIComponent(parts[2] || '');
+            const bundleId = decodeURIComponent(parts[4] || '');
+            return sendJson(res, 200, {
+              ok: true,
+              bundle: readCaseRunBundle(root, runId, bundleId),
             });
           }
           if (method === 'GET' && tail.startsWith('/runs/')) {

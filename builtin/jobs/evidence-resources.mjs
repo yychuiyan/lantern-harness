@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 
 export const EVIDENCE_CONTRACT_VERSION = 1;
 export const RUN_BUNDLE_CONTRACT_VERSION = 1;
+export const PORTABLE_RUN_BUNDLE_VERSION = 2;
 export const EVIDENCE_KINDS = Object.freeze([
   'snapshot',
   'screenshot',

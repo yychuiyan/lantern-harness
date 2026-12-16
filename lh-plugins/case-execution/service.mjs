@@ -35,8 +35,14 @@ import {
   serializeNetworkRuleSet,
 } from '../../builtin/oracle/network-mocks.mjs';
 import { cleanupRunFixtures, normalizeRunFixtureIds } from '../../builtin/oracle/run-fixtures.mjs';
+import {
+  AGENT_PROMPT_VERSION,
+  AGENT_RUNTIME_VERSION,
+  createRunManifest,
+} from '../../builtin/trace/run-manifest.mjs';
 
 const PACKAGE_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
+const PACKAGE_META = JSON.parse(fs.readFileSync(path.join(PACKAGE_ROOT, 'package.json'), 'utf8'));
 const MODEL_TIMEOUT_MS = 90_000;
 const MODEL_HEARTBEAT_MS = 5_000;
 const AI_RESULT_STATUSES = ['通过', '不通过', '阻塞', '跳过'];
@@ -189,6 +195,7 @@ function emptyGoalRun({ goal, target, authPath }) {
     },
     fixtureIds: [],
     fixtureCleanup: null,
+    replayContext: null,
     status: 'idle',
     runId: '',
     seq: 0,
@@ -686,7 +693,7 @@ async function callModel(settings, messages, signal) {
   };
 }
 
-async function executeTool(root, run, name, args) {
+async function executeTool(root, run, name, args, stepId = '') {
   if (name === 'case_browser_open') {
     const result = await callExplorer(run.id, 'open', {
       url: assertTargetUrl(
@@ -696,7 +703,7 @@ async function executeTool(root, run, name, args) {
       ),
       settle: 450,
     });
-    return withExplorerObservation(root, run, result, {
+    return withExplorerObservation(root, run, result, stepId, {
       url: result.url,
       title: result.title,
       count: result.count,
@@ -708,7 +715,7 @@ async function executeTool(root, run, name, args) {
       depth: Number(args.depth) || 7,
       targetRef: str(args.targetRef, 40),
     });
-    return withExplorerObservation(root, run, result, {
+    return withExplorerObservation(root, run, result, stepId, {
       url: result.url,
       title: result.title,
       count: result.count,
@@ -724,6 +731,7 @@ async function executeTool(root, run, name, args) {
       {
         type: 'locator',
         title: '定位器绑定',
+        stepId,
         ref,
         recommended: result.recommended || null,
         confidence: result.confidence || '',
@@ -758,7 +766,7 @@ async function executeTool(root, run, name, args) {
       },
       90_000,
     );
-    return withExplorerObservation(root, run, result, {
+    return withExplorerObservation(root, run, result, stepId, {
       ok: true,
       url: result.url,
       snapshot: clip(result.snapshot, 9000),
@@ -773,7 +781,7 @@ async function executeTool(root, run, name, args) {
       ref: str(args.ref, 40),
       key: str(args.key, 40),
     });
-    return withExplorerObservation(root, run, result, {
+    return withExplorerObservation(root, run, result, stepId, {
       ok: true,
       url: result.url,
       snapshot: clip(result.snapshot, 9000),
@@ -795,7 +803,7 @@ async function executeTool(root, run, name, args) {
       },
       90_000,
     );
-    return withExplorerObservation(root, run, result, {
+    return withExplorerObservation(root, run, result, stepId, {
       ok: true,
       assertion: 'passed',
       url: result.url,
@@ -813,7 +821,7 @@ async function executeTool(root, run, name, args) {
       },
       90_000,
     );
-    return withExplorerObservation(root, run, result, {
+    return withExplorerObservation(root, run, result, stepId, {
       ok: true,
       url: result.url,
       snapshot: clip(result.snapshot, 9000),
@@ -826,7 +834,11 @@ async function executeTool(root, run, name, args) {
       label: str(args.label, 80) || `step-${run.progress.toolCount}`,
     });
     const url = `/__tb_case_run/runs/${encodeURIComponent(run.id)}/shots/${encodeURIComponent(result.file)}`;
-    appendEvent(run, { type: 'screenshot', title: '执行截图', detail: result.file, url }, root);
+    appendEvent(
+      run,
+      { type: 'screenshot', title: '执行截图', detail: result.file, url, stepId },
+      root,
+    );
     return { ok: true, file: result.file, url };
   }
   if (name === 'case_browser_console') {
@@ -837,6 +849,7 @@ async function executeTool(root, run, name, args) {
       {
         type: 'console',
         title: '控制台检查',
+        stepId,
         detail: `${messages.length} 条消息`,
         messageCount: messages.length,
         warningCount: messages.filter((item) => item.type === 'warning').length,
@@ -855,6 +868,7 @@ async function executeTool(root, run, name, args) {
       {
         type: 'network',
         title: '网络检查',
+        stepId,
         detail: `${result.requests?.length || 0} 条失败请求，${simulations.length} 条模拟决策`,
         requestCount: result.requests?.length || 0,
         simulationCount: simulations.length,
@@ -910,10 +924,25 @@ function toolEventMeta(name, args = {}) {
   };
 }
 
-function withExplorerObservation(root, run, result, output) {
+function toolRetryKey(name, args = {}) {
+  return JSON.stringify({
+    name,
+    action: args.action || '',
+    ref: args.ref || '',
+    targetRef: args.targetRef || '',
+    frameRef: args.frameRef || '',
+    pageId: args.pageId || '',
+    key: args.key || '',
+    text: typeof args.text === 'string' ? args.text : '',
+    value: typeof args.value === 'string' ? args.value : '',
+  });
+}
+
+function withExplorerObservation(root, run, result, stepId, output) {
   try {
     const observation = saveObservation(caseExecutionRoot(root), run.id, result, {
       runId: run.id,
+      stepId,
     });
     return {
       ...output,
@@ -988,6 +1017,7 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
     });
     saveRun(root, run);
     let result = null;
+    const failedToolKeys = new Set();
     while (!result) {
       if (signal.aborted) throw signal.reason || new Error('已停止');
       const budgetRound = beforeAgentRound(budget);
@@ -1034,13 +1064,31 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
         saveRun(root, run);
       }, MODEL_HEARTBEAT_MS);
       let response;
+      const modelStartedAt = Date.now();
       try {
         response = await callModel(settings, messages, signal);
       } finally {
         clearInterval(heartbeat);
       }
+      const modelLatencyMs = Date.now() - modelStartedAt;
+      const message = response.message || {};
       const usageBudget = recordAgentUsage(budget, response.usage || {});
       run.budgetState = usageBudget.snapshot;
+      appendEvent(
+        run,
+        {
+          type: 'model',
+          title: `模型第 ${round + 1} 轮`,
+          round: round + 1,
+          latencyMs: modelLatencyMs,
+          inputTokens: usageBudget.snapshot.used.inputTokens,
+          outputTokens: usageBudget.snapshot.used.outputTokens,
+          estimatedCost: usageBudget.snapshot.used.estimatedCost,
+          toolCallCount: Array.isArray(message.tool_calls) ? message.tool_calls.length : 0,
+        },
+        root,
+      );
+      saveRun(root, run);
       if (!usageBudget.ok) {
         result = normalizeResult({
           status: '阻塞',
@@ -1082,7 +1130,6 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
         );
         break;
       }
-      const message = response.message || {};
       messages.push(message);
       const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
       if (!toolCalls.length) {
@@ -1131,6 +1178,11 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
           });
           break;
         }
+        const retryKey = toolRetryKey(name, args);
+        const isRetry = failedToolKeys.has(retryKey);
+        if (isRetry) {
+          run.progress.retryCount = (Number(run.progress.retryCount) || 0) + 1;
+        }
         const budgetTool = beforeAgentTool(budget, name, args);
         run.budgetState = budgetTool.snapshot;
         if (!budgetTool.ok) {
@@ -1153,6 +1205,8 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
           break;
         }
         run.progress.toolCount += 1;
+        const stepId = `step_${String(run.progress.toolCount).padStart(4, '0')}`;
+        const toolStartedAt = Date.now();
         appendEvent(
           run,
           {
@@ -1160,14 +1214,17 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
             title: name,
             detail: str(args.note, 300) || '执行浏览器操作',
             status: 'running',
+            stepId,
             callId: str(call?.id, 200),
+            retry: isRetry,
             ...toolEventMeta(name, args),
           },
           root,
         );
         try {
           const previousUrl = run.checkpoint?.lastUrl || '';
-          const output = await executeTool(root, run, name, args);
+          const output = await executeTool(root, run, name, args, stepId);
+          failedToolKeys.delete(retryKey);
           recordAgentToolSuccess(budget);
           run.budgetState = agentBudgetSnapshot(budget);
           if (output.assertion) {
@@ -1178,6 +1235,7 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
                 title: name,
                 detail: str(args.text, 500) || `状态：${str(args.state, 30) || 'visible'}`,
                 status: output.assertion === 'passed' ? 'passed' : 'failed',
+                stepId,
                 ref: str(args.ref, 40),
               },
               root,
@@ -1196,6 +1254,7 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
                 type: 'observation',
                 title: '页面观察证据',
                 url: output.url || '',
+                stepId,
                 observationId: output.observationId || '',
                 detail: clip(snapshot, 12000),
               },
@@ -1220,6 +1279,7 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
                 title: recovery.title,
                 detail: recovery.instruction,
                 code: recovery.code,
+                stepId,
               },
               root,
             );
@@ -1235,8 +1295,11 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
               title: name,
               detail: str(args.note, 300) || '已完成',
               status: 'done',
+              stepId,
               callId: str(call?.id, 200),
               observationId: output.observationId || '',
+              retry: isRetry,
+              durationMs: Date.now() - toolStartedAt,
               ...toolEventMeta(name, args),
             },
             root,
@@ -1248,6 +1311,7 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
           });
           saveRun(root, run);
         } catch (error) {
+          failedToolKeys.add(retryKey);
           const messageText = error instanceof Error ? error.message : String(error);
           if (name === 'case_browser_expect') {
             appendEvent(
@@ -1257,6 +1321,7 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
                 title: name,
                 detail: messageText,
                 status: 'failed',
+                stepId,
                 ref: str(args.ref, 40),
               },
               root,
@@ -1276,6 +1341,7 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
                 title: recovery.title,
                 detail: recovery.instruction,
                 code: recovery.code,
+                stepId,
               },
               root,
             );
@@ -1291,7 +1357,10 @@ async function executeRun(root, run, skill, settings, signal, resume = false) {
               title: name,
               detail: messageText,
               status: 'error',
+              stepId,
               callId: str(call?.id, 200),
+              retry: isRetry,
+              durationMs: Date.now() - toolStartedAt,
               ...toolEventMeta(name, args),
             },
             root,
@@ -1520,6 +1589,32 @@ export function startRun(root, raw) {
     if (!settings.baseURL || !settings.apiKey || !settings.model) {
       throw Object.assign(new Error('请先在模型设置中配置可用模型'), { statusCode: 400 });
     }
+    const skill = skillText(root);
+    run.manifest = createRunManifest(
+      {
+        runId: run.id,
+        kind: run.kind === 'goal' ? 'goal' : 'case',
+        packageName: PACKAGE_META.name,
+        packageVersion: PACKAGE_META.version,
+        runtimeVersion: AGENT_RUNTIME_VERSION,
+        promptVersion: AGENT_PROMPT_VERSION,
+        skillText: skill,
+        model: settings,
+        environment: run.environment,
+        target: {
+          url: run.target.url,
+          allowedOrigins: [new URL(run.target.url).origin, ...(run.target.allowedOrigins || [])],
+        },
+        inputs: {
+          projectId: run.projectId,
+          casePath: run.casePath || '',
+          caseFileHash: run.fileHash || '',
+          networkRules: run.networkRules || [],
+          fixtureIds: run.fixtureIds || [],
+        },
+      },
+      new Date(),
+    );
     const controller = new AbortController();
     run.status = 'running';
     run.runId = run.id;
@@ -1531,7 +1626,7 @@ export function startRun(root, raw) {
       handoffRequested: false,
       keepExplorer: false,
     });
-    void executeRun(root, run, skillText(root), settings, controller.signal);
+    void executeRun(root, run, skill, settings, controller.signal);
     return publicRun(run);
   })();
 }
@@ -1579,8 +1674,6 @@ export function startGoalRun(root, raw) {
     acceptanceCriteria,
   };
   const run = emptyGoalRun({ goal, target: url, authPath: authAbs });
-  run.idempotencyKey = idempotencyKey;
-  run.budget = normalizeBudget(raw.budget);
   run.networkRules = networkRules;
   run.fixtureIds = fixtureIds;
   run.projectId = str(raw.projectId, 120);
@@ -1593,9 +1686,64 @@ export function startGoalRun(root, raw) {
     build: str(raw.environment?.build, 200),
     dataNote: str(raw.environment?.dataNote, 2000),
   };
+  if (raw.replayContext && typeof raw.replayContext === 'object') {
+    run.replayContext = {
+      version: 1,
+      sourceRunId: str(raw.replayContext.sourceRunId, 120),
+      sourceBundleId: str(raw.replayContext.sourceBundleId, 120),
+      stepId: str(raw.replayContext.stepId, 120),
+      targetTool: str(raw.replayContext.targetTool, 120),
+      targetStatus: str(raw.replayContext.targetStatus, 60),
+      prerequisiteStepCount: Number(raw.replayContext.prerequisiteStepCount) || 0,
+      requiresFreshObservation: true,
+      reusedOldRefs: false,
+    };
+  }
+  run.idempotencyKey = idempotencyKey;
+  run.budget = normalizeBudget(raw.budget);
+  const skill = skillText(root);
+  run.manifest = createRunManifest(
+    {
+      runId: run.id,
+      kind: run.kind === 'goal' ? 'goal' : 'case',
+      packageName: PACKAGE_META.name,
+      packageVersion: PACKAGE_META.version,
+      runtimeVersion: AGENT_RUNTIME_VERSION,
+      promptVersion: AGENT_PROMPT_VERSION,
+      skillText: skill,
+      model: settings,
+      environment: run.environment,
+      target: {
+        url: run.target.url,
+        allowedOrigins: [new URL(run.target.url).origin, ...(run.target.allowedOrigins || [])],
+      },
+      inputs: {
+        projectId: run.projectId,
+        networkRules: run.networkRules || [],
+        fixtureIds: run.fixtureIds || [],
+        replay: run.replayContext,
+      },
+    },
+    new Date(),
+  );
   const controller = new AbortController();
   run.status = 'running';
   run.runId = run.id;
+  if (run.replayContext) {
+    appendEvent(
+      run,
+      {
+        type: 'replay',
+        title: '受控步骤重放',
+        detail: `来自运行 ${run.replayContext.sourceRunId} 的 ${run.replayContext.stepId}`,
+        sourceRunId: run.replayContext.sourceRunId,
+        sourceBundleId: run.replayContext.sourceBundleId,
+        stepId: run.replayContext.stepId,
+        reusedOldRefs: false,
+      },
+      root,
+    );
+  }
   saveRun(root, run);
   ACTIVE.set(`${root}\0${run.id}`, {
     controller,
@@ -1604,7 +1752,7 @@ export function startGoalRun(root, raw) {
     handoffRequested: false,
     keepExplorer: false,
   });
-  void executeRun(root, run, skillText(root), settings, controller.signal);
+  void executeRun(root, run, skill, settings, controller.signal);
   return publicRun(run);
 }
 
