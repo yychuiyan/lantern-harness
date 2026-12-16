@@ -5,7 +5,7 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import { normalizeCaseExecutionStatus, summarizeCaseExecution } from './case-execution';
-import { startRun } from '../../lh-plugins/case-execution/service.mjs';
+import { confirmRun, startGoalRun, startRun } from '../../lh-plugins/case-execution/service.mjs';
 
 describe('用例执行统计口径', () => {
   it('兼容 P/F 等历史状态', () => {
@@ -87,6 +87,79 @@ describe('AI 用例执行 Job 幂等', () => {
       assert.equal(repeated.id, id);
       assert.equal(repeated.status, 'confirmed');
       assert.equal(repeated.casePath, '用例管理/示例.xlsx');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('目标运行按幂等键复用，不重新解析目标或启动模型', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lh-goal-job-'));
+    try {
+      const id = '00000000-0000-4000-8000-000000000012';
+      const dir = path.join(root, '.lantern', 'local', 'case-execution', 'runs');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, `${id}.json`),
+        JSON.stringify({
+          version: 1,
+          kind: 'goal',
+          id,
+          runId: id,
+          idempotencyKey: 'goal:key:1',
+          goal: { title: '订单核对', text: '确认页面状态', acceptanceCriteria: ['状态可见'] },
+          target: { url: 'https://example.test/orders', authPath: '' },
+          status: 'confirmed',
+          seq: 2,
+          events: [],
+          result: { status: '通过' },
+          confirmed: { status: '通过', at: '2026-12-16T14:00:00.000Z' },
+          createdAt: '2026-12-16T14:00:00.000Z',
+          updatedAt: '2026-12-16T14:01:00.000Z',
+        }),
+      );
+      const repeated = startGoalRun(root, {
+        idempotencyKey: 'goal:key:1',
+        goal: '另一项任务',
+        url: 'not-a-url',
+      });
+      assert.equal(repeated.id, id);
+      assert.equal(repeated.status, 'confirmed');
+      assert.equal(repeated.goal.title, '订单核对');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('目标驱动运行确认结果时不要求用例文件，也不回写业务表格', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lh-goal-run-'));
+    try {
+      const id = '00000000-0000-4000-8000-000000000011';
+      const dir = path.join(root, '.lantern', 'local', 'case-execution', 'runs');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, `${id}.json`),
+        JSON.stringify({
+          version: 1,
+          id,
+          runId: id,
+          kind: 'goal',
+          goal: { title: '订单核对', text: '确认页面状态', acceptanceCriteria: [] },
+          target: { url: 'https://example.test/orders', authPath: '' },
+          status: 'awaiting_confirmation',
+          seq: 1,
+          events: [],
+          result: { status: '通过', actualResult: '已观察订单', rationale: '证据充分' },
+          createdAt: '2026-12-16T14:00:00.000Z',
+          updatedAt: '2026-12-16T14:01:00.000Z',
+        }),
+      );
+      const confirmed = await confirmRun(root, id, {
+        status: '通过',
+        actualResult: '人工核对通过',
+      });
+      assert.equal(confirmed.applied, false);
+      assert.equal(confirmed.run.status, 'confirmed');
+      assert.equal(confirmed.run.confirmed.status, '通过');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

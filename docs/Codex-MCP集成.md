@@ -27,7 +27,9 @@
 - 将功能用例评估和拆分为自动化用例，绑定 iteration 并生成 UI Plan
 - 通过受控浏览器探索定位器、预览和试跑脚本，再合并到项目 iteration 文件
 - 正式运行自动化批次、轮询结果、停止运行和返回报告
-- 通过统一 Job 提交、观察、等待、暂停恢复或取消自动化批次、单条 AI 用例和多用例执行计划
+- 通过统一 Job 提交、观察、等待、暂停恢复或取消自动化批次、目标驱动 Agent、单条 AI 用例和多用例执行计划
+- 为目标驱动 Agent 设置轮次、工具、时间、Token、费用和重复失败预算，并支持检查点恢复、人工接管和恢复建议
+- 将人工确认通过的目标 Agent 轨迹预览为 Playwright TypeScript 或 pytest 脚本
 - 按任务索引真实存在的截图、报告、日志、trace 和运行记录，生成可校验的 Run Bundle 清单
 - 返回 `analysisId`、产物路径和 Lantern 页面链接
 
@@ -42,7 +44,8 @@
 | `lantern_mcp_tools` / `lantern_mcp_call`                                     | 发现并复用当前空间外接 MCP 工具             | 调用可写    |
 | `lantern_capabilities`                                                       | 查询版本、能力域、功能开关和契约版本        | 否          |
 | `lantern_job_submit` / `get` / `events` / `wait` / `cancel`                  | 提交、观察和取消统一异步 Job                | 提交/取消是 |
-| `lantern_job_pause` / `resume`                                               | 暂停或恢复支持挂起的队列计划                | 是          |
+| `lantern_job_pause` / `handoff` / `resume`                                   | 暂停、人工接管和从检查点恢复 Job            | 是          |
+| `lantern_agent_trajectory_export`                                            | 将人工确认通过的 Agent 轨迹预览为脚本       | 否          |
 | `lantern_job_evidence` / `lantern_job_evidence_read`                         | 索引并读取任务截图、报告、日志和运行记录    | 否          |
 | `lantern_job_bundle`                                                         | 汇总 Job、事件和证据引用为 Run Bundle       | 否          |
 | `lantern_status` / `lantern_space_list`                                      | 检查服务和活动空间                          | 否          |
@@ -121,10 +124,18 @@
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受三类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
 - `automation_batch`：传入 `automationCaseIds` 和可选环境。
-- `agent_run`：传入 `casePath`、`rowIndex`、`url`，以及可选登录态、允许来源和环境。
+- `agent_run`：传入 `goal`、`url` 和可选 `acceptanceCriteria` 启动目标驱动 Agent；也可传入 `casePath`、`rowIndex`、`url` 执行单条已有用例。两种入口都可设置登录态、允许来源和预算。
 - `queue_batch`：传入 `casePath`、`expectedFileHash`、`caseIds`、`environment`，以及可选引擎、项目、测试任务、准备 / 清理任务和目标文件。
 
-`lantern_job_get` 返回统一状态、序号、预算和资源绑定；`lantern_job_events` 按 `afterSeq` 增量读取事件；`lantern_job_wait` 只做本轮便捷轮询，不代表任务生命周期依赖 MCP 连接。`lantern_job_cancel` 会请求对应执行器停止。`queue_batch` 支持暂停后从未完成项继续；自动化批次和单条 AI 用例执行器不支持中途暂停或恢复，会返回明确的 `409`，不能把冲突报告成暂停成功。等待人工确认的单条执行映射为 `waiting_user`，确认结果后映射为成功、失败或阻塞。
+`lantern_job_get` 返回统一状态、序号、预算和资源绑定；`lantern_job_events` 按 `afterSeq` 增量读取事件；`lantern_job_wait` 只做本轮便捷轮询，不代表任务生命周期依赖 MCP 连接。`lantern_job_cancel` 会请求对应执行器停止。Agent 预算可限制 `maxRounds / maxTools / maxElapsedMs / maxRepeatedActions / maxTokens / maxToolErrors / maxEstimatedCost`，费用估算可配置 `inputCostPerMillion / outputCostPerMillion`；达到限制会记录 `run.budget` 事件并返回阻塞结果，不会继续尝试。
+
+`queue_batch` 和 `agent_run` 支持暂停后从检查点恢复；普通暂停会关闭浏览器，恢复时沿用已用预算并重新打开会话，要求 Agent 重新观察，不能继续假定旧 `ref` 有效。`lantern_job_handoff` 用于运行中的人工接管：模型停止推进，但有头浏览器保持打开；用户处理后调用 `lantern_job_resume` 并传入 `note`，Agent 在保留剩余预算的前提下从当前页面继续。自动化批次不支持中途暂停。等待人工确认或人工接管的 Agent 都映射为 `waiting_user`，确认结果后映射为成功、失败或阻塞；不支持的操作会明确返回 `409`，不能把冲突报告成暂停成功。
+
+目标驱动 `agent_run` 不要求测试用例文件，也不回写业务表格。Agent 围绕业务目标反复执行“观察页面 → 决策 → 工具 → 再观察”，只有真实页面证据支持时才允许返回“通过”，证据不足或触及安全边界时返回“阻塞”，最终由人工确认结果；其 `resource.type` 为 `goal_run`。
+
+工具失败、弹窗、登录失效、慢加载、旧引用、空页面和 URL 流程分支变化会产生有界的恢复建议事件 `run.recovery`：Agent 被要求先重新观察，登录失效时不得反复点击登录而应请求人工接管或阻塞，进入新流程分支后按当前页面重新规划。恢复建议只影响下一步动作，不会把失败自动改写成通过。固定回归脚本 `tests/benchmarks/agent-recovery-benchmark.mjs` 在真实 Chromium 中验证登录失效、意外对话框、慢加载和流程分支变化。
+
+目标 Agent 运行记录定位器探测和断言工具。只有 `status=confirmed` 且人工确认结果为“通过”的运行，才允许调用 `lantern_agent_trajectory_export` 生成步骤 IR 与 Playwright TypeScript / pytest 代码预览。字面量输入会转换成 `${LANTERN_INPUT_n}` / `${LANTERN_SELECT_n}` 环境变量占位；缺少唯一定位器或显式断言的动作会被跳过并在 `warnings / skipped` 中说明，不会臆造 CSS 或自动写入项目。
 
 `lantern_job_evidence` 返回统一证据引用：`agent_run` 可列出执行截图、真实存在的 trace 和运行记录，`automation_batch` 可列出逐用例报告、日志、trace 和批次记录，`queue_batch` 可列出已完成用例的运行记录及计划报告 / 日志。`lantern_job_evidence_read` 对文本支持 `offset / maxBytes`，截图以 MCP 图片内容返回并限制 8MB；只允许读取当前 Lantern 服务 `/__tb_*` 范围内的资源。`lantern_job_bundle` 汇总当前 Job、增量事件和证据引用，生成带 SHA-256 的版本化 Run Bundle；它不内嵌大文件，具体内容仍按需读取。没有真实 URI 的 trace 不会凭空出现在清单中。
 

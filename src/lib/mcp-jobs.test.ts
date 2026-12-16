@@ -168,8 +168,10 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
       'lantern_job_events',
       'lantern_job_wait',
       'lantern_job_pause',
+      'lantern_job_handoff',
       'lantern_job_resume',
       'lantern_job_cancel',
+      'lantern_agent_trajectory_export',
       'lantern_job_evidence',
       'lantern_job_evidence_read',
       'lantern_job_bundle',
@@ -289,8 +291,10 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
       'lantern_job_events',
       'lantern_job_wait',
       'lantern_job_pause',
+      'lantern_job_handoff',
       'lantern_job_resume',
       'lantern_job_cancel',
+      'lantern_agent_trajectory_export',
       'lantern_job_evidence',
       'lantern_job_evidence_read',
       'lantern_job_bundle',
@@ -308,7 +312,7 @@ test('MCP 能力清单、统一 Job 生命周期和证据资源', async () => {
       .createHash('sha256')
       .update(JSON.stringify(criticalSnapshot))
       .digest('hex');
-    assert.equal(catalogHash, '0a045024c2c36cd31e7434ceb83c8de779dc36199a0e058c2d90189efd0c66da');
+    assert.equal(catalogHash, '63b3b108b6d0ace42c8098996ab69420fae11cff01b8a3c65447ca264c75b4cd');
   } finally {
     await client.close();
     await mcp.close();

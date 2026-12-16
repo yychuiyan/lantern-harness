@@ -9,6 +9,7 @@ function resolveJobState(run) {
   if (run.status === 'running') return 'running';
   if (run.status === 'paused') return 'paused';
   if (run.status === 'awaiting_confirmation') return 'waiting_user';
+  if (run.status === 'awaiting_takeover') return 'waiting_user';
   if (run.status === 'stopped') return 'cancelled';
   if (run.status === 'error' || run.status === 'interrupted') return 'failed';
   if (run.status === 'confirmed') {
@@ -58,8 +59,19 @@ export function caseExecutionToJob(run, options = {}) {
       kind: 'agent_run',
       spaceId: options.spaceId || 'current',
       idempotencyKey: run.idempotencyKey || run.id,
+      budgets: {
+        ...(run.budgetState?.limits || {
+          maxRounds: Number(run.budget?.maxRounds) || 60,
+          maxTools: Number(run.budget?.maxTools) || 160,
+          maxElapsedMs: Number(run.budget?.maxElapsedMs) || 15 * 60 * 1000,
+          maxRepeatedActions: Number(run.budget?.maxRepeatedActions) || 3,
+          maxTokens: Number(run.budget?.maxTokens) || 200_000,
+          maxToolErrors: Number(run.budget?.maxToolErrors) || 6,
+        }),
+        maxModelSecondsPerTurn: 90,
+      },
       summary: {
-        title: String(run.case?.title || 'AI 浏览器用例执行').slice(0, 200),
+        title: String(run.case?.title || run.goal?.title || 'AI 浏览器用例执行').slice(0, 200),
         target: String(run.target?.url || '').slice(0, 500),
       },
     },
@@ -71,13 +83,15 @@ export function caseExecutionToJob(run, options = {}) {
     seq: Math.max(0, Number(run.seq) || 0),
     updatedAt: String(run.updatedAt || created),
     resource: {
-      type: 'case_execution',
+      type: run.kind === 'goal' ? 'goal_run' : 'case_execution',
       id: run.id,
       status: run.status || '',
       resultStatus: String(run.result?.status || ''),
       confirmedStatus: String(run.confirmed?.status || ''),
       confirmed: run.confirmed === true || Boolean(run.confirmed?.at),
       error: run.error || '',
+      budgetState: run.budgetState || null,
+      checkpoint: run.checkpoint || null,
     },
   };
 }

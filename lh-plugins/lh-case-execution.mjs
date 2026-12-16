@@ -19,11 +19,16 @@ import {
   cancelManualLogin,
   completeManualLogin,
   confirmRun,
+  exportRunTrajectory,
   getRun,
   listExecutionRuns,
+  pauseRun,
+  requestHumanTakeover,
+  resumeRun,
   savedAuthFor,
   shotPath,
   startManualLogin,
+  startGoalRun,
   startRun,
   stopRun,
   subscribeRun,
@@ -270,6 +275,14 @@ export function lhCaseExecutionPlugin() {
             res.setHeader('Cache-Control', 'no-store');
             return fs.createReadStream(abs).pipe(res);
           }
+          if (method === 'GET' && tail.startsWith('/runs/') && tail.endsWith('/trajectory')) {
+            return sendJson(res, 200, {
+              ok: true,
+              ...exportRunTrajectory(root, tail.split('/')[2] || '', {
+                target: parsed.searchParams.get('target') || 'ts',
+              }),
+            });
+          }
           if (method === 'GET' && tail.startsWith('/runs/')) {
             return sendJson(res, 200, {
               ok: true,
@@ -299,10 +312,34 @@ export function lhCaseExecutionPlugin() {
             const body = JSON.parse((await readBody(req)) || '{}');
             return sendJson(res, 202, { ok: true, run: await startRun(root, body) });
           }
+          if (method === 'POST' && tail === '/goals') {
+            const body = JSON.parse((await readBody(req)) || '{}');
+            return sendJson(res, 202, { ok: true, run: startGoalRun(root, body) });
+          }
           if (method === 'POST' && tail.startsWith('/runs/') && tail.endsWith('/stop')) {
             return sendJson(res, 200, {
               ok: true,
               run: stopRun(root, tail.split('/')[2] || ''),
+            });
+          }
+          if (method === 'POST' && tail.startsWith('/runs/') && tail.endsWith('/pause')) {
+            return sendJson(res, 200, {
+              ok: true,
+              run: pauseRun(root, tail.split('/')[2] || ''),
+            });
+          }
+          if (method === 'POST' && tail.startsWith('/runs/') && tail.endsWith('/resume')) {
+            const body = JSON.parse((await readBody(req)) || '{}');
+            return sendJson(res, 200, {
+              ok: true,
+              run: resumeRun(root, tail.split('/')[2] || '', body),
+            });
+          }
+          if (method === 'POST' && tail.startsWith('/runs/') && tail.endsWith('/handoff')) {
+            const body = JSON.parse((await readBody(req)) || '{}');
+            return sendJson(res, 200, {
+              ok: true,
+              run: requestHumanTakeover(root, tail.split('/')[2] || '', body),
             });
           }
           if (method === 'POST' && tail.startsWith('/runs/') && tail.endsWith('/apply')) {

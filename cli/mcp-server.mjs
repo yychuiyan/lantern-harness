@@ -940,17 +940,42 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '提交 Lantern 异步任务',
       description:
-        '按统一 Job 信封提交持久化任务；支持 automation_batch、agent_run 和 queue_batch，并使用幂等键避免重复执行。',
+        '按统一 Job 信封提交持久化任务；agent_run 可使用 goal + url + acceptanceCriteria 启动目标驱动 Agent，并使用预算和幂等键约束执行。',
       inputSchema: {
         kind: z.enum(['automation_batch', 'agent_run', 'queue_batch']),
         idempotencyKey: z.string().min(1).max(120),
         automationCaseIds: z.array(z.string()).min(1).optional(),
         env: z.string().max(80).optional(),
+        title: z.string().max(200).optional(),
+        goal: z
+          .union([
+            z.string().min(1).max(4000),
+            z.object({
+              title: z.string().max(200).optional(),
+              text: z.string().min(1).max(4000),
+              acceptanceCriteria: z.array(z.string()).max(30).optional(),
+            }),
+          ])
+          .optional(),
+        acceptanceCriteria: z.array(z.string()).max(30).optional(),
         casePath: z.string().optional(),
         rowIndex: z.number().int().nonnegative().optional(),
         url: z.string().optional(),
         storageStatePath: z.string().optional(),
         allowedOrigins: z.array(z.string()).optional(),
+        budget: z
+          .object({
+            maxRounds: z.number().int().min(1).max(200).optional(),
+            maxTools: z.number().int().min(1).max(2000).optional(),
+            maxElapsedMs: z.number().int().min(1000).max(86_400_000).optional(),
+            maxRepeatedActions: z.number().int().min(1).max(20).optional(),
+            maxTokens: z.number().int().min(100).max(100_000_000).optional(),
+            maxToolErrors: z.number().int().min(1).max(100).optional(),
+            maxEstimatedCost: z.number().nonnegative().optional(),
+            inputCostPerMillion: z.number().nonnegative().optional(),
+            outputCostPerMillion: z.number().nonnegative().optional(),
+          })
+          .optional(),
         environment: z
           .object({
             name: z.string(),
@@ -989,24 +1014,48 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         if (!data.batch) throw new BridgeError('自动化任务创建失败', 502);
         job = automationBatchToJob(data.batch, { spaceId });
       } else if (args.kind === 'agent_run') {
-        if (!args.casePath || args.rowIndex == null || !args.url) {
-          throw new BridgeError('提交 agent_run 必须提供 casePath、rowIndex 和 url', 400);
+        if (args.goal) {
+          if (!args.url) throw new BridgeError('目标驱动 agent_run 必须提供 url', 400);
+          const data = await apiRequest(apiBase, `${CASE_EXECUTION_API}/goals`, {
+            method: 'POST',
+            body: {
+              title: args.title,
+              goal: args.goal,
+              acceptanceCriteria: args.acceptanceCriteria,
+              url: args.url,
+              storageStatePath: args.storageStatePath,
+              allowedOrigins: args.allowedOrigins,
+              budget: args.budget,
+              idempotencyKey: args.idempotencyKey,
+            },
+            timeoutMs: 60_000,
+          });
+          if (!data.run) throw new BridgeError('目标 Agent 任务创建失败', 502);
+          job = caseExecutionToJob(data.run, { spaceId });
+        } else {
+          if (!args.casePath || args.rowIndex == null || !args.url) {
+            throw new BridgeError(
+              '提交 agent_run 必须提供 goal，或 casePath、rowIndex 和 url',
+              400,
+            );
+          }
+          const data = await apiRequest(apiBase, `${CASE_EXECUTION_API}/runs`, {
+            method: 'POST',
+            body: {
+              casePath: args.casePath,
+              rowIndex: args.rowIndex,
+              url: args.url,
+              storageStatePath: args.storageStatePath,
+              allowedOrigins: args.allowedOrigins,
+              environment: args.environment,
+              budget: args.budget,
+              idempotencyKey: args.idempotencyKey,
+            },
+            timeoutMs: 60_000,
+          });
+          if (!data.run) throw new BridgeError('AI 用例任务创建失败', 502);
+          job = caseExecutionToJob(data.run, { spaceId });
         }
-        const data = await apiRequest(apiBase, `${CASE_EXECUTION_API}/runs`, {
-          method: 'POST',
-          body: {
-            casePath: args.casePath,
-            rowIndex: args.rowIndex,
-            url: args.url,
-            storageStatePath: args.storageStatePath,
-            allowedOrigins: args.allowedOrigins,
-            environment: args.environment,
-            idempotencyKey: args.idempotencyKey,
-          },
-          timeoutMs: 60_000,
-        });
-        if (!data.run) throw new BridgeError('AI 用例任务创建失败', 502);
-        job = caseExecutionToJob(data.run, { spaceId });
       } else {
         if (
           !args.casePath ||
@@ -1243,11 +1292,38 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_agent_trajectory_export',
+    {
+      title: '把成功 Agent 轨迹转为脚本预览',
+      description:
+        '仅对人工确认通过的目标 Agent 运行生成步骤 IR 和 Playwright TypeScript/Python 代码预览；不自动写入项目，缺少唯一定位器或断言会明确警告。',
+      inputSchema: {
+        jobId: z.string(),
+        target: z.enum(['ts', 'python']).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ jobId, target = 'ts' }) => {
+      const { job } = await readUnifiedJob(apiBase, jobId);
+      if (job.kind !== 'agent_run') {
+        throw new BridgeError('只有 agent_run 可以导出脚本轨迹', 409);
+      }
+      const runId = caseExecutionIdFromJob(jobId);
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/trajectory?target=${encodeURIComponent(target)}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
     'lantern_job_pause',
     {
       title: '暂停 Lantern 异步任务',
       description:
-        '暂停支持挂起的队列计划；当前自动化批次和单条 AI 用例执行器不支持中途暂停，会明确报告冲突。',
+        '暂停支持挂起的队列计划或正在运行、可恢复检查点的 Agent；其他执行器会明确报告冲突。',
       inputSchema: { jobId: z.string() },
       annotations: { destructiveHint: true },
     },
@@ -1267,6 +1343,20 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           job: casePlanToJob(data.plan, { spaceId }),
         });
       }
+      if (job.kind === 'agent_run') {
+        const runId = caseExecutionIdFromJob(jobId);
+        const data = await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/pause`,
+          { method: 'POST', body: {}, timeoutMs: 30_000 },
+        );
+        if (!data.run) throw new BridgeError('任务暂停失败', 502);
+        const spaceId = await currentSpaceId(apiBase);
+        return toolResult({
+          ok: true,
+          job: caseExecutionToJob(data.run, { spaceId }),
+        });
+      }
       throw new BridgeError(`当前 ${job.kind} 执行器不支持暂停，只能取消`, 409, {
         jobId,
         jobKind: job.kind,
@@ -1276,14 +1366,53 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_job_handoff',
+    {
+      title: '请求人工接管 Agent 运行',
+      description:
+        '暂停模型控制但保留当前有头浏览器，用户可在窗口中处理后通过 lantern_job_resume 附带备注继续。仅支持 agent_run。',
+      inputSchema: {
+        jobId: z.string(),
+        note: z.string().max(2000).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ jobId, note }) => {
+      const { job, source } = await readUnifiedJob(apiBase, jobId);
+      if (job.kind !== 'agent_run') {
+        throw new BridgeError('只有 agent_run 支持人工接管', 409, { jobKind: job.kind });
+      }
+      if (!['running', 'awaiting_takeover'].includes(String(source.status || ''))) {
+        throw new BridgeError(`Agent 任务当前状态 ${source.status} 不能人工接管`, 409);
+      }
+      const runId = caseExecutionIdFromJob(jobId);
+      const data = await apiRequest(
+        apiBase,
+        `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/handoff`,
+        { method: 'POST', body: { note }, timeoutMs: 30_000 },
+      );
+      if (!data.run) throw new BridgeError('人工接管请求失败', 502);
+      const spaceId = await currentSpaceId(apiBase);
+      return toolResult({
+        ok: true,
+        job: caseExecutionToJob(data.run, { spaceId }),
+      });
+    }),
+  );
+
+  server.registerTool(
     'lantern_job_resume',
     {
       title: '恢复 Lantern 异步任务',
-      description: '从检查点继续暂停或未完成的 queue_batch；单条 AI 和自动化批次不支持恢复。',
-      inputSchema: { jobId: z.string() },
+      description:
+        '恢复 queue_batch 或 agent_run；人工接管后的 agent_run 可附带处理备注，继续时沿用原检查点与剩余预算。',
+      inputSchema: {
+        jobId: z.string(),
+        note: z.string().max(2000).optional(),
+      },
       annotations: { destructiveHint: true },
     },
-    protectedTool(async ({ jobId }) => {
+    protectedTool(async ({ jobId, note }) => {
       const { job, source } = await readUnifiedJob(apiBase, jobId);
       if (job.kind === 'queue_batch' && job.state !== 'waiting_user') {
         const planId = casePlanIdFromJob(jobId);
@@ -1301,6 +1430,23 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           });
         }
         throw new BridgeError(`队列任务当前状态 ${source.status} 不能恢复`, 409);
+      }
+      if (job.kind === 'agent_run') {
+        if (!['paused', 'interrupted', 'awaiting_takeover'].includes(String(source.status || ''))) {
+          throw new BridgeError(`Agent 任务当前状态 ${source.status} 不能恢复`, 409);
+        }
+        const runId = caseExecutionIdFromJob(jobId);
+        const data = await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/resume`,
+          { method: 'POST', body: { note }, timeoutMs: 30_000 },
+        );
+        if (!data.run) throw new BridgeError('任务恢复失败', 502);
+        const spaceId = await currentSpaceId(apiBase);
+        return toolResult({
+          ok: true,
+          job: caseExecutionToJob(data.run, { spaceId }),
+        });
       }
       throw new BridgeError(`当前 ${job.kind} 执行器不支持恢复`, 409, {
         jobId,

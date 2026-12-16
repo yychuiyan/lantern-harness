@@ -14,13 +14,26 @@ import {
   startExplorer,
   stopExplorer,
 } from '../uiauto-explorer/sessions.mjs';
+import { saveObservation } from '../uiauto-explorer/observations.mjs';
 import { CASE_EXECUTION_PROMPT_FILE } from '../case-execution-prompt.mjs';
 import { EXECUTION_STATUSES, applyCaseExecutionResult, loadCaseDocument } from './files.mjs';
+import { buildRunTrajectory } from './trajectory.mjs';
+import {
+  agentBudgetSnapshot,
+  beforeAgentRound,
+  beforeAgentTool,
+  checkAgentBudgetDeadline,
+  createAgentBudget,
+  recordAgentToolFailure,
+  recordAgentToolSuccess,
+  recordAgentUsage,
+  restoreAgentBudget,
+} from '../../builtin/agent/budget.mjs';
+import { classifyRecoverySignal } from '../../builtin/agent/recovery.mjs';
 
 const PACKAGE_ROOT = path.resolve(fileURLToPath(new URL('../..', import.meta.url)));
 const MODEL_TIMEOUT_MS = 90_000;
 const MODEL_HEARTBEAT_MS = 5_000;
-const MAX_TOOL_ROUNDS = 60;
 const AI_RESULT_STATUSES = ['通过', '不通过', '阻塞', '跳过'];
 const ACTIVE = new Map();
 const AUTH_ACTIVE = new Map();
@@ -144,11 +157,57 @@ function emptyRun({ casePath, rowIndex, caseData, fileHash, target, authPath }) 
   };
 }
 
+function emptyGoalRun({ goal, target, authPath }) {
+  const at = now();
+  return {
+    version: 1,
+    kind: 'goal',
+    id: crypto.randomUUID(),
+    goal,
+    target: {
+      url: target,
+      authPath: authPath || '',
+    },
+    status: 'idle',
+    runId: '',
+    seq: 0,
+    events: [],
+    progress: {
+      label: '等待执行',
+      elapsedSeconds: 0,
+      toolCount: 0,
+    },
+    result: null,
+    confirmed: null,
+    error: '',
+    createdAt: at,
+    updatedAt: at,
+  };
+}
+
 function publicRun(run) {
   return {
     ...run,
     target: { ...run.target, authPath: run.target.authPath ? '[local]' : '' },
   };
+}
+
+function normalizeBudget(raw) {
+  return raw && typeof raw === 'object'
+    ? {
+        maxRounds: Number(raw.maxRounds) || undefined,
+        maxTools: Number(raw.maxTools) || undefined,
+        maxElapsedMs: Number(raw.maxElapsedMs) || undefined,
+        maxRepeatedActions: Number(raw.maxRepeatedActions) || undefined,
+        maxTokens: Number(raw.maxTokens) || undefined,
+        maxToolErrors: Number(raw.maxToolErrors) || undefined,
+        maxEstimatedCost: raw.maxEstimatedCost == null ? undefined : Number(raw.maxEstimatedCost),
+        inputCostPerMillion:
+          raw.inputCostPerMillion == null ? undefined : Number(raw.inputCostPerMillion),
+        outputCostPerMillion:
+          raw.outputCostPerMillion == null ? undefined : Number(raw.outputCostPerMillion),
+      }
+    : {};
 }
 
 function appendEvent(run, event, root) {
@@ -368,6 +427,38 @@ const TOOL_DEFS = [
   {
     type: 'function',
     function: {
+      name: 'case_locator_probe',
+      description: '把当前页面 ref 解析为唯一、可写入脚本的用户语义定位器。',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string' },
+          note: { type: 'string' },
+        },
+        required: ['ref'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'case_browser_expect',
+      description: '验证当前 ref 对应元素可见、隐藏或包含指定文本；这是可核验断言。',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string' },
+          text: { type: 'string' },
+          state: { type: 'string', enum: ['visible', 'hidden'] },
+          note: { type: 'string' },
+        },
+        required: ['ref'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'finish_case_execution',
       description: '提交本条用例的最终执行结论。完成所有可执行步骤后必须调用。',
       parameters: {
@@ -397,7 +488,38 @@ const TOOL_DEFS = [
   },
 ];
 
+const FINISH_TOOL = TOOL_DEFS.find((item) => item.function.name === 'finish_case_execution');
+TOOL_DEFS.push({
+  type: 'function',
+  function: {
+    ...FINISH_TOOL.function,
+    name: 'finish_agent_run',
+    description: '提交目标驱动 Agent 的最终执行结论；完成观察和必要操作后必须调用。',
+  },
+});
+
 function modelMessages(skill, run) {
+  if (run.kind === 'goal') {
+    return [
+      {
+        role: 'system',
+        content: `你是目标驱动的 Web 测试 Agent。目标地址：${run.target.url}
+根据业务目标自行观察页面、决定下一步并持续验证，不要预设页面元素或固定步骤。
+每次操作前先读取快照；页面变化、失败、弹窗或登录状态变化时重新观察后有限修正。
+只有真实页面证据支持才能判定“通过”；无法验证时标记“阻塞”并说明原因。
+最终必须调用 finish_agent_run。
+安全边界：只操作已授权站点；验证码、支付、短信、系统原生窗口、文件选择器或不可逆高风险动作必须阻塞或请求人工接管。`,
+      },
+      {
+        role: 'user',
+        content: JSON.stringify({
+          goal: run.goal,
+          targetUrl: run.target.url,
+          budget: run.budget || {},
+        }),
+      },
+    ];
+  }
   return [
     {
       role: 'system',
@@ -461,23 +583,47 @@ async function executeTool(root, run, name, args) {
       ),
       settle: 450,
     });
-    return {
+    return withExplorerObservation(root, run, result, {
       url: result.url,
       title: result.title,
       count: result.count,
       snapshot: clip(result.snapshot),
-    };
+    });
   }
   if (name === 'case_browser_snapshot') {
     const result = await callExplorer(run.id, 'snapshot', {
       depth: Number(args.depth) || 7,
       targetRef: str(args.targetRef, 40),
     });
-    return {
+    return withExplorerObservation(root, run, result, {
       url: result.url,
       title: result.title,
       count: result.count,
       snapshot: clip(result.snapshot),
+    });
+  }
+  if (name === 'case_locator_probe') {
+    const ref = str(args.ref, 40);
+    if (!ref) throw new Error('缺少 ref');
+    const result = await callExplorer(run.id, 'probe', { ref });
+    appendEvent(
+      run,
+      {
+        type: 'locator',
+        title: '定位器绑定',
+        ref,
+        recommended: result.recommended || null,
+        confidence: result.confidence || '',
+        warning: result.warning || '',
+      },
+      root,
+    );
+    return {
+      ok: true,
+      ref,
+      recommended: result.recommended || null,
+      confidence: result.confidence || '',
+      warning: result.warning || '',
     };
   }
   if (
@@ -499,11 +645,14 @@ async function executeTool(root, run, name, args) {
       },
       90_000,
     );
-    return {
+    return withExplorerObservation(root, run, result, {
       ok: true,
       url: result.url,
       snapshot: clip(result.snapshot, 9000),
-    };
+      dialogs: result.dialogs || [],
+      artifacts: result.artifacts || [],
+      pages: result.pages || [],
+    });
   }
   if (name === 'case_browser_press') {
     const result = await callExplorer(run.id, 'action', {
@@ -511,7 +660,34 @@ async function executeTool(root, run, name, args) {
       ref: str(args.ref, 40),
       key: str(args.key, 40),
     });
-    return { ok: true, url: result.url, snapshot: clip(result.snapshot, 9000) };
+    return withExplorerObservation(root, run, result, {
+      ok: true,
+      url: result.url,
+      snapshot: clip(result.snapshot, 9000),
+      dialogs: result.dialogs || [],
+      pages: result.pages || [],
+    });
+  }
+  if (name === 'case_browser_expect') {
+    const state = str(args.state, 20) === 'hidden' ? 'hidden' : 'visible';
+    const result = await callExplorer(
+      run.id,
+      'action',
+      {
+        action: 'expect',
+        ref: str(args.ref, 40),
+        text: str(args.text, 2000),
+        state,
+        note: str(args.note, 200),
+      },
+      90_000,
+    );
+    return withExplorerObservation(root, run, result, {
+      ok: true,
+      assertion: 'passed',
+      url: result.url,
+      snapshot: clip(result.snapshot, 9000),
+    });
   }
   if (name === 'case_browser_wait') {
     const result = await callExplorer(
@@ -524,7 +700,13 @@ async function executeTool(root, run, name, args) {
       },
       90_000,
     );
-    return { ok: true, url: result.url, snapshot: clip(result.snapshot, 9000) };
+    return withExplorerObservation(root, run, result, {
+      ok: true,
+      url: result.url,
+      snapshot: clip(result.snapshot, 9000),
+      dialogs: result.dialogs || [],
+      pages: result.pages || [],
+    });
   }
   if (name === 'case_browser_screenshot') {
     const result = await callExplorer(run.id, 'screenshot', {
@@ -536,21 +718,108 @@ async function executeTool(root, run, name, args) {
   }
   if (name === 'case_browser_console') {
     const result = await callExplorer(run.id, 'console', {});
-    return { count: result.messages?.length || 0, messages: (result.messages || []).slice(-40) };
+    const messages = (result.messages || []).slice(-40);
+    appendEvent(
+      run,
+      {
+        type: 'console',
+        title: '控制台检查',
+        detail: `${messages.length} 条消息`,
+        messageCount: messages.length,
+        warningCount: messages.filter((item) => item.type === 'warning').length,
+        errorCount: messages.filter((item) => item.type === 'error' || item.type === 'pageerror')
+          .length,
+      },
+      root,
+    );
+    return { count: messages.length, messages };
   }
   if (name === 'case_browser_network') {
     const result = await callExplorer(run.id, 'network', {});
-    return { count: result.requests?.length || 0, requests: (result.requests || []).slice(-40) };
+    const requests = (result.requests || []).slice(-40);
+    appendEvent(
+      run,
+      {
+        type: 'network',
+        title: '网络检查',
+        detail: `${requests.length} 条失败请求`,
+        requestCount: requests.length,
+      },
+      root,
+    );
+    return { count: requests.length, requests };
   }
   throw new Error(`未知工具：${name}`);
 }
 
-async function executeRun(root, run, skill, settings, signal) {
+function updateCheckpoint(run, patch = {}) {
+  const previous = run.checkpoint && typeof run.checkpoint === 'object' ? run.checkpoint : {};
+  run.checkpoint = {
+    version: 1,
+    resumeCount: Number(previous.resumeCount) || 0,
+    savedAt: now(),
+    phase: str(patch.phase || previous.phase, 60),
+    round: Number.isFinite(Number(patch.round)) ? Number(patch.round) : Number(previous.round) || 0,
+    toolCount: Number(run.progress?.toolCount) || 0,
+    lastUrl: str(patch.lastUrl || previous.lastUrl, 1000),
+    lastAction: str(patch.lastAction || previous.lastAction, 300),
+    handoffNote: str(patch.handoffNote ?? previous.handoffNote, 2000),
+    budgetState: run.budgetState || previous.budgetState || null,
+  };
+}
+
+function toolEventMeta(name, args = {}) {
+  const text = typeof args.text === 'string' ? args.text : '';
+  const value = typeof args.value === 'string' ? args.value : '';
+  return {
+    tool: name,
+    action: str(args.action, 30),
+    ref: str(args.ref, 40),
+    key: str(args.key, 40),
+    url: name === 'case_browser_open' ? str(args.url, 1000) : '',
+    state: str(args.state, 20),
+    textTemplate:
+      text.includes('${') || ['case_browser_expect', 'case_browser_wait'].includes(name)
+        ? str(text, 200)
+        : '',
+    valueTemplate: value.includes('${') ? str(value, 200) : '',
+    inputKind: text ? (text.includes('${') ? 'env' : 'literal') : '',
+  };
+}
+
+function withExplorerObservation(root, run, result, output) {
+  try {
+    const observation = saveObservation(caseExecutionRoot(root), run.id, result, {
+      runId: run.id,
+    });
+    return {
+      ...output,
+      observationId: observation.id,
+      observation,
+    };
+  } catch (error) {
+    return {
+      ...output,
+      observationError: String(error?.message || error).slice(0, 300),
+    };
+  }
+}
+
+async function executeRun(root, run, skill, settings, signal, resume = false) {
   const active = ACTIVE.get(`${root}\0${run.id}`);
   try {
+    const browserWasOpen = hasExplorer(run.id);
     run.status = 'running';
     saveRun(root, run);
-    appendEvent(run, { type: 'status', title: '开始执行', detail: run.case.title }, root);
+    appendEvent(
+      run,
+      {
+        type: 'status',
+        title: resume ? '从检查点继续' : '开始执行',
+        detail: run.case?.title || run.goal?.title || '目标驱动测试',
+      },
+      root,
+    );
     fs.mkdirSync(caseExecutionRoot(root), { recursive: true });
     if (run.target.authPath && !fs.existsSync(run.target.authPath)) {
       throw new Error('目标登录态不存在，请先填写登录态文件或完成手动登录');
@@ -566,15 +835,68 @@ async function executeRun(root, run, skill, settings, signal) {
     });
     fs.mkdirSync(shotsDir(root, run.id), { recursive: true });
     const messages = modelMessages(skill, run);
+    const finishToolName = run.kind === 'goal' ? 'finish_agent_run' : 'finish_case_execution';
     const startedAt = Date.now();
+    const budget = resume
+      ? restoreAgentBudget(run.budget || {}, run.budgetState || null, startedAt)
+      : createAgentBudget(run.budget || {}, startedAt);
+    run.budgetState = agentBudgetSnapshot(budget);
+    if (resume && run.checkpoint) {
+      const fromHandoff =
+        browserWasOpen &&
+        (run.checkpoint.phase === 'human_takeover' || Boolean(run.checkpoint.handoffNote));
+      run.checkpoint.resumeCount = (Number(run.checkpoint.resumeCount) || 0) + 1;
+      messages.push({
+        role: 'user',
+        content: `从检查点恢复（第 ${run.checkpoint.resumeCount} 次）。${
+          fromHandoff
+            ? '浏览器保持人工接管后的当前页面，不要先重新 open；直接 snapshot 核对当前状态。'
+            : '浏览器会话已重新打开，请重新 open/snapshot 核对当前页面。'
+        }上次页面：${run.checkpoint.lastUrl || run.target.url}；上次动作：${run.checkpoint.lastAction || '无'}${
+          run.checkpoint.handoffNote ? `；人工接管备注：${run.checkpoint.handoffNote}` : ''
+        }。不要假定旧 ref 或旧页面状态仍然有效。`,
+      });
+    }
+    updateCheckpoint(run, {
+      phase: resume ? 'resumed' : 'starting',
+      round: budget.rounds,
+      lastUrl: run.checkpoint?.lastUrl || run.target.url,
+    });
+    saveRun(root, run);
     let result = null;
-    for (let round = 0; round < MAX_TOOL_ROUNDS && !result; round += 1) {
+    while (!result) {
       if (signal.aborted) throw signal.reason || new Error('已停止');
+      const budgetRound = beforeAgentRound(budget);
+      if (!budgetRound.ok) {
+        result = normalizeResult({
+          status: '阻塞',
+          actualResult: budgetRound.message,
+          rationale: 'Agent 已达到配置的安全预算，停止继续尝试。',
+          blocker: budgetRound.message,
+        });
+        run.budgetState = budgetRound.snapshot;
+        appendEvent(
+          run,
+          {
+            type: 'budget',
+            title: '达到执行预算',
+            detail: budgetRound.message,
+            code: budgetRound.code,
+          },
+          root,
+        );
+        break;
+      }
+      run.budgetState = budgetRound.snapshot;
+      const round = budget.rounds - 1;
       run.progress.elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
       run.progress.label = `AI 正在执行（第 ${round + 1} 轮）`;
+      updateCheckpoint(run, { phase: 'model', round: round + 1 });
       saveRun(root, run);
       const heartbeat = setInterval(() => {
         run.progress.elapsedSeconds = Math.max(1, Math.round((Date.now() - startedAt) / 1000));
+        run.budgetState = agentBudgetSnapshot(budget);
+        updateCheckpoint(run, { phase: 'model', round: round + 1 });
         run.progress.label = `AI 正在执行（已等待 ${run.progress.elapsedSeconds} 秒）`;
         appendEvent(
           run,
@@ -593,6 +915,49 @@ async function executeRun(root, run, skill, settings, signal) {
       } finally {
         clearInterval(heartbeat);
       }
+      const usageBudget = recordAgentUsage(budget, response.usage || {});
+      run.budgetState = usageBudget.snapshot;
+      if (!usageBudget.ok) {
+        result = normalizeResult({
+          status: '阻塞',
+          actualResult: usageBudget.message,
+          rationale: '模型消耗已达到 Token 或费用预算，不再继续执行。',
+          blocker: usageBudget.message,
+        });
+        appendEvent(
+          run,
+          {
+            type: 'budget',
+            title: '达到用量预算',
+            detail: usageBudget.message,
+            code: usageBudget.code,
+          },
+          root,
+        );
+        saveRun(root, run);
+        break;
+      }
+      const deadline = checkAgentBudgetDeadline(budget);
+      run.budgetState = deadline.snapshot;
+      if (!deadline.ok) {
+        result = normalizeResult({
+          status: '阻塞',
+          actualResult: deadline.message,
+          rationale: '模型返回时已超过 Agent 时间预算，不再执行后续动作。',
+          blocker: deadline.message,
+        });
+        appendEvent(
+          run,
+          {
+            type: 'budget',
+            title: '达到时间预算',
+            detail: deadline.message,
+            code: deadline.code,
+          },
+          root,
+        );
+        break;
+      }
       const message = response.message || {};
       messages.push(message);
       const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : [];
@@ -608,14 +973,14 @@ async function executeRun(root, run, skill, settings, signal) {
           } catch {
             messages.push({
               role: 'user',
-              content: '请继续执行；完成后必须调用 finish_case_execution，不要只返回普通文本。',
+              content: `请继续执行；完成后必须调用 ${finishToolName}，不要只返回普通文本。`,
             });
             continue;
           }
         }
         messages.push({
           role: 'user',
-          content: '请继续执行，并在完成时调用 finish_case_execution。',
+          content: `请继续执行，并在完成时调用 ${finishToolName}。`,
         });
         continue;
       }
@@ -633,13 +998,34 @@ async function executeRun(root, run, skill, settings, signal) {
           });
           continue;
         }
-        if (name === 'finish_case_execution') {
+        if (name === 'finish_case_execution' || name === 'finish_agent_run') {
           result = normalizeResult(args);
           messages.push({
             role: 'tool',
             tool_call_id: str(call?.id, 200),
             content: JSON.stringify({ ok: true, accepted: true }),
           });
+          break;
+        }
+        const budgetTool = beforeAgentTool(budget, name, args);
+        run.budgetState = budgetTool.snapshot;
+        if (!budgetTool.ok) {
+          result = normalizeResult({
+            status: '阻塞',
+            actualResult: budgetTool.message,
+            rationale: 'Agent 已达到工具调用安全预算，停止重复或无界操作。',
+            blocker: budgetTool.message,
+          });
+          appendEvent(
+            run,
+            {
+              type: 'budget',
+              title: '达到工具预算',
+              detail: budgetTool.message,
+              code: budgetTool.code,
+            },
+            root,
+          );
           break;
         }
         run.progress.toolCount += 1;
@@ -650,11 +1036,29 @@ async function executeRun(root, run, skill, settings, signal) {
             title: name,
             detail: str(args.note, 300) || '执行浏览器操作',
             status: 'running',
+            callId: str(call?.id, 200),
+            ...toolEventMeta(name, args),
           },
           root,
         );
         try {
+          const previousUrl = run.checkpoint?.lastUrl || '';
           const output = await executeTool(root, run, name, args);
+          recordAgentToolSuccess(budget);
+          run.budgetState = agentBudgetSnapshot(budget);
+          if (output.assertion) {
+            appendEvent(
+              run,
+              {
+                type: 'assertion',
+                title: name,
+                detail: str(args.text, 500) || `状态：${str(args.state, 30) || 'visible'}`,
+                status: output.assertion === 'passed' ? 'passed' : 'failed',
+                ref: str(args.ref, 40),
+              },
+              root,
+            );
+          }
           if (output.snapshot) {
             const snapshot = String(output.snapshot)
               .replace(/(Bearer\s+)[A-Za-z0-9._~+\/=-]+/gi, '$1[已隐藏]')
@@ -668,6 +1072,7 @@ async function executeRun(root, run, skill, settings, signal) {
                 type: 'observation',
                 title: '页面观察证据',
                 url: output.url || '',
+                observationId: output.observationId || '',
                 detail: clip(snapshot, 12000),
               },
               root,
@@ -678,6 +1083,27 @@ async function executeRun(root, run, skill, settings, signal) {
             tool_call_id: str(call?.id, 200),
             content: JSON.stringify(output),
           });
+          const recovery = classifyRecoverySignal({
+            name,
+            output,
+            previousUrl,
+          });
+          if (recovery) {
+            appendEvent(
+              run,
+              {
+                type: 'recovery',
+                title: recovery.title,
+                detail: recovery.instruction,
+                code: recovery.code,
+              },
+              root,
+            );
+            messages.push({
+              role: 'user',
+              content: `【恢复建议】${recovery.title}：${recovery.instruction}`,
+            });
+          }
           appendEvent(
             run,
             {
@@ -685,21 +1111,94 @@ async function executeRun(root, run, skill, settings, signal) {
               title: name,
               detail: str(args.note, 300) || '已完成',
               status: 'done',
+              callId: str(call?.id, 200),
+              observationId: output.observationId || '',
+              ...toolEventMeta(name, args),
             },
             root,
           );
+          updateCheckpoint(run, {
+            phase: recovery?.requiresReobserve ? 'recovering' : 'observing',
+            lastAction: recovery ? `${name}: ${recovery.code}` : name,
+            lastUrl: output.url || run.checkpoint?.lastUrl || run.target.url,
+          });
+          saveRun(root, run);
         } catch (error) {
           const messageText = error instanceof Error ? error.message : String(error);
+          if (name === 'case_browser_expect') {
+            appendEvent(
+              run,
+              {
+                type: 'assertion',
+                title: name,
+                detail: messageText,
+                status: 'failed',
+                ref: str(args.ref, 40),
+              },
+              root,
+            );
+          }
           messages.push({
             role: 'tool',
             tool_call_id: str(call?.id, 200),
             content: JSON.stringify({ error: messageText }),
           });
+          const recovery = classifyRecoverySignal({ name, error: messageText });
+          if (recovery) {
+            appendEvent(
+              run,
+              {
+                type: 'recovery',
+                title: recovery.title,
+                detail: recovery.instruction,
+                code: recovery.code,
+              },
+              root,
+            );
+            messages.push({
+              role: 'user',
+              content: `【恢复建议】${recovery.title}：${recovery.instruction}`,
+            });
+          }
           appendEvent(
             run,
-            { type: 'tool', title: name, detail: messageText, status: 'error' },
+            {
+              type: 'tool',
+              title: name,
+              detail: messageText,
+              status: 'error',
+              callId: str(call?.id, 200),
+              ...toolEventMeta(name, args),
+            },
             root,
           );
+          updateCheckpoint(run, {
+            phase: 'recovering',
+            lastAction: `${name}: ${recovery?.code || messageText}`,
+          });
+          saveRun(root, run);
+          const errorBudget = recordAgentToolFailure(budget);
+          run.budgetState = errorBudget.snapshot;
+          if (!errorBudget.ok) {
+            result = normalizeResult({
+              status: '阻塞',
+              actualResult: errorBudget.message,
+              rationale: '连续工具失败已达到恢复预算，停止继续尝试。',
+              blocker: errorBudget.message,
+            });
+            appendEvent(
+              run,
+              {
+                type: 'budget',
+                title: '达到失败重试预算',
+                detail: errorBudget.message,
+                code: errorBudget.code,
+              },
+              root,
+            );
+            saveRun(root, run);
+            break;
+          }
         }
       }
     }
@@ -712,7 +1211,7 @@ async function executeRun(root, run, skill, settings, signal) {
       });
     }
     if (!run.result && !result.actualResult) {
-      result.actualResult = result.blocker || result.rationale || '未完成用例执行';
+      result.actualResult = result.blocker || result.rationale || '未完成执行';
     }
     run.evidenceAssessment = assessExecutionEvidence(result, run.events);
     if (result.status === '通过' && !run.evidenceAssessment.sufficient) {
@@ -734,6 +1233,44 @@ async function executeRun(root, run, skill, settings, signal) {
     );
     saveRun(root, run);
   } catch (error) {
+    const handoff = active?.handoffRequested === true;
+    if (handoff) {
+      run.status = 'awaiting_takeover';
+      run.error = '';
+      updateCheckpoint(run, { phase: 'human_takeover' });
+      if (run.events[run.events.length - 1]?.type !== 'handoff') {
+        appendEvent(
+          run,
+          {
+            type: 'handoff',
+            title: '等待人工接管',
+            detail: '浏览器保持打开，请处理后恢复任务',
+          },
+          root,
+        );
+      }
+      saveRun(root, run);
+      return;
+    }
+    const paused = active?.pauseRequested === true;
+    if (paused) {
+      run.status = 'paused';
+      run.error = '用户暂停执行';
+      updateCheckpoint(run, { phase: 'paused' });
+      if (run.events[run.events.length - 1]?.type !== 'paused') {
+        appendEvent(
+          run,
+          {
+            type: 'paused',
+            title: '执行已暂停',
+            detail: '检查点已保存，可从当前预算和最近观察继续',
+          },
+          root,
+        );
+      }
+      saveRun(root, run);
+      return;
+    }
     const aborted = signal.aborted;
     const message = aborted ? '执行已停止' : error instanceof Error ? error.message : String(error);
     run.status = aborted ? 'stopped' : 'error';
@@ -743,7 +1280,7 @@ async function executeRun(root, run, skill, settings, signal) {
       actualResult: message,
       rationale: '执行未能完成。',
       blocker: message,
-      unverified: ['全部用例步骤'],
+      unverified: ['全部执行步骤'],
     });
     appendEvent(
       run,
@@ -756,7 +1293,7 @@ async function executeRun(root, run, skill, settings, signal) {
     );
     saveRun(root, run);
   } finally {
-    if (hasExplorer(run.id)) stopExplorer(run.id);
+    if (hasExplorer(run.id) && !active?.keepExplorer) stopExplorer(run.id);
     active?.controller?.abort();
     const key = `${root}\0${run.id}`;
     for (const client of CLIENTS.get(key) || []) {
@@ -812,6 +1349,7 @@ export function startRun(root, raw) {
       authPath: authAbs,
     });
     run.idempotencyKey = idempotencyKey;
+    run.budget = normalizeBudget(raw.budget);
     run.target.allowedOrigins = (Array.isArray(raw.allowedOrigins) ? raw.allowedOrigins : [])
       .slice(0, 20)
       .map((value) => new URL(targetUrl(value)).origin);
@@ -836,14 +1374,87 @@ export function startRun(root, raw) {
     run.status = 'running';
     run.runId = run.id;
     saveRun(root, run);
-    ACTIVE.set(`${root}\0${run.id}`, { controller, run });
+    ACTIVE.set(`${root}\0${run.id}`, {
+      controller,
+      run,
+      pauseRequested: false,
+      handoffRequested: false,
+      keepExplorer: false,
+    });
     void executeRun(root, run, skillText(root), settings, controller.signal);
     return publicRun(run);
   })();
 }
 
+export function startGoalRun(root, raw) {
+  const idempotencyKey = str(raw.idempotencyKey, 120);
+  if (idempotencyKey) {
+    const existing = findRunByIdempotencyKey(root, idempotencyKey);
+    if (existing) return publicRun(loadRun(root, existing.id));
+  }
+  if (ACTIVE.size) {
+    throw Object.assign(new Error('当前空间已有 AI 任务正在执行'), { statusCode: 409 });
+  }
+  const goalInput = raw.goal;
+  const goalText = str(
+    typeof goalInput === 'string' ? goalInput : goalInput?.text || goalInput?.goal,
+    4000,
+  );
+  if (!goalText) throw Object.assign(new Error('业务目标不能为空'), { statusCode: 400 });
+  const url = targetUrl(raw.url || raw.targetUrl);
+  const authPath = str(raw.storageStatePath, 2000) || savedAuthPath(root, url) || '';
+  const authAbs = authPath ? path.resolve(authPath) : '';
+  if (authAbs && (!fs.existsSync(authAbs) || !fs.statSync(authAbs).isFile())) {
+    throw Object.assign(new Error('登录态文件不存在'), { statusCode: 400 });
+  }
+  const settings = resolveModelForSpace(root);
+  if (!settings.baseURL || !settings.apiKey || !settings.model) {
+    throw Object.assign(new Error('请先在模型设置中配置可用模型'), { statusCode: 400 });
+  }
+  const acceptanceCriteria = (
+    Array.isArray(raw.acceptanceCriteria)
+      ? raw.acceptanceCriteria
+      : Array.isArray(goalInput?.acceptanceCriteria)
+        ? goalInput.acceptanceCriteria
+        : []
+  )
+    .map((item) => str(item, 1000))
+    .filter(Boolean)
+    .slice(0, 30);
+  const goal = {
+    title: str(raw.title || goalInput?.title, 200) || goalText.slice(0, 80),
+    text: goalText,
+    acceptanceCriteria,
+  };
+  const run = emptyGoalRun({ goal, target: url, authPath: authAbs });
+  run.idempotencyKey = idempotencyKey;
+  run.budget = normalizeBudget(raw.budget);
+  run.target.allowedOrigins = (Array.isArray(raw.allowedOrigins) ? raw.allowedOrigins : [])
+    .slice(0, 20)
+    .map((value) => new URL(targetUrl(value)).origin);
+  const controller = new AbortController();
+  run.status = 'running';
+  run.runId = run.id;
+  saveRun(root, run);
+  ACTIVE.set(`${root}\0${run.id}`, {
+    controller,
+    run,
+    pauseRequested: false,
+    handoffRequested: false,
+    keepExplorer: false,
+  });
+  void executeRun(root, run, skillText(root), settings, controller.signal);
+  return publicRun(run);
+}
+
 export function getRun(root, runId) {
   return publicRun(loadRun(root, runId));
+}
+
+export function exportRunTrajectory(root, runId, raw = {}) {
+  return buildRunTrajectory(loadRun(root, runId), {
+    target: raw.target === 'python' ? 'python' : 'ts',
+  });
 }
 
 export function listExecutionRuns(root, casePath) {
@@ -854,12 +1465,109 @@ export function stopRun(root, runId) {
   const run = loadRun(root, runId);
   const active = ACTIVE.get(`${root}\0${run.id}`);
   if (!active) return publicRun(run);
+  active.pauseRequested = false;
   active.controller.abort(new Error('用户停止执行'));
   if (hasExplorer(run.id)) stopExplorer(run.id);
   run.status = 'stopped';
   run.error = '用户停止执行';
   appendEvent(run, { type: 'status', title: '执行已停止', status: 'stopped' }, root);
   saveRun(root, run);
+  return publicRun(run);
+}
+
+export function pauseRun(root, runId) {
+  const run = loadRun(root, runId);
+  if (run.status === 'paused') return publicRun(run);
+  const active = ACTIVE.get(`${root}\0${run.id}`);
+  if (!active || run.status !== 'running') {
+    throw Object.assign(new Error('当前任务不能暂停'), { statusCode: 409 });
+  }
+  active.pauseRequested = true;
+  run.status = 'paused';
+  run.error = '用户暂停执行';
+  updateCheckpoint(run, { phase: 'paused' });
+  appendEvent(
+    run,
+    {
+      type: 'paused',
+      title: '执行已暂停',
+      detail: '检查点已保存，可从当前预算和最近观察继续',
+    },
+    root,
+  );
+  saveRun(root, run);
+  active.controller.abort(new Error('用户暂停执行'));
+  if (hasExplorer(run.id)) stopExplorer(run.id);
+  return publicRun(run);
+}
+
+export function requestHumanTakeover(root, runId, raw = {}) {
+  const run = loadRun(root, runId);
+  if (run.status === 'awaiting_takeover') return publicRun(run);
+  const active = ACTIVE.get(`${root}\0${run.id}`);
+  if (!active || run.status !== 'running') {
+    throw Object.assign(new Error('当前任务不能人工接管'), { statusCode: 409 });
+  }
+  const note = str(raw.note, 2000);
+  active.handoffRequested = true;
+  active.keepExplorer = true;
+  run.status = 'awaiting_takeover';
+  run.error = '';
+  if (note) run.checkpoint = { ...(run.checkpoint || {}), handoffNote: note };
+  updateCheckpoint(run, { phase: 'human_takeover' });
+  appendEvent(
+    run,
+    {
+      type: 'handoff',
+      title: '等待人工接管',
+      detail: note || '浏览器保持打开，请在窗口内处理后恢复任务',
+    },
+    root,
+  );
+  saveRun(root, run);
+  active.controller.abort(new Error('人工接管'));
+  return publicRun(run);
+}
+
+export function resumeRun(root, runId, raw = {}) {
+  if (ACTIVE.size) {
+    throw Object.assign(new Error('当前空间已有 AI 任务正在执行'), { statusCode: 409 });
+  }
+  const run = loadRun(root, runId);
+  if (!['paused', 'interrupted', 'awaiting_takeover'].includes(run.status)) {
+    throw Object.assign(new Error('只有暂停或中断的任务可以继续'), { statusCode: 409 });
+  }
+  if (!run.checkpoint) {
+    throw Object.assign(new Error('该任务没有可用检查点，请重新执行'), { statusCode: 409 });
+  }
+  const settings = resolveModelForSpace(root);
+  if (!settings.baseURL || !settings.apiKey || !settings.model) {
+    throw Object.assign(new Error('请先在模型设置中配置可用模型'), { statusCode: 400 });
+  }
+  const controller = new AbortController();
+  const note = str(raw.note, 2000);
+  if (note) run.checkpoint.handoffNote = note;
+  run.status = 'running';
+  run.error = '';
+  run.runId = run.id;
+  appendEvent(
+    run,
+    {
+      type: 'resumed',
+      title: '继续执行',
+      detail: `从第 ${Number(run.checkpoint.resumeCount) + 1} 次恢复检查点开始`,
+    },
+    root,
+  );
+  saveRun(root, run);
+  ACTIVE.set(`${root}\0${run.id}`, {
+    controller,
+    run,
+    pauseRequested: false,
+    handoffRequested: false,
+    keepExplorer: false,
+  });
+  void executeRun(root, run, skillText(root), settings, controller.signal, true);
   return publicRun(run);
 }
 
@@ -875,6 +1583,25 @@ export async function confirmRun(root, runId, raw) {
   }
   if (!actualResult) {
     throw Object.assign(new Error('实际结果不能为空'), { statusCode: 400 });
+  }
+  if (run.kind === 'goal') {
+    run.status = 'confirmed';
+    run.confirmed = {
+      status,
+      actualResult,
+      at: now(),
+    };
+    appendEvent(
+      run,
+      {
+        type: 'applied',
+        title: '目标执行结果已确认',
+        detail: `${status} · ${actualResult.slice(0, 200)}`,
+      },
+      root,
+    );
+    saveRun(root, run);
+    return { ok: true, run: publicRun(run), applied: false };
   }
   const currentDocument = await loadCaseDocument(root, run.casePath);
   const currentCase = run.caseId
