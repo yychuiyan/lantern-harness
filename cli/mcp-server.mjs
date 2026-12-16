@@ -1377,7 +1377,9 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
             dataNote: z.string().optional(),
           })
           .optional(),
-        queueKind: z.enum(['agent_run', 'automation_batch', 'case_item', 'custom']).optional(),
+        queueKind: z
+          .enum(['agent_run', 'automation_batch', 'case_item', 'case_execution_plan', 'custom'])
+          .optional(),
         payload: z.record(z.string(), z.unknown()).optional(),
         requirements: z
           .object({

@@ -1,23 +1,25 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { startRun, getRun, stopRun, confirmRun } from './service.mjs';
+import { startQueuedRun, getRun, stopRun, confirmRun } from './service.mjs';
 import { loadCaseDocument, applyCaseExecutionResult } from './files.mjs';
 import { caseContentFingerprint, recordManualVerification } from './assets.mjs';
 import { isPluginOnInSpace } from '../plugin-prompts.mjs';
 import {
-  startAutomationProjectRun,
+  startQueuedAutomationProjectRun,
   stopAutomationProjectRun,
   readAutomationProjectRun,
 } from '../lh-uiauto.mjs';
+import { enqueueQueueTask, getQueueTask, requestQueueCancel } from '../../builtin/queue/client.mjs';
 
-const active = new Map();
 const folder = (root) => path.join(root, '.lantern', 'local', 'case-execution', 'plans');
-const key = (root, id) => `${root}\0${id}`;
 const fail = (message, statusCode = 400) => {
   throw Object.assign(new Error(message), { statusCode });
 };
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const terminalQueueStates = new Set(['succeeded', 'failed', 'blocked', 'cancelled']);
+const queueCancelled = (message) =>
+  Object.assign(new Error(message), { code: 'QUEUE_CANCELLED', statusCode: 409 });
 function file(root, id) {
   if (!/^[a-z0-9-]{36}$/.test(id || '')) fail('计划编号无效');
   return path.join(folder(root), id + '.json');
@@ -31,16 +33,26 @@ function save(root, plan) {
 function view(plan) {
   return { ...plan, storageStatePath: plan.storageStatePath ? '[local]' : '' };
 }
-function read(root, id) {
+function readStored(root, id) {
   let plan;
   try {
     plan = JSON.parse(fs.readFileSync(file(root, id), 'utf8'));
   } catch {
     fail('执行计划不存在', 404);
   }
-  if (plan.status === 'running' && !active.has(key(root, id))) {
+  return plan;
+}
+function read(root, id) {
+  const plan = readStored(root, id);
+  const task = plan.queueTaskId ? getQueueTask(root, plan.queueTaskId) : null;
+  if (
+    plan.status === 'running' &&
+    (!plan.queueTaskId || !task || terminalQueueStates.has(task.state))
+  ) {
     plan.status = 'interrupted';
-    plan.error = '服务重启导致计划中断；可显式继续未完成项，已完成证据保留';
+    plan.error = plan.queueTaskId
+      ? '队列任务已结束但计划尚未收尾；可显式继续未完成项，已完成证据保留'
+      : '旧版本进程内执行在服务重启时中断；可显式继续未完成项，已完成证据保留';
     plan.items.forEach((item) => {
       if (item.status === 'running') item.status = 'interrupted';
     });
@@ -129,15 +141,91 @@ export async function createExecutionPlan(root, raw) {
       status: 'pending',
       runId: '',
       error: '',
+      attempt: 0,
     })),
     status: 'draft',
     error: '',
+    queueTaskId: '',
+    executionVersion: 0,
+    stopAction: '',
     createdAt: new Date().toISOString(),
   };
   save(root, plan);
   return view(plan);
 }
-async function execute(root, plan, state) {
+function resourceKey(prefix, value) {
+  const text = String(value || '')
+    .trim()
+    .replace(/[\u0000-\u001f\u007f]/g, '')
+    .slice(0, 160);
+  return text ? `${prefix}:${text}` : '';
+}
+function planResources(plan) {
+  return [
+    ...new Set(
+      [
+        resourceKey('plan', plan.id),
+        resourceKey('environment', plan.environment?.name),
+        resourceKey('account', plan.environment?.role),
+        plan.engine === 'automation' ? resourceKey('project', plan.projectId) : '',
+      ].filter(Boolean),
+    ),
+  ];
+}
+function planRequirements(plan) {
+  return plan.engine === 'automation' && plan.projectId
+    ? { projects: [plan.projectId] }
+    : { browsers: ['chromium'] };
+}
+function stopRequested(root, plan) {
+  const current = readStored(root, plan.id);
+  if (Number(current.executionVersion) !== Number(plan.executionVersion)) return 'superseded';
+  return current.stopAction || '';
+}
+function saveProgress(root, plan) {
+  const current = readStored(root, plan.id);
+  if (Number(current.executionVersion) !== Number(plan.executionVersion)) return false;
+  plan.executionVersion = current.executionVersion;
+  plan.queueTaskId = current.queueTaskId;
+  plan.stopAction = current.stopAction;
+  if (['paused', 'stopped', 'interrupted', 'blocked'].includes(current.status)) {
+    plan.status = current.status;
+  }
+  for (const item of plan.items) {
+    const stored = current.items.find((entry) => entry.caseId === item.caseId);
+    if (stored?.status === 'interrupted' && item.status === 'running') {
+      item.status = 'interrupted';
+      item.error = stored.error || item.error;
+    }
+  }
+  save(root, plan);
+  return true;
+}
+function finalizeStoppedPlan(root, plan) {
+  const current = readStored(root, plan.id);
+  if (Number(current.executionVersion) !== Number(plan.executionVersion)) return current;
+  current.items.forEach((item) => {
+    if (item.status === 'running') {
+      item.status = 'interrupted';
+      item.error = '执行被中断，可显式继续未完成项';
+    }
+  });
+  if (current.status === 'running') {
+    if (current.stopAction === 'pause') {
+      current.status = 'paused';
+      current.error = '用户已暂停计划；可从检查点继续';
+    } else if (current.stopAction === 'stop') {
+      current.status = 'stopped';
+      current.error = '用户已停止计划；未完成项可显式继续';
+    } else {
+      current.status = 'interrupted';
+      current.error = '队列 Worker 已停止；重新启动 Worker 后可显式继续未完成项';
+    }
+    save(root, current);
+  }
+  return current;
+}
+async function execute(root, plan, context = {}) {
   try {
     const snapshot = await loadCaseDocument(root, plan.casePath);
     if (
@@ -153,76 +241,122 @@ async function execute(root, plan, state) {
       if (!current || caseContentFingerprint(current) !== item.fingerprint)
         fail('计划用例已变化，请重新创建计划');
     }
-    if (state.stop) {
-      plan.status = state.pause ? 'paused' : 'stopped';
-      return;
-    }
+    plan.items.forEach((item) => {
+      if (item.status === 'running') {
+        item.status = 'interrupted';
+        item.error = '上次队列执行已中断，本次从未完成项继续';
+      }
+    });
+    if (!saveProgress(root, plan)) return { cancelled: true };
+    const requestedStop = () => context.signal?.aborted || Boolean(stopRequested(root, plan));
+    const report = async (done, phase) => {
+      const total = Math.max(1, plan.items.length);
+      await context.reportProgress?.({
+        progress: Math.min(100, Math.round((Math.max(0, done) / total) * 100)),
+        phase,
+        message: `执行计划 ${plan.id}`,
+      });
+    };
+    await report(
+      plan.items.filter((item) => ['awaiting_confirmation', 'verified'].includes(item.status))
+        .length,
+      'prepare',
+    );
+    if (requestedStop()) return { cancelled: true };
     if (plan.engine === 'automation') {
+      if (plan.items.every((item) => ['awaiting_confirmation', 'verified'].includes(item.status))) {
+        plan.status = 'awaiting_confirmation';
+        saveProgress(root, plan);
+        return { cancelled: false };
+      }
       if (!isPluginOnInSpace('uiAuto', root)) fail('请开启自动化测试插件');
       const runTask = async (taskId, label) => {
-        if (state.stop) return null;
-        const result = startAutomationProjectRun(root, {
+        if (requestedStop()) return { cancelled: true };
+        const result = startQueuedAutomationProjectRun(root, {
           projectId: plan.projectId,
           taskId,
           file: plan.file,
         });
         if (result.error) fail(result.error);
-        state.externalRunId = result.run.id;
         plan.externalRunId = result.run.id;
         plan.taskRuns ||= [];
         plan.taskRuns.push({ label, runId: result.run.id, status: 'running' });
-        save(root, plan);
-        let run;
-        do {
+        saveProgress(root, plan);
+        let run = result.run;
+        while (run.status === 'running' && !requestedStop()) {
+          await sleep(250);
           run = readAutomationProjectRun(root, result.run.id);
-          plan.externalResult = {
-            id: run.id,
-            status: run.status,
-            total: run.total,
-            passed: run.passed,
-            failed: run.failed,
-            skipped: run.skipped,
-            reportUrl: run.reportUrl,
-            logUrl: run.logUrl,
-            error: run.error,
-          };
-          save(root, plan);
-          if (state.stop || run.status !== 'running') break;
-          await sleep(500);
-        } while (true);
+        }
+        if (requestedStop()) {
+          stopAutomationProjectRun(result.run.id);
+          run = readAutomationProjectRun(root, result.run.id);
+        }
+        if (run.status === 'running') {
+          stopAutomationProjectRun(result.run.id);
+        }
         plan.taskRuns[plan.taskRuns.length - 1].status = run.status;
-        state.externalRunId = '';
-        return run;
+        plan.externalResult = {
+          id: run.id,
+          status: run.status,
+          total: run.total,
+          passed: run.passed,
+          failed: run.failed,
+          skipped: run.skipped,
+          reportUrl: run.reportUrl,
+          logUrl: run.logUrl,
+          error: run.error,
+        };
+        plan.externalRunId = '';
+        saveProgress(root, plan);
+        return { cancelled: requestedStop(), run };
       };
-      let result;
+      let primary;
       try {
         if (plan.setupTaskId) {
           const setup = await runTask(plan.setupTaskId, '准备数据');
-          if (setup?.status !== 'passed') fail('准备任务未成功，主测试未执行；请查看项目日志');
+          if (setup.cancelled) return { cancelled: true };
+          if (setup.run?.status !== 'passed') fail('准备任务未成功，主测试未执行；请查看项目日志');
         }
-        result = await runTask(plan.taskId, '测试执行');
+        const result = await runTask(plan.taskId, '测试执行');
+        if (result.cancelled) return { cancelled: true };
+        primary = result.run;
       } finally {
-        const primary = plan.externalResult;
-        if (plan.cleanupTaskId && !state.stop) {
+        if (plan.cleanupTaskId && !requestedStop()) {
           const cleanup = await runTask(plan.cleanupTaskId, '清理数据');
-          if (cleanup?.status !== 'passed') plan.cleanupWarning = '清理任务未成功，请人工清理数据';
+          if (!cleanup.cancelled && cleanup.run?.status !== 'passed')
+            plan.cleanupWarning = '清理任务未成功，请人工清理数据';
         }
-        plan.externalResult = primary;
+        plan.externalResult = primary
+          ? {
+              id: primary.id,
+              status: primary.status,
+              total: primary.total,
+              passed: primary.passed,
+              failed: primary.failed,
+              skipped: primary.skipped,
+              reportUrl: primary.reportUrl,
+              logUrl: primary.logUrl,
+              error: primary.error,
+            }
+          : plan.externalResult;
+        saveProgress(root, plan);
       }
-      if (!result) {
-        plan.status = state.pause ? 'paused' : 'stopped';
-        return;
-      }
+      if (!primary) return { cancelled: requestedStop() };
       plan.items.forEach((item) => {
         item.status = 'awaiting_confirmation';
-        item.externalRunId = result.id;
+        item.externalRunId = primary.id;
+        item.error = '';
       });
       plan.note = '自动化项目汇总不等于每条业务用例通过，请核对报告后逐条手动选择结果';
-    } else
+      await report(plan.items.length, 'awaiting_confirmation');
+    } else {
+      let completed = plan.items.filter((item) =>
+        ['awaiting_confirmation', 'verified'].includes(item.status),
+      ).length;
       for (const item of plan.items.filter((item) =>
-        ['pending', 'interrupted'].includes(item.status),
+        ['pending', 'interrupted', 'running'].includes(item.status),
       )) {
-        if (state.stop) break;
+        if (requestedStop()) return { cancelled: true };
         const document = await loadCaseDocument(root, plan.casePath);
         const row = document.cases.find((row) => row.id === item.caseId);
         if (
@@ -233,77 +367,191 @@ async function execute(root, plan, state) {
           document.provenance?.baselineId !== plan.provenance?.baselineId
         )
           fail('用例内容或需求基线已变化，计划已阻塞');
-        const run = await startRun(root, {
+        item.attempt = Math.max(0, Number(item.attempt) || 0) + 1;
+        const run = await startQueuedRun(root, {
           casePath: plan.casePath,
           rowIndex: row.rowIndex,
           url: plan.url,
           storageStatePath: plan.storageStatePath,
           allowedOrigins: plan.allowedOrigins,
           environment: plan.environment,
+          idempotencyKey: `execution-plan:${plan.id}:${plan.executionVersion}:${item.caseId}:${item.attempt}`,
         });
-        state.runId = run.id;
-        if (state.stop) stopRun(root, run.id);
         item.runId = run.id;
         item.status = 'running';
-        save(root, plan);
+        item.error = '';
+        if (!saveProgress(root, plan)) return { cancelled: true };
         let latest = run;
-        while (!state.stop && latest.status === 'running') {
-          await sleep(500);
+        while (latest.status === 'running' && !requestedStop()) {
+          await sleep(250);
           latest = getRun(root, run.id);
         }
-        item.status = state.stop ? 'interrupted' : 'awaiting_confirmation';
+        if (requestedStop()) {
+          stopRun(root, run.id);
+          item.status = 'interrupted';
+          item.error = '执行被中断，可显式继续未完成项';
+          saveProgress(root, plan);
+          return { cancelled: true };
+        }
+        item.status = 'awaiting_confirmation';
         item.error = latest.error || '';
-        save(root, plan);
-        state.runId = '';
+        completed += 1;
+        if (!saveProgress(root, plan)) return { cancelled: true };
+        await report(completed, 'case_execution');
       }
-    plan.status = state.stop ? (state.pause ? 'paused' : 'stopped') : 'awaiting_confirmation';
+    }
+    plan.status = 'awaiting_confirmation';
+    saveProgress(root, plan);
+    await report(plan.items.length, 'awaiting_confirmation');
+    return { cancelled: false };
   } catch (error) {
-    plan.status = state.stop ? (state.pause ? 'paused' : 'stopped') : 'blocked';
-    plan.error = state.stop
-      ? state.pause
-        ? '用户已暂停计划；可从检查点继续'
-        : '用户已停止计划；未完成项可显式继续'
-      : error.message;
-  } finally {
-    save(root, plan);
-    active.delete(key(root, plan.id));
+    if (error?.code === 'QUEUE_CANCELLED') throw error;
+    const current = readStored(root, plan.id);
+    if (['paused', 'stopped', 'interrupted'].includes(current.status)) {
+      throw queueCancelled('执行计划已取消');
+    }
+    current.status = 'blocked';
+    current.error = error instanceof Error ? error.message : String(error);
+    save(root, current);
+    throw error;
   }
 }
+
+export async function runQueuedExecutionPlan(root, task, context = {}) {
+  const planId = String(task?.payload?.planId || '').trim();
+  const executionVersion = Number(task?.payload?.executionVersion) || 0;
+  let plan;
+  try {
+    plan = readStored(root, planId);
+  } catch (error) {
+    throw Object.assign(error, { code: 'PLAN_NOT_FOUND' });
+  }
+  if (
+    Number(plan.executionVersion) !== executionVersion ||
+    plan.status !== 'running' ||
+    plan.queueTaskId !== task.id
+  ) {
+    return {
+      state: 'blocked',
+      error: '执行计划已由新的队列任务接管或尚未进入运行态',
+      result: { planId, status: plan.status, executionVersion },
+    };
+  }
+  plan.error = '';
+  plan.note = '';
+  saveProgress(root, plan);
+  try {
+    const outcome = await execute(root, plan, context);
+    if (outcome.cancelled || stopRequested(root, plan)) {
+      if (context.signal?.aborted && context.signal?.reason?.code !== 'QUEUE_CANCELLED') {
+        throw (
+          context.signal.reason ||
+          Object.assign(new Error('队列租约已失效'), { code: 'LEASE_LOST' })
+        );
+      }
+      finalizeStoppedPlan(root, plan);
+      throw queueCancelled('执行计划已暂停、停止或被新的执行任务接管');
+    }
+    const current = readStored(root, plan.id);
+    return {
+      state: 'succeeded',
+      result: {
+        planId: plan.id,
+        status: current.status,
+        executionVersion,
+      },
+    };
+  } catch (error) {
+    if (context.signal?.aborted && context.signal?.reason?.code !== 'QUEUE_CANCELLED') {
+      throw (
+        context.signal.reason || Object.assign(new Error('队列租约已失效'), { code: 'LEASE_LOST' })
+      );
+    }
+    if (error?.code === 'QUEUE_CANCELLED' || context.signal?.reason?.code === 'QUEUE_CANCELLED') {
+      finalizeStoppedPlan(root, plan);
+      throw queueCancelled(error?.message || '执行计划已取消');
+    }
+    const current = readStored(root, plan.id);
+    current.status = 'blocked';
+    current.error = error instanceof Error ? error.message : String(error);
+    save(root, current);
+    return {
+      state: 'blocked',
+      error: current.error,
+      result: {
+        planId: plan.id,
+        status: 'blocked',
+        executionVersion,
+      },
+    };
+  }
+}
+
 export function startExecutionPlan(root, id) {
-  if (active.size) fail('已有执行计划运行中', 409);
   const plan = read(root, id);
   if (!['draft', 'interrupted', 'stopped', 'paused', 'blocked'].includes(plan.status))
     fail('此计划不可重复启动；重跑请新建计划', 409);
-  const state = { stop: false, pause: false, runId: '', externalRunId: '' };
-  active.set(key(root, id), state);
+  plan.executionVersion = Math.max(0, Number(plan.executionVersion) || 0) + 1;
   plan.status = 'running';
   plan.error = '';
+  plan.stopAction = '';
+  plan.items.forEach((item) => {
+    if (item.status === 'running') {
+      item.status = 'interrupted';
+      item.error = '准备由新的队列任务继续';
+    }
+  });
+  const queued = enqueueQueueTask(root, {
+    idempotencyKey: `execution-plan:${plan.id}:${plan.executionVersion}`,
+    kind: 'case_execution_plan',
+    projectId: plan.projectId,
+    environment: plan.environment.name,
+    role: plan.environment.role,
+    build: plan.environment.build,
+    requirements: planRequirements(plan),
+    resources: planResources(plan),
+    payload: { planId: plan.id, executionVersion: plan.executionVersion },
+  });
+  plan.queueTaskId = queued.task.id;
   save(root, plan);
-  void execute(root, plan, state);
   return view(plan);
 }
+
 export function stopExecutionPlan(root, id, options = {}) {
-  const state = active.get(key(root, id));
   const pause = options.pause === true;
   const plan = read(root, id);
-  if (state) {
-    state.stop = true;
-    state.pause = pause;
-    if (state.runId) stopRun(root, state.runId);
-    if (state.externalRunId) stopAutomationProjectRun(state.externalRunId);
-    if (plan.status === 'running') {
-      plan.status = pause ? 'paused' : 'stopped';
-      plan.error = pause ? '用户已暂停计划；可从检查点继续' : '用户已停止计划；未完成项可显式继续';
-      save(root, plan);
+  if (plan.status === 'running') {
+    plan.stopAction = pause ? 'pause' : 'stop';
+    plan.status = pause ? 'paused' : 'stopped';
+    plan.error = pause ? '用户已暂停计划；可从检查点继续' : '用户已停止计划；未完成项可显式继续';
+    plan.items.forEach((item) => {
+      if (item.status === 'running') {
+        item.status = 'interrupted';
+        item.error = plan.error;
+      }
+    });
+    save(root, plan);
+  }
+  if (plan.queueTaskId) {
+    try {
+      requestQueueCancel(root, plan.queueTaskId, pause ? 'paused' : 'stopped');
+    } catch {
+      // 队列任务已结束或已被清理时，仍继续收尾计划文件。
     }
+  }
+  if (plan.externalRunId) stopAutomationProjectRun(plan.externalRunId);
+  for (const task of plan.taskRuns || []) {
+    if (task.status === 'running') stopAutomationProjectRun(task.runId);
+  }
+  for (const item of plan.items) {
+    if (item.status === 'running' && item.runId) stopRun(root, item.runId);
   }
   return view(plan);
 }
 
 export async function verifyExecutionPlanItem(root, id, raw) {
   const plan = read(root, id);
-  if (plan.status === 'running' || active.has(key(root, id)))
-    fail('计划仍在执行，请结束或停止后验证', 409);
+  if (plan.status === 'running') fail('计划仍在执行，请结束或停止后验证', 409);
   const item = plan.items.find((item) => item.caseId === raw.caseId);
   if (!item || (!item.runId && !item.externalRunId)) fail('该用例没有本计划的执行记录', 409);
   const document = await loadCaseDocument(root, plan.casePath);

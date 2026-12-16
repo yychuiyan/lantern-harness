@@ -17,6 +17,7 @@ export const QUEUE_TASK_KINDS = Object.freeze([
   'agent_run',
   'automation_batch',
   'case_item',
+  'case_execution_plan',
   'custom',
 ]);
 

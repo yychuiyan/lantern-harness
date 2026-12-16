@@ -120,6 +120,7 @@ export function createHttpQueueTransport(options = {}) {
           workerId,
           leaseMs: claimOptions.leaseMs,
           workerTimeoutMs: claimOptions.workerTimeoutMs,
+          ...(claimOptions.kinds ? { kinds: claimOptions.kinds } : {}),
         },
       });
       return data.task || null;

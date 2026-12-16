@@ -42,7 +42,7 @@ before(async () => {
   __resetSpaceContext();
   setActiveRoot(root);
   const app = connect();
-  const plugin = lhQueuePlugin();
+  const plugin = lhQueuePlugin({ autoStart: false });
   const configure = plugin.configureServer as unknown as (target: {
     config: { root: string };
     middlewares: connect.Server;
@@ -60,6 +60,63 @@ after(async () => {
 });
 
 describe('队列 HTTP 控制面', () => {
+  it('配置允许本地 Worker 随服务自动启动，也可显式停止', async () => {
+    const autoApp = connect();
+    const autoHttp = http.createServer(autoApp);
+    const plugin = lhQueuePlugin({
+      autoStart: true,
+      maxConcurrency: 1,
+      pollIntervalMs: 25,
+      heartbeatIntervalMs: 50,
+      leaseMs: 1000,
+    });
+    const configure = plugin.configureServer as unknown as (target: {
+      config: { root: string };
+      middlewares: connect.Server;
+      httpServer: http.Server;
+    }) => void;
+    configure({ config: { root }, middlewares: autoApp, httpServer: autoHttp });
+    const deadline = Date.now() + 2000;
+    while (Date.now() < deadline) {
+      const status = await fetch(`${apiBase}/worker/local`).then((response) => response.json());
+      if (status.worker?.started) break;
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    const status = await fetch(`${apiBase}/worker/local`).then((response) => response.json());
+    assert.equal(status.worker.started, true);
+    assert.equal(status.worker.maxConcurrency, 1);
+    await post({ abortInFlight: true }, '/worker/local/stop');
+  });
+
+  it('默认本地 Worker 显式启停并可查询当前配置', async () => {
+    const stopped = await json<{
+      worker: { started: boolean; maxConcurrency: number };
+    }>('/worker/local');
+    assert.equal(stopped.status, 200);
+    assert.equal(stopped.data.worker.started, false);
+
+    const started = await post({ maxConcurrency: 3 }, '/worker/local/start');
+    assert.equal(started.status, 200);
+    const worker = (
+      started.data as {
+        worker: { started: boolean; maxConcurrency: number; workerId: string };
+      }
+    ).worker;
+    assert.equal(worker.started, true);
+    assert.equal(worker.maxConcurrency, 3);
+    assert.match(worker.workerId, /^local-/);
+
+    const status = await json<{
+      worker: { started: boolean; maxConcurrency: number };
+    }>('/worker/local');
+    assert.equal(status.data.worker.started, true);
+    assert.equal(status.data.worker.maxConcurrency, 3);
+
+    const stoppedAgain = await post({ abortInFlight: true }, '/worker/local/stop');
+    assert.equal(stoppedAgain.status, 200);
+    assert.equal((stoppedAgain.data as { worker?: { started?: boolean } }).worker?.started, false);
+  });
+
   it('支持 Worker 注册、幂等入队、领取、进度、取消和事件增量读取', async () => {
     const health = await json('/health');
     assert.equal(health.status, 200);

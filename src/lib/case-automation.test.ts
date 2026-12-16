@@ -11,8 +11,10 @@ import {
   listIterations,
   normalizeAssessments,
   refreshAutomationLinks,
+  runQueuedAutomationBatch,
   sourceDocument,
   startBatch,
+  stopBatch,
 } from '../../lh-plugins/case-automation/service.mjs';
 import { caseContentFingerprint } from '../../lh-plugins/case-execution/assets.mjs';
 import {
@@ -28,6 +30,8 @@ import { readTable, writeTableAtomic } from '../../lh-plugins/case-automation/ta
 import { emitFiles } from '../../lh-plugins/uiauto-explorer/emit-files.mjs';
 import { mergeAutomationSpecBlock } from '../../lh-plugins/uiauto-explorer/merge.mjs';
 import { uiautoStorePaths } from '../../lh-plugins/lh-uiauto.mjs';
+import { getQueueTask } from '../../builtin/queue/client.mjs';
+import { startLocalQueueWorker, stopLocalQueueWorker } from '../../lh-plugins/lh-queue.mjs';
 
 let root = '';
 
@@ -35,9 +39,17 @@ beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), 'lantern-case-automation-'));
 });
 
-afterEach(() => {
+afterEach(async () => {
+  await stopLocalQueueWorker(root, { abortInFlight: true }).catch(() => {});
   fs.rmSync(root, { recursive: true, force: true });
 });
+async function waitUntil(condition: () => boolean, label: string, timeoutMs = 4000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error(`等待超时：${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 25));
+  }
+}
 
 describe('功能用例转 UI 自动化', () => {
   it('可执行 Plan 没有角色时不会误标为可自动化', () => {
@@ -466,6 +478,315 @@ describe('功能用例转 UI 自动化', () => {
     });
     assert.equal(repeated.id, id);
     assert.equal(repeated.status, 'completed');
+  });
+
+  it('自动化批次进入持久队列，不同项目可排队，同项目使用互斥资源键', () => {
+    upsertAutomationLinks(root, [
+      {
+        automationCaseId: 'AUTO-A',
+        title: '项目 A',
+        status: 'connected',
+        projectId: 'project-a',
+        iterationFile: 'tests/iteration/a.spec.ts',
+        tag: '@a',
+      },
+      {
+        automationCaseId: 'AUTO-B',
+        title: '项目 B',
+        status: 'connected',
+        projectId: 'project-b',
+        iterationFile: 'tests/iteration/b.spec.ts',
+        tag: '@b',
+      },
+      {
+        automationCaseId: 'AUTO-C',
+        title: '项目 A 第二个批次',
+        status: 'connected',
+        projectId: 'project-a',
+        iterationFile: 'tests/iteration/c.spec.ts',
+        tag: '@c',
+      },
+    ]);
+
+    const first = startBatch(root, { automationCaseIds: ['AUTO-A'], env: 'qa' });
+    const second = startBatch(root, { automationCaseIds: ['AUTO-B'], env: 'qa' });
+    const third = startBatch(root, { automationCaseIds: ['AUTO-C'], env: 'qa' });
+    const firstTask = getQueueTask(root, first.queueTaskId);
+    const secondTask = getQueueTask(root, second.queueTaskId);
+    const thirdTask = getQueueTask(root, third.queueTaskId);
+
+    assert.equal(firstTask?.state, 'queued');
+    assert.equal(secondTask?.state, 'queued');
+    assert.equal(thirdTask?.state, 'queued');
+    assert.ok(firstTask?.resources.includes('project:project-a'));
+    assert.ok(secondTask?.resources.includes('project:project-b'));
+    assert.ok(thirdTask?.resources.includes('project:project-a'));
+    assert.ok(firstTask?.resources.includes('environment:qa'));
+    assert.equal(firstTask?.payload.batchId, first.id);
+  });
+
+  it('停止排队中的自动化批次会取消对应持久任务', () => {
+    upsertAutomationLinks(root, [
+      {
+        automationCaseId: 'AUTO-STOP',
+        title: '待停止批次',
+        status: 'connected',
+        projectId: 'project-stop',
+        iterationFile: 'tests/iteration/stop.spec.ts',
+        tag: '@stop',
+      },
+    ]);
+    const batch = startBatch(root, { automationCaseIds: ['AUTO-STOP'] });
+    const stopped = stopBatch(root, batch.id);
+    assert.equal(stopped.status, 'stopped');
+    assert.equal(getQueueTask(root, batch.queueTaskId)?.state, 'cancelled');
+    assert.equal(getBatch(root, batch.id).status, 'stopped');
+  });
+
+  it('租约失效时保留自动化批次运行态，交给回收后的新 Worker 继续', async () => {
+    upsertAutomationLinks(root, [
+      {
+        automationCaseId: 'AUTO-LEASE',
+        title: '租约恢复批次',
+        status: 'connected',
+        projectId: 'project-lease',
+        iterationFile: 'tests/iteration/lease.spec.ts',
+        tag: '@lease',
+      },
+    ]);
+    const batch = startBatch(root, { automationCaseIds: ['AUTO-LEASE'] });
+    const controller = new AbortController();
+    controller.abort(Object.assign(new Error('租约已失效'), { code: 'LEASE_LOST' }));
+    await assert.rejects(
+      () =>
+        runQueuedAutomationBatch(
+          root,
+          { id: batch.queueTaskId, payload: { batchId: batch.id, executionVersion: 1 } },
+          { signal: controller.signal },
+        ),
+      (error: { code?: string }) => error.code === 'LEASE_LOST',
+    );
+    assert.equal(getBatch(root, batch.id).status, 'running');
+  });
+
+  it('本地 Worker 从持久批次执行自动化项目并回写单条结果', async () => {
+    const projectDir = path.join(root, 'framework');
+    fs.mkdirSync(path.join(projectDir, 'tests', 'iteration'), { recursive: true });
+    fs.mkdirSync(path.join(projectDir, 'node_modules', '.bin'), { recursive: true });
+    fs.writeFileSync(
+      path.join(projectDir, 'playwright.config.ts'),
+      "export default { testDir: './tests' };\n",
+    );
+    fs.writeFileSync(path.join(projectDir, 'package.json'), '{"name":"queue-fake-ui"}');
+    fs.writeFileSync(
+      path.join(projectDir, 'tests', 'iteration', 'queue.spec.ts'),
+      '/* lantern-automation:start AUTO-QUEUE */\n/* lantern-automation:end AUTO-QUEUE */\n',
+    );
+    const runner = path.join(projectDir, 'node_modules', '.bin', 'playwright');
+    fs.writeFileSync(
+      runner,
+      [
+        '#!/usr/bin/env node',
+        "const fs = require('node:fs');",
+        'fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, JSON.stringify({',
+        "  config: { projects: [{ name: 'chromium' }] },",
+        '  stats: { duration: 12, expected: 1, unexpected: 0, skipped: 0, flaky: 0 },',
+        '  suites: [{',
+        "    title: 'queue.spec.ts', file: 'tests/iteration/queue.spec.ts',",
+        "    specs: [{ title: '创建工单', tags: ['@queue'],",
+        "      annotations: [{ type: 'com.lantern.automationCaseId', description: 'AUTO-QUEUE' }],",
+        "      ok: true, tests: [{ status: 'expected', results: [{ status: 'passed' }] }] }]",
+        '  }]',
+        '}));',
+      ].join('\n'),
+      { mode: 0o755 },
+    );
+    fs.mkdirSync(path.dirname(uiautoStorePaths(root).projectsFile), { recursive: true });
+    fs.writeFileSync(
+      uiautoStorePaths(root).projectsFile,
+      JSON.stringify({
+        version: 1,
+        projects: [
+          {
+            id: 'queue-project',
+            name: '队列模拟项目',
+            dir: projectDir,
+            framework: 'playwright',
+            roles: [],
+          },
+        ],
+        runs: [],
+      }),
+    );
+    const automationFilePath = '自动化测试用例/队列批次.md';
+    const automationAbs = path.join(root, '用例管理', automationFilePath);
+    fs.mkdirSync(path.dirname(automationAbs), { recursive: true });
+    fs.writeFileSync(
+      automationAbs,
+      [
+        '| 自动化用例编号 | 运行状态 | 实际结果 | 报告地址 |',
+        '| --- | --- | --- | --- |',
+        '| AUTO-QUEUE | 待运行 |  |  |',
+      ].join('\n'),
+    );
+    upsertAutomationLinks(root, [
+      {
+        automationCaseId: 'AUTO-QUEUE',
+        title: '创建工单',
+        status: 'connected',
+        projectId: 'queue-project',
+        iterationFile: 'tests/iteration/queue.spec.ts',
+        automationFilePath,
+        tag: '@queue',
+      },
+    ]);
+
+    const batch = startBatch(root, { automationCaseIds: ['AUTO-QUEUE'] });
+    await startLocalQueueWorker(root, {
+      maxConcurrency: 2,
+      pollIntervalMs: 25,
+      heartbeatIntervalMs: 25,
+      leaseMs: 1000,
+    });
+    await waitUntil(() => getBatch(root, batch.id).status === 'completed', '自动化批次完成');
+
+    const completed = getBatch(root, batch.id);
+    assert.equal(completed.items[0]?.status, 'passed');
+    assert.equal(readAutomationLinks(root).items[0]?.status, 'passed');
+    assert.match(readAutomationLinks(root).items[0]?.latestRunId || '', /^uar_/);
+    assert.equal(getQueueTask(root, batch.queueTaskId)?.state, 'succeeded');
+  });
+
+  it('不同自动化项目并行执行，同项目资源冲突时后续批次保持排队', async () => {
+    const reportLiteral = (id: string) =>
+      JSON.stringify({
+        config: { projects: [{ name: 'chromium' }] },
+        stats: { duration: 12, expected: 1, unexpected: 0, skipped: 0, flaky: 0 },
+        suites: [
+          {
+            title: 'parallel.spec.ts',
+            file: 'tests/iteration/parallel.spec.ts',
+            specs: [
+              {
+                title: id,
+                tags: ['@parallel'],
+                annotations: [{ type: 'com.lantern.automationCaseId', description: id }],
+                ok: true,
+                tests: [{ status: 'expected', results: [{ status: 'passed' }] }],
+              },
+            ],
+          },
+        ],
+      });
+    const makeProject = (id: string, waiting: boolean) => {
+      const dir = path.join(root, id);
+      fs.mkdirSync(path.join(dir, 'tests', 'iteration'), { recursive: true });
+      fs.mkdirSync(path.join(dir, 'node_modules', '.bin'), { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, 'playwright.config.ts'),
+        "export default { testDir: './tests' };\n",
+      );
+      fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: id }));
+      fs.writeFileSync(
+        path.join(dir, 'tests', 'iteration', 'parallel.spec.ts'),
+        '/* lantern-automation:start AUTO-PARALLEL */\n',
+      );
+      const script = waiting
+        ? [
+            '#!/usr/bin/env node',
+            "const fs = require('node:fs');",
+            "const isFollowup = process.argv.includes('@followup');",
+            'async function main() {',
+            "  while (!isFollowup && !fs.existsSync('release')) await new Promise((resolve) => setTimeout(resolve, 20));",
+            `  const payload = isFollowup ? ${JSON.stringify(
+              reportLiteral('AUTO-PARALLEL-FOLLOWUP'),
+            )} : ${JSON.stringify(reportLiteral('AUTO-PARALLEL-A'))};`,
+            '  fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, payload);',
+            '}',
+            'void main();',
+          ].join('\n')
+        : [
+            '#!/usr/bin/env node',
+            "const fs = require('node:fs');",
+            `fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, ${JSON.stringify(reportLiteral('AUTO-PARALLEL-B'))});`,
+          ].join('\n');
+      fs.writeFileSync(path.join(dir, 'node_modules', '.bin', 'playwright'), script, {
+        mode: 0o755,
+      });
+      return dir;
+    };
+    const projectA = makeProject('project-a', true);
+    const projectB = makeProject('project-b', false);
+    fs.mkdirSync(path.dirname(uiautoStorePaths(root).projectsFile), { recursive: true });
+    fs.writeFileSync(
+      uiautoStorePaths(root).projectsFile,
+      JSON.stringify({
+        version: 1,
+        projects: [
+          { id: 'project-a', name: 'A', dir: projectA, framework: 'playwright', roles: [] },
+          { id: 'project-b', name: 'B', dir: projectB, framework: 'playwright', roles: [] },
+        ],
+        runs: [],
+      }),
+    );
+    upsertAutomationLinks(root, [
+      {
+        automationCaseId: 'AUTO-PARALLEL-A',
+        title: 'A',
+        status: 'connected',
+        projectId: 'project-a',
+        iterationFile: 'tests/iteration/parallel.spec.ts',
+        tag: '@a',
+      },
+      {
+        automationCaseId: 'AUTO-PARALLEL-B',
+        title: 'B',
+        status: 'connected',
+        projectId: 'project-b',
+        iterationFile: 'tests/iteration/parallel.spec.ts',
+        tag: '@b',
+      },
+      {
+        automationCaseId: 'AUTO-PARALLEL-FOLLOWUP',
+        title: 'A 后续批次',
+        status: 'connected',
+        projectId: 'project-a',
+        iterationFile: 'tests/iteration/parallel.spec.ts',
+        tag: '@followup',
+      },
+    ]);
+
+    const first = startBatch(root, { automationCaseIds: ['AUTO-PARALLEL-A'] });
+    const second = startBatch(root, { automationCaseIds: ['AUTO-PARALLEL-B'] });
+    const third = startBatch(root, { automationCaseIds: ['AUTO-PARALLEL-FOLLOWUP'] });
+    await startLocalQueueWorker(root, {
+      maxConcurrency: 2,
+      pollIntervalMs: 25,
+      heartbeatIntervalMs: 25,
+      leaseMs: 1000,
+    });
+    await waitUntil(
+      () =>
+        Boolean(getBatch(root, first.id).activeRunId) &&
+        Boolean(getBatch(root, second.id).activeRunId),
+      '两个不同项目开始执行',
+    );
+
+    assert.equal(getQueueTask(root, third.queueTaskId)?.state, 'queued');
+    assert.equal(getBatch(root, third.id).activeRunId, '');
+    fs.writeFileSync(path.join(projectA, 'release'), 'release');
+    await waitUntil(
+      () => getBatch(root, third.id).status === 'completed',
+      '同项目后续批次在资源释放后完成',
+      6000,
+    );
+    await waitUntil(
+      () =>
+        getBatch(root, first.id).status === 'completed' &&
+        getBatch(root, second.id).status === 'completed',
+      '并行批次完成',
+      6000,
+    );
   });
 
   it('同一来源可拆多条原子用例，只写入明确勾选的条目，手动项不进入自动化文件', async () => {

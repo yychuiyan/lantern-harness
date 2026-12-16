@@ -30,6 +30,9 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.features.jobEvidenceResources, true);
     assert.equal(manifest.features.queueJobs, true);
     assert.equal(manifest.features.durableTaskQueue, true);
+    assert.equal(manifest.features.queueExecutionPlans, true);
+    assert.equal(manifest.features.queueAutomationBatches, true);
+    assert.equal(manifest.features.localQueueWorker, true);
     assert.equal(manifest.features.dataOracle, true);
     assert.equal(manifest.features.oracleFixtures, true);
     assert.equal(manifest.features.runFixtureCleanup, true);

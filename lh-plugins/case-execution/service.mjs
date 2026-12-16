@@ -1525,13 +1525,13 @@ function skillText(root) {
   );
 }
 
-export function startRun(root, raw) {
+function startRunInternal(root, raw, executionPolicy = {}) {
   const idempotencyKey = str(raw.idempotencyKey, 120);
   if (idempotencyKey) {
     const existing = findRunByIdempotencyKey(root, idempotencyKey);
     if (existing) return publicRun(loadRun(root, existing.id));
   }
-  if (ACTIVE.size) {
+  if (!executionPolicy.queueManaged && ACTIVE.size) {
     throw Object.assign(new Error('当前空间已有用例正在执行'), { statusCode: 409 });
   }
   const casePath = str(raw.casePath, 1000);
@@ -1545,7 +1545,7 @@ export function startRun(root, raw) {
     throw Object.assign(new Error('登录态文件不存在'), { statusCode: 400 });
   return (async () => {
     const document = await loadCaseDocument(root, casePath);
-    if (ACTIVE.size)
+    if (!executionPolicy.queueManaged && ACTIVE.size)
       throw Object.assign(new Error('已有用例正在执行，请等待结束'), { statusCode: 409 });
     if (!document.executable) {
       throw Object.assign(new Error(document.executionIssue), {
@@ -1754,6 +1754,14 @@ export function startGoalRun(root, raw) {
   });
   void executeRun(root, run, skill, settings, controller.signal);
   return publicRun(run);
+}
+
+export function startRun(root, raw) {
+  return startRunInternal(root, raw);
+}
+
+export function startQueuedRun(root, raw) {
+  return startRunInternal(root, raw, { queueManaged: true });
 }
 
 export function getRun(root, runId) {

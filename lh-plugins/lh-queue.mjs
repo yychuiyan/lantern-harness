@@ -1,10 +1,103 @@
 import { getDataRoot } from '../builtin/session/space-context.mjs';
 import { QUEUE_API, queueContractSummary } from '../builtin/queue/contracts.mjs';
+import { createLocalQueueRuntime } from '../builtin/queue/local-runtime.mjs';
 import { openQueueStore } from '../builtin/queue/store.mjs';
+import { runQueuedExecutionPlan } from './case-execution/plans.mjs';
+import { runQueuedAutomationBatch } from './case-automation/service.mjs';
 
 export { QUEUE_API };
 
 const MAX_BODY_BYTES = 512 * 1024;
+const LOCAL_RUNTIMES = new Map();
+const DEFAULT_LOCAL_CONCURRENCY = 2;
+
+function workerCapabilities(input = {}) {
+  return {
+    browsers: input.browsers || ['*'],
+    os: input.os || process.platform,
+    projects: input.projects || ['*'],
+    credentials: input.credentials || ['*'],
+    tags: input.tags || ['local-worker'],
+  };
+}
+function localWorkerOptions(input = {}) {
+  const maxConcurrency = Math.max(
+    1,
+    Math.min(
+      64,
+      Number(input.maxConcurrency || process.env.LANTERN_QUEUE_WORKER_CONCURRENCY) ||
+        DEFAULT_LOCAL_CONCURRENCY,
+    ),
+  );
+  return {
+    workerId: String(input.workerId || '').trim(),
+    maxConcurrency,
+    capabilities: workerCapabilities(input.capabilities),
+    pollIntervalMs: Number(input.pollIntervalMs) || 100,
+    leaseMs: Number(input.leaseMs) || 30_000,
+    heartbeatIntervalMs: Number(input.heartbeatIntervalMs) || 500,
+  };
+}
+function localWorkerHandlers(root) {
+  return {
+    case_execution_plan: (task, context) => runQueuedExecutionPlan(root, task, context),
+    automation_batch: (task, context) => runQueuedAutomationBatch(root, task, context),
+  };
+}
+function stoppedWorkerStatus(root) {
+  return {
+    version: 1,
+    root,
+    workerId: '',
+    started: false,
+    running: false,
+    maxConcurrency: 0,
+    inFlight: [],
+  };
+}
+
+export function getLocalQueueWorkerStatus(root = getDataRoot()) {
+  return LOCAL_RUNTIMES.get(root)?.status() || stoppedWorkerStatus(root);
+}
+
+export async function startLocalQueueWorker(root = getDataRoot(), input = {}) {
+  const existing = LOCAL_RUNTIMES.get(root);
+  if (existing) return existing.start();
+  const options = localWorkerOptions(input);
+  const runtime = createLocalQueueRuntime({
+    root,
+    workerId: options.workerId || undefined,
+    maxConcurrency: options.maxConcurrency,
+    capabilities: options.capabilities,
+    pollIntervalMs: options.pollIntervalMs,
+    leaseMs: options.leaseMs,
+    heartbeatIntervalMs: options.heartbeatIntervalMs,
+    handlers: localWorkerHandlers(root),
+  });
+  LOCAL_RUNTIMES.set(root, runtime);
+  try {
+    return await runtime.start();
+  } catch (error) {
+    LOCAL_RUNTIMES.delete(root);
+    throw error;
+  }
+}
+
+export async function stopLocalQueueWorker(root = getDataRoot(), options = {}) {
+  const runtime = LOCAL_RUNTIMES.get(root);
+  if (!runtime) return stoppedWorkerStatus(root);
+  try {
+    return await runtime.stop(options);
+  } finally {
+    LOCAL_RUNTIMES.delete(root);
+  }
+}
+
+export async function stopAllLocalQueueWorkers(options = { abortInFlight: true }) {
+  const runtimes = [...LOCAL_RUNTIMES.values()];
+  LOCAL_RUNTIMES.clear();
+  await Promise.allSettled(runtimes.map((runtime) => runtime.stop(options)));
+}
 
 function sendJson(res, status, body) {
   res.statusCode = status;
@@ -79,10 +172,22 @@ function requireTask(store, taskId) {
   return task;
 }
 
-export function lhQueuePlugin() {
+export function lhQueuePlugin(options = {}) {
+  const configuredAutoStart = String(process.env.LANTERN_QUEUE_WORKER_AUTOSTART || '').trim();
+  const envAutoStart = configuredAutoStart
+    ? !/^(0|false|no|off)$/i.test(configuredAutoStart)
+    : true;
+  const autoStart = options.autoStart ?? envAutoStart;
+  const autoStartOptions = localWorkerOptions(options);
   return {
     name: 'lh-queue',
     configureServer(server) {
+      if (autoStart) {
+        void startLocalQueueWorker(getDataRoot(), autoStartOptions).catch(() => {});
+      }
+      server.httpServer?.once('close', () => {
+        void stopAllLocalQueueWorkers({ abortInFlight: true });
+      });
       server.middlewares.use(async (req, res, next) => {
         const parsed = new URL(req.url || '/', 'http://127.0.0.1');
         if (parsed.pathname !== QUEUE_API && !parsed.pathname.startsWith(`${QUEUE_API}/`)) {
@@ -115,6 +220,28 @@ export function lhQueuePlugin() {
 
           if (method === 'GET' && tail === '/workers') {
             return sendJson(res, 200, { ok: true, workers: store.listWorkers() });
+          }
+          if (method === 'GET' && tail === '/worker/local') {
+            return sendJson(res, 200, {
+              ok: true,
+              worker: getLocalQueueWorkerStatus(getDataRoot()),
+            });
+          }
+          if (method === 'POST' && tail === '/worker/local/start') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, {
+              ok: true,
+              worker: await startLocalQueueWorker(getDataRoot(), body),
+            });
+          }
+          if (method === 'POST' && tail === '/worker/local/stop') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, {
+              ok: true,
+              worker: await stopLocalQueueWorker(getDataRoot(), {
+                abortInFlight: body.abortInFlight !== false,
+              }),
+            });
           }
           if (method === 'GET' && /^\/workers\/[^/]+$/.test(tail)) {
             const workerId = decodePathPart(tail.slice('/workers/'.length));
@@ -227,6 +354,7 @@ export function lhQueuePlugin() {
               task: store.claimNext(body.workerId, {
                 leaseMs: numberParam(body.leaseMs, undefined, 1000, 10 * 60_000),
                 workerTimeoutMs: numberParam(body.workerTimeoutMs, undefined, 1000, 5 * 60_000),
+                ...(Array.isArray(body.kinds) ? { kinds: body.kinds } : {}),
               }),
             });
           }

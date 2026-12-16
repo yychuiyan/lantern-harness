@@ -22,7 +22,9 @@ import {
 } from '../../lh-plugins/case-execution/files.mjs';
 import {
   createExecutionPlan,
+  runQueuedExecutionPlan,
   startExecutionPlan,
+  stopExecutionPlan,
   getExecutionPlan,
   verifyExecutionPlanItem,
 } from '../../lh-plugins/case-execution/plans.mjs';
@@ -37,6 +39,8 @@ import {
   resolveContentRoot,
 } from '../../builtin/session/space-layout.mjs';
 import { __resetSpaceContext, setActiveRoot } from '../../builtin/session/space-context.mjs';
+import { startLocalQueueWorker, stopLocalQueueWorker } from '../../lh-plugins/lh-queue.mjs';
+import { getQueueTask } from '../../builtin/queue/client.mjs';
 
 let root = '';
 const analysis = {
@@ -87,10 +91,18 @@ beforeEach(() => {
   put(reqAnalysisStorePath(root), { version: 1, docs: [analysis] });
   ensurePluginPrompt('功能测试用例提示词.md', '# 功能测试用例\n读取需求并编写真实用例', root);
 });
-afterEach(() => {
+afterEach(async () => {
+  await stopLocalQueueWorker(root, { abortInFlight: true }).catch(() => {});
   __resetSpaceContext();
   fs.rmSync(root, { recursive: true, force: true });
 });
+async function waitUntil(condition: () => boolean, label: string, timeoutMs = 2000) {
+  const deadline = Date.now() + timeoutMs;
+  while (!condition()) {
+    if (Date.now() >= deadline) throw new Error(`等待超时：${label}`);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+}
 async function generate(format = 'csv') {
   const context = await caseDesignContext(root, { analysisId: analysis.id });
   return saveCaseDesign(root, {
@@ -329,7 +341,12 @@ describe('需求、用例与人工验收', () => {
       expectedFileHash: document.fileHash,
     });
     startExecutionPlan(root, plan.id);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await startLocalQueueWorker(root, {
+      pollIntervalMs: 25,
+      heartbeatIntervalMs: 25,
+      leaseMs: 1000,
+    });
+    await waitUntil(() => getExecutionPlan(root, plan.id).status === 'blocked', '计划阻塞');
     assert.match(getExecutionPlan(root, plan.id).error, /基线已变化/);
   });
 
@@ -350,6 +367,100 @@ describe('需求、用例与人工验收', () => {
     const second = await createExecutionPlan(root, input);
     assert.equal(second.id, first.id);
     assert.equal(second.status, 'draft');
+  });
+
+  it('不同执行计划可同时排队，持久任务携带环境、角色和构建信息', async () => {
+    const saved = await generate();
+    const document = await loadCaseDocument(root, saved.path);
+    const create = (name: string, role: string) =>
+      createExecutionPlan(root, {
+        casePath: saved.path,
+        expectedFileHash: document.fileHash,
+        caseIds: [document.cases[0].id],
+        engine: 'automation',
+        projectId: `${name}-project`,
+        file: 'test_api.py',
+        environment: { name, role, build: 'v1' },
+      });
+    const first = await create('集成', 'buyer');
+    const second = await create('预发', 'seller');
+
+    const startedFirst = startExecutionPlan(root, first.id);
+    const startedSecond = startExecutionPlan(root, second.id);
+    const firstTask = getQueueTask(root, startedFirst.queueTaskId);
+    const secondTask = getQueueTask(root, startedSecond.queueTaskId);
+
+    assert.equal(firstTask?.kind, 'case_execution_plan');
+    assert.equal(secondTask?.kind, 'case_execution_plan');
+    assert.equal(firstTask?.state, 'queued');
+    assert.equal(secondTask?.state, 'queued');
+    assert.equal(firstTask?.environment, '集成');
+    assert.equal(firstTask?.role, 'buyer');
+    assert.equal(firstTask?.build, 'v1');
+    assert.ok(firstTask?.resources.includes('environment:集成'));
+    assert.ok(firstTask?.resources.includes('account:buyer'));
+    assert.ok(firstTask?.resources.includes('project:集成-project'));
+    assert.deepEqual(firstTask?.payload, {
+      planId: first.id,
+      executionVersion: 1,
+    });
+  });
+
+  it('停止排队中的执行计划会取消队列任务，再次启动使用新的执行版本', async () => {
+    const saved = await generate();
+    const document = await loadCaseDocument(root, saved.path);
+    const plan = await createExecutionPlan(root, {
+      casePath: saved.path,
+      expectedFileHash: document.fileHash,
+      caseIds: [document.cases[0].id],
+      engine: 'automation',
+      projectId: 'queued-project',
+      file: 'test_api.py',
+      environment: { name: '测试', build: 'v1' },
+    });
+    const first = startExecutionPlan(root, plan.id);
+    const firstTaskId = first.queueTaskId;
+    const stopped = stopExecutionPlan(root, plan.id, { pause: true });
+    assert.equal(stopped.status, 'paused');
+    assert.equal(getQueueTask(root, firstTaskId)?.state, 'cancelled');
+
+    const second = startExecutionPlan(root, plan.id);
+    assert.notEqual(second.queueTaskId, firstTaskId);
+    assert.equal(getQueueTask(root, second.queueTaskId)?.state, 'queued');
+    assert.deepEqual(getQueueTask(root, second.queueTaskId)?.payload, {
+      planId: plan.id,
+      executionVersion: 2,
+    });
+  });
+
+  it('租约失效时保留执行计划运行态，交给回收后的新 Worker 继续', async () => {
+    const saved = await generate();
+    const document = await loadCaseDocument(root, saved.path);
+    const plan = await createExecutionPlan(root, {
+      casePath: saved.path,
+      expectedFileHash: document.fileHash,
+      caseIds: [document.cases[0].id],
+      engine: 'automation',
+      projectId: 'lease-project',
+      file: 'test_api.py',
+      environment: { name: '测试', build: 'v1' },
+    });
+    const started = startExecutionPlan(root, plan.id);
+    const controller = new AbortController();
+    controller.abort(Object.assign(new Error('租约已失效'), { code: 'LEASE_LOST' }));
+    await assert.rejects(
+      () =>
+        runQueuedExecutionPlan(
+          root,
+          {
+            id: started.queueTaskId,
+            payload: { planId: plan.id, executionVersion: 1 },
+          },
+          { signal: controller.signal },
+        ),
+      (error: { code?: string }) => error.code === 'LEASE_LOST',
+    );
+    assert.equal(getExecutionPlan(root, plan.id).status, 'running');
   });
 
   it('同分析版本重新关联源文件后，环境筛选不能恢复旧通过', async () => {
@@ -464,7 +575,12 @@ describe('需求、用例与人工验收', () => {
     });
     assert.equal(plan.status, 'draft');
     startExecutionPlan(root, plan.id);
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await startLocalQueueWorker(root, {
+      pollIntervalMs: 25,
+      heartbeatIntervalMs: 25,
+      leaseMs: 1000,
+    });
+    await waitUntil(() => getExecutionPlan(root, plan.id).status === 'blocked', '计划阻塞');
     assert.equal(getExecutionPlan(root, plan.id).status, 'blocked');
     assert.equal((await loadCaseDocument(root, saved.path)).cases[0].status, '待验证');
   });

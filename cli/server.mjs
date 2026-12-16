@@ -19,7 +19,7 @@ import { lhResourcesPlugin } from '../lh-plugins/lh-resources.mjs';
 import { lhAttachPlugin } from '../lh-plugins/lh-attach.mjs';
 import { lhMcpPlugin } from '../lh-plugins/lh-mcp.mjs';
 import { lhOraclePlugin } from '../lh-plugins/lh-oracle.mjs';
-import { lhQueuePlugin } from '../lh-plugins/lh-queue.mjs';
+import { lhQueuePlugin, stopAllLocalQueueWorkers } from '../lh-plugins/lh-queue.mjs';
 import { lhTodosPlugin } from '../lh-plugins/lh-todos.mjs';
 import { lhTasksPlugin } from '../lh-plugins/lh-tasks.mjs';
 import { lhPmPlugin } from '../lh-plugins/lh-pm.mjs';
@@ -162,6 +162,9 @@ export function startLocalServer(opts) {
   });
 
   const server = http.createServer(app);
+  server.once('close', () => {
+    void stopAllLocalQueueWorkers({ abortInFlight: true });
+  });
 
   return new Promise((resolve, reject) => {
     server.once('error', reject);

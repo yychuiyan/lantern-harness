@@ -145,7 +145,7 @@
 - `automation_batch`：传入 `automationCaseIds` 和可选环境。
 - `agent_run`：传入 `goal`、`url` 和可选 `acceptanceCriteria` 启动目标驱动 Agent；也可传入 `casePath`、`rowIndex`、`url` 执行单条已有用例。两种入口都可设置登录态、允许来源、网络模拟规则、关联夹具和预算。
 - `queue_batch`：传入 `casePath`、`expectedFileHash`、`caseIds`、`environment`，以及可选引擎、项目、测试任务、准备 / 清理任务和目标文件。
-- `queue_task`：传入 `queueKind / payload / requirements / resources / priority / maxAttempts` 等队列参数，映射为 `job_task_*`；MCP 支持 `get / events / wait / cancel`，当前不支持 `pause / resume`。
+- `queue_task`：传入 `queueKind / payload / requirements / resources / priority / maxAttempts` 等队列参数，映射为 `job_task_*`；`queueKind` 支持 `agent_run / automation_batch / case_item / case_execution_plan / custom`。MCP 支持 `get / events / wait / cancel`，当前不支持 `pause / resume`；通用任务需要显式启动与类型 / 能力匹配的 Worker。
 
 `lantern_job_get` 返回统一状态、序号、预算和资源绑定；`lantern_job_events` 按 `afterSeq` 增量读取事件；`lantern_job_wait` 只做本轮便捷轮询，不代表任务生命周期依赖 MCP 连接。`lantern_job_cancel` 会请求对应执行器停止。Agent 预算可限制 `maxRounds / maxTools / maxElapsedMs / maxRepeatedActions / maxTokens / maxToolErrors / maxEstimatedCost`，费用估算可配置 `inputCostPerMillion / outputCostPerMillion`；达到限制会记录 `run.budget` 事件并返回阻塞结果，不会继续尝试。
 
@@ -159,17 +159,21 @@
 
 `lantern_job_evidence` 返回统一证据引用：`agent_run` 可列出执行截图、真实存在的 trace 和运行记录，`automation_batch` 可列出逐用例报告、日志、trace 和批次记录，`queue_batch` 可列出已完成用例的运行记录及计划报告 / 日志。`lantern_job_evidence_read` 对文本支持 `offset / maxBytes`，截图以 MCP 图片内容返回并限制 8MB；只允许读取当前 Lantern 服务 `/__tb_*` 范围内的资源。`lantern_job_bundle` 汇总当前 Job、增量事件和证据引用，生成带 SHA-256 的版本化 Run Bundle；它不内嵌大文件，具体内容仍按需读取。没有真实 URI 的 trace 不会凭空出现在清单中。
 
-## 持久队列基础（首轮）
+## 持久队列与本地 Worker
 
 `/__tb_queue` 提供持久化任务控制面：Worker 注册与心跳、幂等入队、按状态 / 类型 / 项目 / 环境 / Worker 查询、事件增量读取、原子领取、进度上报、租约续期、完成、取消与取消确认、释放和过期租约回收。任务、Worker、租约和事件保存在当前空间 `.lantern/local/queue/` 的 SQLite 数据库中。
 
-Store 与 HTTP 两种传输共用同一任务协议。Worker 支持最大并发、能力匹配、按资源键互斥、优先级、尝试次数、取消传播和失败收尾，并在启动时回收过期租约。Worker 必须确认取消，运行中状态不会因“取消已请求”而提前报告为成功或取消完成。
+Store 与 HTTP 两种传输共用同一任务协议。Worker 支持最大并发、能力匹配、按任务类型领取、按显式资源键互斥、优先级、尝试次数、取消传播和失败收尾，并在启动时回收过期租约。Worker 只领取自己已注册执行器的任务类型，不会误领其他通用 `queue_task`；Worker 必须确认取消，运行中状态不会因“取消已请求”而提前报告为成功或取消完成。
 
 写请求要求来自当前 Lantern 页面或本地 Worker 的同源调用。任务载荷拒绝看起来像密码、Token、Cookie 或私钥的明文字段；统一 Job 摘要只返回任务类型、项目、环境、角色、进度、阶段、尝试次数、Worker 和取消标记，不展开敏感载荷。
 
 `queue_task` 使用 `job_task_*` 映射到统一 Job 生命周期；MCP 通过现有 `lantern_job_submit / get / events / wait / cancel` 管理。`cancelling` 在统一 Job 中映射为 `running`，并保留 `resource.status` 与 `cancelRequested`。当前 `queue_task` 不支持 `pause / resume` 或人工接管。
 
-当前边界：本版只提供持久队列 Store、HTTP、Worker、传输和统一 Job 基础能力。现有 Case Execution Plan 与自动化批次尚未接入持久队列；分片、失败子集重跑、定时 / API / CI 触发、批次比较汇总和默认本地 Worker 随服务自动启动均未实现。
+Case Execution Plan 与自动化批次已经接入同一队列。计划启动会创建 `case_execution_plan` 持久任务，批次创建 `automation_batch` 持久任务；停止排队任务时直接取消，执行中任务先确认运行进程停止再确认取消。计划项与批次项保留检查点，Worker 领取过期租约后可从未完成项继续，已经等待人工确认的结果不会因重启丢失。自动化项目使用 `project:<id>`，计划与批次使用 `environment:<name>`、`account:<role>` 等公开标识作为互斥资源，凭证值不进入任务载荷。
+
+本地 Worker 默认随 `lantern web` 或 `pnpm dev` 自动启动，默认并发 2。设置 `LANTERN_QUEUE_WORKER_AUTOSTART=0` 可关闭自动启动，`LANTERN_QUEUE_WORKER_CONCURRENCY=4` 可调整初始并发。还可通过 `GET /__tb_queue/worker/local` 查询状态，通过 `POST /__tb_queue/worker/local/start` / `stop` 显式控制；启动请求可传 `maxConcurrency`，停止请求可传 `abortInFlight`。切换数据空间后，可对新空间再调用一次启动接口。面板直接触发的旧式自动化运行继续使用原有并发保护，队列托管运行则由 Worker 并发与资源键控制。
+
+当前边界：分片、失败子集重跑、定时 / API / CI 触发和批次比较汇总尚未实现；本版先完成单机本地 Worker、持久恢复和资源隔离，远程 Worker 继续复用同一协议。
 
 ## Run Manifest 与离线证据包
 

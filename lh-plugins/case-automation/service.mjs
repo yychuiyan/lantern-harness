@@ -8,11 +8,12 @@ import { readPluginPrompt } from '../plugin-prompts.mjs';
 import {
   detectProject,
   readAutomationProjectRun,
-  startAutomationProjectRun,
+  startQueuedAutomationProjectRun,
   stopAutomationProjectRun,
   uiautoCachePaths,
   uiautoStorePaths,
 } from '../lh-uiauto.mjs';
+import { enqueueQueueTask, getQueueTask, requestQueueCancel } from '../../builtin/queue/client.mjs';
 import {
   detectEmitLayout,
   findGeneratedSessionByAutomationCaseId,
@@ -43,7 +44,6 @@ import {
   automationSummaryForCase,
 } from './store.mjs';
 
-const ACTIVE_BATCHES = new Map();
 export const AUTOMATION_HEADERS = [
   '用例类型',
   '自动化用例编号',
@@ -74,6 +74,9 @@ const DECISIONS = new Set(['automatable', 'needs_manual', 'not_automatable']);
 const SCOPE_ACTIONS = new Set(['keep', 'move_to_api', 'move_to_perf', 'retire']);
 const STABILITY_MODES = new Set(['stable', 'relationship', 'exploratory']);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const terminalQueueStates = new Set(['succeeded', 'failed', 'blocked', 'cancelled']);
+const queueCancelled = (message) =>
+  Object.assign(new Error(message), { code: 'QUEUE_CANCELLED', statusCode: 409 });
 
 const fail = (message, statusCode = 400) => {
   throw Object.assign(new Error(message), { statusCode });
@@ -1110,9 +1113,44 @@ export function refreshAutomationLinks(root, document) {
   return refreshed;
 }
 
-async function executeBatch(root, batch) {
-  batch.status = 'running';
+function batchResources(root, batch) {
+  const projects = [
+    ...new Set(
+      batch.automationCaseIds
+        .map((id) => findLink(root, id)?.projectId)
+        .filter(Boolean)
+        .map((id) => `project:${String(id).trim().slice(0, 160)}`),
+    ),
+  ];
+  return [
+    ...new Set([
+      batch.env ? `environment:${String(batch.env).trim().slice(0, 160)}` : '',
+      ...projects,
+    ]),
+  ].filter(Boolean);
+}
+function stopRequested(root, batch) {
+  const current = readBatch(root, batch.id);
+  if (!current || Number(current.executionVersion) !== Number(batch.executionVersion))
+    return 'superseded';
+  return current.stopRequested || current.stop ? 'stop' : '';
+}
+function saveProgress(root, batch) {
+  const current = readBatch(root, batch.id);
+  if (!current || Number(current.executionVersion) !== Number(batch.executionVersion)) return false;
+  batch.executionVersion = current.executionVersion;
+  batch.queueTaskId = current.queueTaskId;
+  batch.stopRequested = Boolean(current.stopRequested);
+  batch.stop = Boolean(current.stop);
+  if (['stopped', 'interrupted', 'error'].includes(current.status)) batch.status = current.status;
   writeBatch(root, batch);
+  return true;
+}
+
+async function executeBatch(root, batch, context = {}) {
+  batch.status = 'running';
+  if (!saveProgress(root, batch)) return { interrupted: true };
+  const requestedStop = () => context.signal?.aborted || Boolean(stopRequested(root, batch));
   const documents = new Map();
   for (const id of batch.automationCaseIds) {
     const link = findLink(root, id);
@@ -1123,32 +1161,38 @@ async function executeBatch(root, batch) {
     if (document) refreshAutomationLinks(root, document);
   }
   for (const id of batch.automationCaseIds) {
-    if (batch.stop) break;
+    if (requestedStop()) break;
     let link = findLink(root, id);
-    const item = { automationCaseId: id, status: 'running' };
-    batch.items.push(item);
-    writeBatch(root, batch);
+    let item = [...batch.items].reverse().find((entry) => entry.automationCaseId === id);
+    if (item && item.status !== 'running') continue;
+    if (!item) {
+      item = { automationCaseId: id, status: 'running' };
+      batch.items.push(item);
+    }
+    item.status = 'running';
+    item.error = '';
+    if (!saveProgress(root, batch)) break;
     if (!link) {
       item.status = 'failed';
       item.error = '自动化关联不存在';
-      writeBatch(root, batch);
+      saveProgress(root, batch);
       continue;
     }
     if (link.status === 'stale') {
       item.status = 'failed';
       item.error = '自动化用例已过期';
-      writeBatch(root, batch);
+      saveProgress(root, batch);
       continue;
     }
     if (!link.iterationFile) {
       item.status = 'failed';
       item.error = '缺少 iteration 文件绑定';
-      writeBatch(root, batch);
+      saveProgress(root, batch);
       continue;
     }
     link = { ...link, status: 'running' };
     upsertAutomationLinks(root, [link]);
-    const started = startAutomationProjectRun(root, {
+    const started = startQueuedAutomationProjectRun(root, {
       projectId: link.projectId,
       taskId: 'full',
       file: link.iterationFile,
@@ -1161,21 +1205,21 @@ async function executeBatch(root, batch) {
       ]);
       item.status = 'failed';
       item.error = started.error;
-      writeBatch(root, batch);
+      saveProgress(root, batch);
       continue;
     }
     batch.activeRunId = started.run.id;
     item.runId = started.run.id;
-    writeBatch(root, batch);
+    saveProgress(root, batch);
     let run = started.run;
-    while (!batch.stop && run.status === 'running') {
-      await sleep(500);
+    while (!requestedStop() && run.status === 'running') {
+      await sleep(250);
       run = readAutomationProjectRun(root, started.run.id);
     }
-    if (batch.stop) {
+    if (requestedStop()) {
       stopAutomationProjectRun(started.run.id);
       item.status = 'failed';
-      item.error = '用户已停止运行';
+      item.error = stopRequested(root, batch) === 'stop' ? '用户已停止运行' : '队列 Worker 已中断';
     } else {
       const status = runStatus(link, run);
       const tests = Array.isArray(run.tests) ? run.tests : [];
@@ -1240,29 +1284,119 @@ async function executeBatch(root, batch) {
       item.error = link.error || errors[0] || '';
     }
     batch.activeRunId = '';
-    writeBatch(root, batch);
+    saveProgress(root, batch);
+    if (requestedStop()) break;
   }
   await syncPassedSources(root, [
     ...new Set(
       batch.automationCaseIds.map((id) => findLink(root, id)?.source?.casePath).filter(Boolean),
     ),
   ]);
-  batch.status = batch.stop ? 'stopped' : 'completed';
-  writeBatch(root, batch);
-  ACTIVE_BATCHES.delete(batch.id);
+  if (context.signal?.aborted && context.signal?.reason?.code !== 'QUEUE_CANCELLED') {
+    return { stopped: false, interrupted: true, leaseLost: true };
+  }
+  const writtenStop = requestedStop() ? stopRequested(root, batch) : '';
+  const stopReason = writtenStop || (context.signal?.aborted ? 'signal' : '');
+  if (stopReason === 'stop') {
+    batch.status = 'stopped';
+    batch.error = '用户已停止运行';
+  } else if (stopReason) {
+    batch.status = 'interrupted';
+    batch.error = '队列 Worker 已中断；可重新发起批次';
+  } else {
+    batch.status = 'completed';
+    batch.error = '';
+  }
+  saveProgress(root, batch);
+  return {
+    stopped: stopReason === 'stop',
+    interrupted: Boolean(stopReason),
+  };
+}
+
+export async function runQueuedAutomationBatch(root, task, context = {}) {
+  const batchId = String(task?.payload?.batchId || '').trim();
+  const executionVersion = Number(task?.payload?.executionVersion) || 0;
+  const batch = readBatch(root, batchId);
+  if (!batch) throw Object.assign(new Error('运行批次不存在'), { code: 'BATCH_NOT_FOUND' });
+  if (
+    Number(batch.executionVersion) !== executionVersion ||
+    !['pending', 'running'].includes(batch.status) ||
+    (batch.queueTaskId && batch.queueTaskId !== task.id)
+  ) {
+    return {
+      state: 'blocked',
+      error: '自动化批次已由新的队列任务接管或尚未进入可执行状态',
+      result: { batchId, status: batch.status, executionVersion },
+    };
+  }
+  batch.status = 'running';
+  batch.error = '';
+  saveProgress(root, batch);
+  try {
+    const outcome = await executeBatch(root, batch, context);
+    if (outcome.leaseLost) {
+      throw (
+        context.signal?.reason || Object.assign(new Error('队列租约已失效'), { code: 'LEASE_LOST' })
+      );
+    }
+    if (outcome.interrupted || context.signal?.aborted) {
+      const current = readBatch(root, batchId);
+      if (current && ['pending', 'running'].includes(current.status)) {
+        current.status = 'interrupted';
+        current.error = '队列 Worker 已中断；可重新发起批次';
+        writeBatch(root, current);
+      }
+      throw queueCancelled('自动化批次已停止或中断');
+    }
+    return {
+      state: 'succeeded',
+      result: { batchId, executionVersion, status: readBatch(root, batchId)?.status || '' },
+    };
+  } catch (error) {
+    if (context.signal?.aborted && context.signal?.reason?.code !== 'QUEUE_CANCELLED') {
+      throw (
+        context.signal.reason || Object.assign(new Error('队列租约已失效'), { code: 'LEASE_LOST' })
+      );
+    }
+    if (error?.code === 'QUEUE_CANCELLED' || context.signal?.reason?.code === 'QUEUE_CANCELLED') {
+      const current = readBatch(root, batchId);
+      if (current && ['pending', 'running'].includes(current.status)) {
+        current.status = current.stopRequested || current.stop ? 'stopped' : 'interrupted';
+        current.error =
+          current.status === 'stopped' ? '用户已停止运行' : '队列 Worker 已中断；可重新发起批次';
+        writeBatch(root, current);
+      }
+      throw queueCancelled(error?.message || '自动化批次已取消');
+    }
+    const current = readBatch(root, batchId);
+    if (current) {
+      current.status = current.stopRequested || current.stop ? 'stopped' : 'error';
+      current.error =
+        error instanceof Error ? error.message : String(error || '自动化批次执行失败');
+      writeBatch(root, current);
+      if (current.activeRunId) stopAutomationProjectRun(current.activeRunId);
+      current.activeRunId = '';
+      writeBatch(root, current);
+    }
+    return { state: 'failed', error: String(error?.message || error), result: { batchId } };
+  }
 }
 
 export function startBatch(root, raw) {
-  const ids = (Array.isArray(raw.automationCaseIds) ? raw.automationCaseIds : [])
-    .map(String)
-    .filter(Boolean);
+  const ids = [
+    ...new Set(
+      (Array.isArray(raw.automationCaseIds) ? raw.automationCaseIds : [])
+        .map(String)
+        .filter(Boolean),
+    ),
+  ];
   if (!ids.length) fail('请选择要运行的自动化用例');
   const idempotencyKey = clean(raw.idempotencyKey, 120);
   if (idempotencyKey) {
     const existing = listBatches(root).find((batch) => batch.idempotencyKey === idempotencyKey);
     if (existing) return getBatch(root, existing.id);
   }
-  if (ACTIVE_BATCHES.size) fail('已有自动化用例正在运行', 409);
   const links = ids.map((id) => findLink(root, id));
   if (links.some((item) => !item)) fail('存在无效的自动化用例');
   const flowOnly = links.find((item) => item?.caseKind !== 'flow' && item?.flowOnly === true);
@@ -1278,35 +1412,77 @@ export function startBatch(root, raw) {
     automationCaseIds: ids,
     items: [],
     stop: false,
+    stopRequested: false,
     activeRunId: '',
+    queueTaskId: '',
+    executionVersion: 1,
   };
-  ACTIVE_BATCHES.set(batch.id, batch);
   writeBatch(root, batch);
-  void executeBatch(root, batch).catch((error) => {
+  try {
+    const queued = enqueueQueueTask(root, {
+      idempotencyKey: `automation-batch:${batch.id}:1`,
+      kind: 'automation_batch',
+      environment: batch.env,
+      requirements: {
+        projects: [...new Set(links.map((link) => link.projectId).filter(Boolean))],
+      },
+      resources: batchResources(root, batch),
+      payload: { batchId: batch.id, executionVersion: 1 },
+    });
+    batch.queueTaskId = queued.task.id;
+    writeBatch(root, batch);
+  } catch (error) {
     batch.status = 'error';
     batch.error = error instanceof Error ? error.message : String(error);
     writeBatch(root, batch);
-    if (batch.activeRunId) stopAutomationProjectRun(batch.activeRunId);
-    ACTIVE_BATCHES.delete(batch.id);
-  });
+    throw error;
+  }
   return batch;
 }
 
 export function stopBatch(root, id) {
-  const batch = ACTIVE_BATCHES.get(id) || readBatch(root, id);
+  const batch = readBatch(root, id);
   if (!batch) fail('运行批次不存在', 404);
+  if (['pending', 'running'].includes(batch.status)) {
+    batch.status = 'stopped';
+    batch.error = '用户已停止运行';
+  }
+  batch.stopRequested = true;
   batch.stop = true;
-  if (batch.activeRunId) stopAutomationProjectRun(batch.activeRunId);
   writeBatch(root, batch);
+  if (batch.queueTaskId) {
+    try {
+      requestQueueCancel(root, batch.queueTaskId, 'stopped');
+    } catch {
+      // 任务已结束时只更新批次本身。
+    }
+  }
+  if (batch.activeRunId) stopAutomationProjectRun(batch.activeRunId);
   return batch;
 }
 
 export function getBatch(root, id) {
   const batch = readBatch(root, id);
   if (!batch) fail('运行批次不存在', 404);
-  if (['pending', 'running'].includes(batch.status) && !ACTIVE_BATCHES.has(id)) {
-    batch.status = 'interrupted';
-    batch.error = '本地服务已重启，原自动化运行已中断；可重新发起';
+  if (['pending', 'running'].includes(batch.status)) {
+    const task = batch.queueTaskId ? getQueueTask(root, batch.queueTaskId) : null;
+    if (!batch.queueTaskId) {
+      batch.status = 'interrupted';
+      batch.error = '旧版本进程内批次因服务已重启而中断；可重新发起';
+      writeBatch(root, batch);
+    } else if (!task || terminalQueueStates.has(task.state)) {
+      if (task?.state === 'succeeded') {
+        batch.status = 'completed';
+        batch.error = '';
+      } else if (task?.state === 'cancelled' && (batch.stopRequested || batch.stop)) {
+        batch.status = 'stopped';
+        batch.error = '用户已停止运行';
+      } else {
+        batch.status =
+          task?.state === 'failed' || task?.state === 'blocked' ? 'error' : 'interrupted';
+        batch.error = task?.lastError || '队列任务已结束；可重新发起批次';
+      }
+    }
     writeBatch(root, batch);
   }
   return batch;

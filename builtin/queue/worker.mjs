@@ -46,6 +46,12 @@ export function createQueueWorker(options = {}) {
   if (!workerId) throw new Error('队列 Worker 缺少 workerId');
 
   const handlers = options.handlers || {};
+  const supportedKinds =
+    typeof handlers['*'] === 'function'
+      ? null
+      : Object.entries(handlers)
+          .filter(([, handler]) => typeof handler === 'function')
+          .map(([kind]) => kind);
   const maxConcurrency = Math.max(
     1,
     Math.min(64, Number(options.maxConcurrency) || DEFAULT_MAX_CONCURRENCY),
@@ -212,6 +218,7 @@ export function createQueueWorker(options = {}) {
         const task = await transport.claimNext(workerId, {
           leaseMs,
           workerTimeoutMs,
+          ...(supportedKinds ? { kinds: supportedKinds } : {}),
         });
         if (!task) break;
         launch(task);

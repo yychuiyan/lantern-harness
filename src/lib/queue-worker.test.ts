@@ -12,6 +12,7 @@ import {
   createStoreQueueTransport,
 } from '../../builtin/queue/transports.mjs';
 import { createQueueWorker } from '../../builtin/queue/worker.mjs';
+import { createLocalQueueRuntime } from '../../builtin/queue/local-runtime.mjs';
 import { __resetSpaceContext, setActiveRoot } from '../../builtin/session/space-context.mjs';
 import { lhQueuePlugin, QUEUE_API } from '../../lh-plugins/lh-queue.mjs';
 
@@ -184,6 +185,31 @@ describe('持久队列本地 Worker', () => {
     assert.ok(store.listEvents(task.id).some((event) => event.type === 'task.cancel_requested'));
   });
 
+  it('Worker 只领取已注册执行器的任务类型，不误领其他通用任务', async () => {
+    const store = openQueueStore(root);
+    stores.push(store);
+    const custom = enqueue(store, 'leave-custom', { priority: 20 });
+    const planned = enqueue(store, 'take-plan', {
+      kind: 'case_execution_plan',
+      priority: 10,
+      payload: { planId: 'plan-1' },
+    });
+    const worker = createQueueWorker({
+      transport: createStoreQueueTransport(store),
+      workerId: 'worker-kinds',
+      maxConcurrency: 1,
+      pollIntervalMs: 25,
+      handlers: {
+        case_execution_plan: async () => ({ result: { planned: true } }),
+      },
+    });
+    workers.push(worker);
+
+    await worker.start();
+    await waitUntil(() => store.getTask(planned.id)?.state === 'succeeded', '已注册类型完成');
+    assert.equal(store.getTask(custom.id)?.state, 'queued');
+  });
+
   it('启动时回收过期租约，HTTP Worker 使用同一协议完成远程任务', async () => {
     const localStore = openQueueStore(root);
     stores.push(localStore);
@@ -191,7 +217,7 @@ describe('持久队列本地 Worker', () => {
     setActiveRoot(root);
 
     const app = connect();
-    const plugin = lhQueuePlugin();
+    const plugin = lhQueuePlugin({ autoStart: false });
     const configure = plugin.configureServer as unknown as (target: {
       config: { root: string };
       middlewares: connect.Server;
@@ -248,5 +274,41 @@ describe('持久队列本地 Worker', () => {
       await fetch(`http://127.0.0.1:${address.port}${QUEUE_API}/overview`)
     ).json();
     assert.equal(overview.overview.counts.succeeded, 1);
+  });
+
+  it('本地运行时停止期间任务保持排队，重新启动后从同一 SQLite Store 继续执行', async () => {
+    const store = openQueueStore(root);
+    stores.push(store);
+    const handled: string[] = [];
+    const runtime = () =>
+      createLocalQueueRuntime({
+        root,
+        maxConcurrency: 1,
+        pollIntervalMs: 25,
+        leaseMs: 1000,
+        heartbeatIntervalMs: 50,
+        handlers: {
+          custom: async (task: { id: string }) => {
+            handled.push(task.id);
+            return { result: { handled: task.id } };
+          },
+        },
+      });
+
+    const firstRuntime = runtime();
+    await Promise.all([firstRuntime.start(), firstRuntime.start()]);
+    const firstTask = enqueue(store, 'runtime-before-stop');
+    await waitUntil(() => store.getTask(firstTask.id)?.state === 'succeeded', '首轮任务完成');
+    await firstRuntime.stop();
+
+    const pending = enqueue(store, 'runtime-while-stopped');
+    assert.equal(store.getTask(pending.id)?.state, 'queued');
+    const restarted = runtime();
+    await restarted.start();
+    await waitUntil(() => store.getTask(pending.id)?.state === 'succeeded', '重启后积压完成');
+    await restarted.stop();
+
+    assert.deepEqual(handled, [firstTask.id, pending.id]);
+    assert.deepEqual(store.getTask(pending.id)?.result, { handled: pending.id });
   });
 });

@@ -436,12 +436,20 @@ export function openQueueStore(root, options = {}) {
         .prepare(`SELECT resources FROM tasks WHERE state IN ('running', 'cancelling')`)
         .all();
       const lockedResources = new Set(running.flatMap((row) => parseJson(row.resources, [])));
+      const requestedKinds =
+        claimOptions.kinds === undefined
+          ? null
+          : [...new Set((claimOptions.kinds || []).map((kind) => String(kind || '')))].filter(
+              (kind) => QUEUE_TASK_KINDS.includes(kind),
+            );
+      if (requestedKinds && requestedKinds.length === 0) return null;
       const candidates = db
         .prepare(
           `SELECT * FROM tasks WHERE state = 'queued'
+           ${requestedKinds ? `AND kind IN (${requestedKinds.map(() => '?').join(', ')})` : ''}
            ORDER BY priority DESC, created_at ASC LIMIT 500`,
         )
-        .all();
+        .all(...(requestedKinds || []));
       const chosen = candidates.find((row) => {
         const requirements = parseJson(row.requirements, {});
         if (!workerMatchesTask(capabilities, requirements)) return false;

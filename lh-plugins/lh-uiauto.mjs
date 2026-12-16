@@ -2153,7 +2153,7 @@ function runView(run) {
   };
 }
 
-function startRun(root, body) {
+function startRun(root, body, executionPolicy = {}) {
   const store = readStoreForWrite(root);
   const projectId = text(body?.projectId, 64);
   const project = findProject(store, projectId);
@@ -2177,7 +2177,7 @@ function startRun(root, body) {
       return { error: '该项目已有运行中的任务，请等待结束或先停止', status: 409 };
     }
   }
-  if (RUNNING.size >= MAX_CONCURRENT_RUNS) {
+  if (!executionPolicy.queueManaged && RUNNING.size >= MAX_CONCURRENT_RUNS) {
     return { error: `全局最多同时运行 ${MAX_CONCURRENT_RUNS} 个项目，请稍后再试`, status: 409 };
   }
 
@@ -5665,7 +5665,13 @@ export function lhUiautoPlugin() {
 }
 
 // In-process bridge: preserve the originating space while an execution plan runs.
-export { startRun as startAutomationProjectRun, stopRun as stopAutomationProjectRun };
+export function startAutomationProjectRun(root, body) {
+  return startRun(root, body);
+}
+export function startQueuedAutomationProjectRun(root, body) {
+  return startRun(root, body, { queueManaged: true });
+}
+export { stopRun as stopAutomationProjectRun };
 export function readAutomationProjectRun(root, id) {
   const run = findRun(readStore(root).store, id);
   if (!run) throw new Error('自动化执行记录不存在');
