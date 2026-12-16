@@ -199,6 +199,16 @@ function listRuns(root, casePath = '') {
     .map((run) => publicRun(loadRun(root, run.id)));
 }
 
+function findRunByIdempotencyKey(root, key) {
+  if (!key || !fs.existsSync(runsDir(root))) return null;
+  for (const name of fs.readdirSync(runsDir(root))) {
+    if (!name.endsWith('.json')) continue;
+    const run = readJson(path.join(runsDir(root), name), null);
+    if (run?.idempotencyKey === key) return run;
+  }
+  return null;
+}
+
 function shotsDir(root, runId) {
   return path.join(caseExecutionRoot(root), 'shots', runId);
 }
@@ -765,6 +775,11 @@ function skillText(root) {
 }
 
 export function startRun(root, raw) {
+  const idempotencyKey = str(raw.idempotencyKey, 120);
+  if (idempotencyKey) {
+    const existing = findRunByIdempotencyKey(root, idempotencyKey);
+    if (existing) return publicRun(loadRun(root, existing.id));
+  }
   if (ACTIVE.size) {
     throw Object.assign(new Error('当前空间已有用例正在执行'), { statusCode: 409 });
   }
@@ -796,6 +811,7 @@ export function startRun(root, raw) {
       target: url,
       authPath: authAbs,
     });
+    run.idempotencyKey = idempotencyKey;
     run.target.allowedOrigins = (Array.isArray(raw.allowedOrigins) ? raw.allowedOrigins : [])
       .slice(0, 20)
       .map((value) => new URL(targetUrl(value)).origin);

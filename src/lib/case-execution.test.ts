@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 
 import { normalizeCaseExecutionStatus, summarizeCaseExecution } from './case-execution';
+import { startRun } from '../../lh-plugins/case-execution/service.mjs';
 
 describe('用例执行统计口径', () => {
   it('兼容 P/F 等历史状态', () => {
@@ -46,5 +50,45 @@ describe('用例执行统计口径', () => {
       skipped: 0,
       executionRate: 0,
     });
+  });
+});
+
+describe('AI 用例执行 Job 幂等', () => {
+  it('相同幂等键重复启动会返回原执行记录', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lh-case-job-'));
+    try {
+      const id = '00000000-0000-4000-8000-000000000010';
+      const dir = path.join(root, '.lantern', 'local', 'case-execution', 'runs');
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(
+        path.join(dir, `${id}.json`),
+        JSON.stringify({
+          version: 1,
+          id,
+          runId: id,
+          idempotencyKey: 'agent:key:1',
+          casePath: '用例管理/示例.xlsx',
+          rowIndex: 0,
+          target: { url: 'https://example.test', authPath: '' },
+          status: 'confirmed',
+          seq: 2,
+          events: [],
+          result: { status: '通过' },
+          createdAt: '2026-12-16T14:00:00.000Z',
+          updatedAt: '2026-12-16T14:01:00.000Z',
+        }),
+      );
+      const repeated = startRun(root, {
+        idempotencyKey: 'agent:key:1',
+        casePath: '用例管理/其他.xlsx',
+        rowIndex: 9,
+        url: 'https://example.test',
+      });
+      assert.equal(repeated.id, id);
+      assert.equal(repeated.status, 'confirmed');
+      assert.equal(repeated.casePath, '用例管理/示例.xlsx');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

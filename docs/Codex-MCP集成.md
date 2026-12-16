@@ -4,9 +4,12 @@
 
 协议本身不限定 Codex。任何支持 stdio MCP 的客户端、模型或编排器都可以调用同一组工具；下文的 Codex 配置、审批和示例是当前最常见的接入方式。
 
+当前传输策略以本地 `stdio` 为一等入口。远程 Codex / CI 若直接连接 HTTP，还缺少服务认证、执行器租约、跨机证据下载和撤销机制，因此暂不开放 Streamable HTTP；已经提交的 Lantern 任务不依赖 stdio 连接持续存活。
+
 ## 能做什么
 
 - 发现并调用当前空间已连接的外接 MCP（包括腾讯文档），复用 Lantern 连接、凭据和远端权限
+- 查询 MCP 版本、稳定能力域、功能开关以及自动化、观测、截图和 Job 契约版本
 - 查看当前数据空间与可用技能
 - 加载需求分析、原文结构和测试点技能
 - 将 Codex 收到的需求文档导入 `需求文档库`
@@ -24,6 +27,8 @@
 - 将功能用例评估和拆分为自动化用例，绑定 iteration 并生成 UI Plan
 - 通过受控浏览器探索定位器、预览和试跑脚本，再合并到项目 iteration 文件
 - 正式运行自动化批次、轮询结果、停止运行和返回报告
+- 通过统一 Job 提交、观察、等待、暂停恢复或取消自动化批次、单条 AI 用例和多用例执行计划
+- 按任务索引真实存在的截图、报告、日志、trace 和运行记录，生成可校验的 Run Bundle 清单
 - 返回 `analysisId`、产物路径和 Lantern 页面链接
 
 首版采用“Codex 推理、Lantern 持久化”的委托分析模式：Codex 读取 Lantern 技能正文和需求内容后生成结构化结果，再由 Lantern 校验、编号和落盘。
@@ -32,77 +37,98 @@
 
 ## 工具清单
 
-| 工具                                                                         | 用途                                        | 写入       |
-| ---------------------------------------------------------------------------- | ------------------------------------------- | ---------- |
-| `lantern_mcp_tools` / `lantern_mcp_call`                                     | 发现并复用当前空间外接 MCP 工具             | 调用可写   |
-| `lantern_status` / `lantern_space_list`                                      | 检查服务和活动空间                          | 否         |
-| `lantern_requirement_prepare`                                                | 启用需求链路插件、补种并迁移技能            | 是         |
-| `lantern_skill_list` / `lantern_skill_load` / `lantern_skill_validate`       | 查看启用技能、加载规则、校验输出            | 否         |
-| `lantern_requirement_list` / `lantern_requirement_sources`                   | 浏览需求文档和可分析来源                    | 否         |
-| `lantern_requirement_import`                                                 | 将本地需求文档导入 Lantern                  | 是         |
-| `lantern_requirement_context`                                                | 读取来源正文、分析规则和输出契约            | 否         |
-| `lantern_requirement_analysis_list`                                          | 列出已有分析、来源、状态和版本              | 否         |
-| `lantern_requirement_analysis_get`                                           | 读取最新分析及 `revision`                   | 否         |
-| `lantern_requirement_analysis_save`                                          | 新建分析或完整保存拆解结果                  | 是         |
-| `lantern_requirement_analysis_delete`                                        | 批量删除需求分析记录                        | 是         |
-| `lantern_requirement_story_patch`                                            | 增量修改一条用户故事                        | 是         |
-| `lantern_requirement_story_delete`                                           | 删除一条故事并清理关联测试点                | 是         |
-| `lantern_requirement_review_context`                                         | 读取故事、来源正文和审查规则                | 否         |
-| `lantern_requirement_review_save`                                            | 保存故事审查结果                            | 是         |
-| `lantern_testpoints_context`                                                 | 读取故事、测试点规则和输出契约              | 否         |
-| `lantern_testpoints_save`                                                    | 保存测试点报告                              | 是         |
-| `lantern_requirement_breakdown_list`                                         | 浏览和过滤本地需求拆解 XMind                | 否         |
-| `lantern_requirement_breakdown_get`                                          | 读取拆解条目和最新 XMind 内容               | 否         |
-| `lantern_requirement_breakdown_import`                                       | 导入 Codex 可访问的本地 XMind               | 是         |
-| `lantern_requirement_breakdown_backfill_candidates`                          | 查找可补录且未入库的历史分析                | 否         |
-| `lantern_requirement_breakdown_record_analysis`                              | 从历史需求分析生成并补录 XMind              | 是         |
-| `lantern_requirement_breakdown_retry`                                        | 重新生成缺失的自动 XMind                    | 是         |
-| `lantern_requirement_breakdown_update`                                       | 修改显示标题或备注并同步文件名              | 是         |
-| `lantern_requirement_breakdown_open`                                         | 用系统默认程序打开本地 XMind                | 否         |
-| `lantern_requirement_breakdown_delete`                                       | 删除条目并把文件移入系统废纸篓              | 是         |
-| `lantern_business_map_list` / `lantern_business_map_get`                     | 查看业务系统、目录、功能和流程              | 否         |
-| `lantern_business_login_status`                                              | 查看登录方式、密码和登录态状态              | 否         |
-| `lantern_business_login_start` / `complete` / `cancel`                       | 使用已保存配置验证、完成或取消登录          | 是         |
-| `lantern_business_material_list` / `upload` / `delete`                       | 管理业务地图本地识别资料                    | 是         |
-| `lantern_business_system_save` / `lantern_business_system_delete`            | 新建、修改、删除业务系统                    | 是         |
-| `lantern_business_directory_save` / `lantern_business_directory_delete`      | 新建、修改、删除功能目录                    | 是         |
-| `lantern_business_tree_move`                                                 | 移动目录或功能并调整同级顺序                | 是         |
-| `lantern_business_function_save` / `lantern_business_function_delete`        | 新建、修改、删除业务功能                    | 是         |
-| `lantern_business_flow_save` / `lantern_business_flow_delete`                | 新建、修改、删除业务流程                    | 是         |
-| `lantern_business_assistant_get` / `wait` / `context`                        | 查看会话、等待结果或读取调用方兜底上下文    | 否         |
-| `lantern_business_assistant_send`                                            | 启动目录或流程识别                          | 是         |
-| `lantern_business_assistant_stop` / `lantern_business_assistant_reset`       | 停止或重置 AI 会话                          | 是         |
-| `lantern_business_assistant_apply`                                           | 应用等待确认的目录 / 流程草案               | 是         |
-| `lantern_case_execution_files` / `lantern_case_execution_cases`              | 列出用例文件、执行列和单条明细              | 否         |
-| `lantern_case_execution_login_start` / `complete`                            | 打开登录页并由用户完成手动登录              | 是         |
-| `lantern_case_execution_start`                                               | 启动单条用例 AI 浏览器执行                  | 是         |
-| `lantern_case_execution_get` / `wait`                                        | 读取进度、日志和待确认结果                  | 否         |
-| `lantern_case_execution_stop`                                                | 停止当前单条执行并保留证据                  | 是         |
-| `lantern_case_execution_apply`                                               | 人工确认后写回已有执行列                    | 是         |
-| `lantern_case_execution_sync_stats`                                          | 预览或明确同步到用例执行统计                | 是         |
-| `lantern_case_blindspot_context`                                             | 读取场景补全条目、文件哈希和补全状态        | 否         |
-| `lantern_case_blindspot_save`                                                | 按文件哈希保存模型探测到的补全候选          | 是         |
-| `lantern_case_blindspot_draft` / `apply`                                     | 预览并确认写回场景补全                      | 是         |
-| `lantern_test_report_context`                                                | 读取真实用例、统计、执行记录与报告缺口      | 否         |
-| `lantern_test_report_draft` / `apply`                                        | 校验报告草稿并原子写入目标报告              | 是         |
-| `lantern_memory_suggestion_context`                                          | 读取 Lantern 记忆建议和 revision            | 否         |
-| `lantern_memory_suggestion_draft` / `apply`                                  | 预览并批量采纳或拒绝 Lantern 记忆建议       | 是         |
-| `lantern_case_generation_setup`                                              | 显示类型、需求、故事、测试点和上下文配置    | 否         |
-| `lantern_case_generation_context` / `validate` / `save`                      | 按类型生成、校验并保存用例文件              | 保存为是   |
-| `lantern_uiauto_projects` / `project_mount` / `project_update`               | 查看、挂载或配置现有 UI 自动化项目          | 写为是     |
-| `lantern_uiauto_project_scaffold_preview` / `scaffold_create`                | 预览或生成 UI 自动化项目骨架                | 创建为是   |
-| `lantern_uiauto_project_setup_start` / `get` / `stop`                        | 安装项目依赖并读取安装进度                  | 是         |
-| `lantern_case_automation_cases` / `iterations` / `status`                    | 读取功能用例、iteration 和自动化状态        | 否         |
-| `lantern_case_automation_assess` / `apply`                                   | 评估功能用例并应用自动化用例与 UI Plan      | 是         |
-| `lantern_case_automation_flows` / `flow_preview`                             | 读取或预览冒烟 / 回归流程、检查点和地图补丁 | 否         |
-| `lantern_case_automation_flow_create`                                        | 写入流程、iteration 脚本和业务地图补充      | 是         |
-| `lantern_case_automation_run` / `run_get` / `run_wait` / `run_stop`          | 正式运行、等待和停止自动化批次              | 运行写为是 |
-| `lantern_uiauto_agent_session_get` / `open` / `snapshot` / `action` / `wait` | 读取会话并探索目标系统                      | 操作为是   |
-| `lantern_uiauto_agent_screenshot`                                            | 截图并在明确授权时向视觉模型返回 PNG 证据   | 否         |
-| `lantern_uiauto_agent_observations` / `observation` / `observation_diff`     | 按 ID、运行、步骤读取或比较落盘页面观测     | 否         |
-| `lantern_uiauto_agent_observation_delete`                                    | 删除明确点名的历史观测                      | 是         |
-| `lantern_uiauto_agent_probe` / `save` / `emit` / `verify` / `write`          | 绑定定位器、预览、试跑并写入项目            | 写为是     |
-| `lantern_uiauto_agent_close`                                                 | 关闭探索浏览器并保留会话                    | 是         |
+| 工具                                                                         | 用途                                        | 写入        |
+| ---------------------------------------------------------------------------- | ------------------------------------------- | ----------- |
+| `lantern_mcp_tools` / `lantern_mcp_call`                                     | 发现并复用当前空间外接 MCP 工具             | 调用可写    |
+| `lantern_capabilities`                                                       | 查询版本、能力域、功能开关和契约版本        | 否          |
+| `lantern_job_submit` / `get` / `events` / `wait` / `cancel`                  | 提交、观察和取消统一异步 Job                | 提交/取消是 |
+| `lantern_job_pause` / `resume`                                               | 暂停或恢复支持挂起的队列计划                | 是          |
+| `lantern_job_evidence` / `lantern_job_evidence_read`                         | 索引并读取任务截图、报告、日志和运行记录    | 否          |
+| `lantern_job_bundle`                                                         | 汇总 Job、事件和证据引用为 Run Bundle       | 否          |
+| `lantern_status` / `lantern_space_list`                                      | 检查服务和活动空间                          | 否          |
+| `lantern_requirement_prepare`                                                | 启用需求链路插件、补种并迁移技能            | 是          |
+| `lantern_skill_list` / `lantern_skill_load` / `lantern_skill_validate`       | 查看启用技能、加载规则、校验输出            | 否          |
+| `lantern_requirement_list` / `lantern_requirement_sources`                   | 浏览需求文档和可分析来源                    | 否          |
+| `lantern_requirement_import`                                                 | 将本地需求文档导入 Lantern                  | 是          |
+| `lantern_requirement_context`                                                | 读取来源正文、分析规则和输出契约            | 否          |
+| `lantern_requirement_analysis_list`                                          | 列出已有分析、来源、状态和版本              | 否          |
+| `lantern_requirement_analysis_get`                                           | 读取最新分析及 `revision`                   | 否          |
+| `lantern_requirement_analysis_save`                                          | 新建分析或完整保存拆解结果                  | 是          |
+| `lantern_requirement_analysis_delete`                                        | 批量删除需求分析记录                        | 是          |
+| `lantern_requirement_story_patch`                                            | 增量修改一条用户故事                        | 是          |
+| `lantern_requirement_story_delete`                                           | 删除一条故事并清理关联测试点                | 是          |
+| `lantern_requirement_review_context`                                         | 读取故事、来源正文和审查规则                | 否          |
+| `lantern_requirement_review_save`                                            | 保存故事审查结果                            | 是          |
+| `lantern_testpoints_context`                                                 | 读取故事、测试点规则和输出契约              | 否          |
+| `lantern_testpoints_save`                                                    | 保存测试点报告                              | 是          |
+| `lantern_requirement_breakdown_list`                                         | 浏览和过滤本地需求拆解 XMind                | 否          |
+| `lantern_requirement_breakdown_get`                                          | 读取拆解条目和最新 XMind 内容               | 否          |
+| `lantern_requirement_breakdown_import`                                       | 导入 Codex 可访问的本地 XMind               | 是          |
+| `lantern_requirement_breakdown_backfill_candidates`                          | 查找可补录且未入库的历史分析                | 否          |
+| `lantern_requirement_breakdown_record_analysis`                              | 从历史需求分析生成并补录 XMind              | 是          |
+| `lantern_requirement_breakdown_retry`                                        | 重新生成缺失的自动 XMind                    | 是          |
+| `lantern_requirement_breakdown_update`                                       | 修改显示标题或备注并同步文件名              | 是          |
+| `lantern_requirement_breakdown_open`                                         | 用系统默认程序打开本地 XMind                | 否          |
+| `lantern_requirement_breakdown_delete`                                       | 删除条目并把文件移入系统废纸篓              | 是          |
+| `lantern_business_map_list` / `lantern_business_map_get`                     | 查看业务系统、目录、功能和流程              | 否          |
+| `lantern_business_login_status`                                              | 查看登录方式、密码和登录态状态              | 否          |
+| `lantern_business_login_start` / `complete` / `cancel`                       | 使用已保存配置验证、完成或取消登录          | 是          |
+| `lantern_business_material_list` / `upload` / `delete`                       | 管理业务地图本地识别资料                    | 是          |
+| `lantern_business_system_save` / `lantern_business_system_delete`            | 新建、修改、删除业务系统                    | 是          |
+| `lantern_business_directory_save` / `lantern_business_directory_delete`      | 新建、修改、删除功能目录                    | 是          |
+| `lantern_business_tree_move`                                                 | 移动目录或功能并调整同级顺序                | 是          |
+| `lantern_business_function_save` / `lantern_business_function_delete`        | 新建、修改、删除业务功能                    | 是          |
+| `lantern_business_flow_save` / `lantern_business_flow_delete`                | 新建、修改、删除业务流程                    | 是          |
+| `lantern_business_assistant_get` / `wait` / `context`                        | 查看会话、等待结果或读取调用方兜底上下文    | 否          |
+| `lantern_business_assistant_send`                                            | 启动目录或流程识别                          | 是          |
+| `lantern_business_assistant_stop` / `lantern_business_assistant_reset`       | 停止或重置 AI 会话                          | 是          |
+| `lantern_business_assistant_apply`                                           | 应用等待确认的目录 / 流程草案               | 是          |
+| `lantern_case_execution_files` / `lantern_case_execution_cases`              | 列出用例文件、执行列和单条明细              | 否          |
+| `lantern_case_execution_login_start` / `complete`                            | 打开登录页并由用户完成手动登录              | 是          |
+| `lantern_case_execution_start`                                               | 启动单条用例 AI 浏览器执行                  | 是          |
+| `lantern_case_execution_get` / `wait`                                        | 读取进度、日志和待确认结果                  | 否          |
+| `lantern_case_execution_stop`                                                | 停止当前单条执行并保留证据                  | 是          |
+| `lantern_case_execution_apply`                                               | 人工确认后写回已有执行列                    | 是          |
+| `lantern_case_execution_sync_stats`                                          | 预览或明确同步到用例执行统计                | 是          |
+| `lantern_case_blindspot_context`                                             | 读取场景补全条目、文件哈希和补全状态        | 否          |
+| `lantern_case_blindspot_save`                                                | 按文件哈希保存模型探测到的补全候选          | 是          |
+| `lantern_case_blindspot_draft` / `apply`                                     | 预览并确认写回场景补全                      | 是          |
+| `lantern_test_report_context`                                                | 读取真实用例、统计、执行记录与报告缺口      | 否          |
+| `lantern_test_report_draft` / `apply`                                        | 校验报告草稿并原子写入目标报告              | 是          |
+| `lantern_memory_suggestion_context`                                          | 读取 Lantern 记忆建议和 revision            | 否          |
+| `lantern_memory_suggestion_draft` / `apply`                                  | 预览并批量采纳或拒绝 Lantern 记忆建议       | 是          |
+| `lantern_case_generation_setup`                                              | 显示类型、需求、故事、测试点和上下文配置    | 否          |
+| `lantern_case_generation_context` / `validate` / `save`                      | 按类型生成、校验并保存用例文件              | 保存为是    |
+| `lantern_uiauto_projects` / `project_mount` / `project_update`               | 查看、挂载或配置现有 UI 自动化项目          | 写为是      |
+| `lantern_uiauto_project_scaffold_preview` / `scaffold_create`                | 预览或生成 UI 自动化项目骨架                | 创建为是    |
+| `lantern_uiauto_project_setup_start` / `get` / `stop`                        | 安装项目依赖并读取安装进度                  | 是          |
+| `lantern_case_automation_cases` / `iterations` / `status`                    | 读取功能用例、iteration 和自动化状态        | 否          |
+| `lantern_case_automation_assess` / `apply`                                   | 评估功能用例并应用自动化用例与 UI Plan      | 是          |
+| `lantern_case_automation_flows` / `flow_preview`                             | 读取或预览冒烟 / 回归流程、检查点和地图补丁 | 否          |
+| `lantern_case_automation_flow_create`                                        | 写入流程、iteration 脚本和业务地图补充      | 是          |
+| `lantern_case_automation_run` / `run_get` / `run_wait` / `run_stop`          | 正式运行、等待和停止自动化批次              | 运行写为是  |
+| `lantern_uiauto_agent_session_get` / `open` / `snapshot` / `action` / `wait` | 读取会话并探索目标系统                      | 操作为是    |
+| `lantern_uiauto_agent_screenshot`                                            | 截图并在明确授权时向视觉模型返回 PNG 证据   | 否          |
+| `lantern_uiauto_agent_observations` / `observation` / `observation_diff`     | 按 ID、运行、步骤读取或比较落盘页面观测     | 否          |
+| `lantern_uiauto_agent_observation_delete`                                    | 删除明确点名的历史观测                      | 是          |
+| `lantern_uiauto_agent_probe` / `save` / `emit` / `verify` / `write`          | 绑定定位器、预览、试跑并写入项目            | 写为是      |
+| `lantern_uiauto_agent_close`                                                 | 关闭探索浏览器并保留会话                    | 是          |
+
+## 能力发现与异步 Job
+
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、9 个稳定能力域、当前功能开关以及自动化 / 观测 / 截图 / Job / 证据契约版本。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+
+统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受三类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
+
+- `automation_batch`：传入 `automationCaseIds` 和可选环境。
+- `agent_run`：传入 `casePath`、`rowIndex`、`url`，以及可选登录态、允许来源和环境。
+- `queue_batch`：传入 `casePath`、`expectedFileHash`、`caseIds`、`environment`，以及可选引擎、项目、测试任务、准备 / 清理任务和目标文件。
+
+`lantern_job_get` 返回统一状态、序号、预算和资源绑定；`lantern_job_events` 按 `afterSeq` 增量读取事件；`lantern_job_wait` 只做本轮便捷轮询，不代表任务生命周期依赖 MCP 连接。`lantern_job_cancel` 会请求对应执行器停止。`queue_batch` 支持暂停后从未完成项继续；自动化批次和单条 AI 用例执行器不支持中途暂停或恢复，会返回明确的 `409`，不能把冲突报告成暂停成功。等待人工确认的单条执行映射为 `waiting_user`，确认结果后映射为成功、失败或阻塞。
+
+`lantern_job_evidence` 返回统一证据引用：`agent_run` 可列出执行截图、真实存在的 trace 和运行记录，`automation_batch` 可列出逐用例报告、日志、trace 和批次记录，`queue_batch` 可列出已完成用例的运行记录及计划报告 / 日志。`lantern_job_evidence_read` 对文本支持 `offset / maxBytes`，截图以 MCP 图片内容返回并限制 8MB；只允许读取当前 Lantern 服务 `/__tb_*` 范围内的资源。`lantern_job_bundle` 汇总当前 Job、增量事件和证据引用，生成带 SHA-256 的版本化 Run Bundle；它不内嵌大文件，具体内容仍按需读取。没有真实 URI 的 trace 不会凭空出现在清单中。
+
+所有 MCP 工具都声明风险标注；只读工具不会修改任务，提交、取消和写工具需要调用方按授权边界确认。Codex 断开不会终止 Lantern 内的批次、Agent 或队列计划，重新连接后可用已知 `jobId` 继续读取状态与增量事件。
 
 ## 需求拆解库
 

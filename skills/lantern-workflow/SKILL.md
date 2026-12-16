@@ -72,6 +72,15 @@ Do not assume a specific client name. Any MCP-capable model or orchestrator may 
 9. Call `lantern_case_generation_save` with the context revision, source hash, rows, title, format, `caseType`, selected IDs, and the returned headers. Omit `folder` to let Lantern save into the resolved case-type folder unless the user explicitly requests another folder.
 10. Report the actual saved path, case type, template, associated business systems, case count, executable status and coverage. Do not claim coverage from the model response.
 
+## Long-running MCP jobs
+
+1. After upgrading Lantern or starting a new Codex session, call `lantern_capabilities` before guessing tool availability. Treat `false` features and unsupported managed job kinds as unavailable.
+2. Use direct granular tools for short interactive tasks. Use `lantern_job_submit` when the task must survive Codex disconnects, tool timeouts or multiple poll rounds.
+3. Reuse a stable `idempotencyKey` when retrying the same submission. On an uncertain response, call `lantern_job_get` with the known `jobId` before creating another job.
+4. `automation_batch`, `agent_run` and `queue_batch` are Lantern-managed job kinds. `get` returns unified state; `events` uses `afterSeq`; `wait` is only a convenience poll and does not own job lifetime. `queue_batch` supports pause and resume from unfinished cases. Automation batches and single Agent runs do not support pause or resume; a `409` is a real unsupported operation and must not be reported as paused.
+5. List job evidence with `lantern_job_evidence`, then read only the needed screenshot, report, log, trace or run record with `lantern_job_evidence_read`. Use `lantern_job_bundle` for a SHA-256 Run Bundle manifest plus resource references; do not expect it to inline large files or invent a trace absent from the resource list.
+6. Treat a test result as evidence-backed only after reading the returned result and relevant evidence. Job `succeeded` means the mapped execution workflow completed; preserve any separate test result status when reporting.
+
 ## UI automation closure
 
 1. Call `lantern_uiauto_projects` and select a UI project by the user's project name. A UI case conversion requires a project whose detected kind is UI and, for generated scripts, Playwright.

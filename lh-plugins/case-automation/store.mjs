@@ -100,6 +100,18 @@ export function readBatch(root, id) {
   return readJson(path.join(batchesDir(root), `${id}.json`), null);
 }
 
+export function listBatches(root) {
+  const dir = batchesDir(root);
+  if (!fs.existsSync(dir)) return [];
+  const items = [];
+  for (const name of fs.readdirSync(dir)) {
+    if (!name.endsWith('.json')) continue;
+    const batch = readJson(path.join(dir, name), null);
+    if (batch?.id) items.push(batch);
+  }
+  return items.sort((a, b) => String(a.createdAt || '').localeCompare(String(b.createdAt || '')));
+}
+
 export function writeBatch(root, batch) {
   writeJson(path.join(batchesDir(root), `${batch.id}.json`), {
     ...batch,

@@ -39,6 +39,7 @@ import {
   writeAssessment,
   writeBatch,
   readBatch,
+  listBatches,
   automationSummaryForCase,
 } from './store.mjs';
 
@@ -1256,6 +1257,11 @@ export function startBatch(root, raw) {
     .map(String)
     .filter(Boolean);
   if (!ids.length) fail('请选择要运行的自动化用例');
+  const idempotencyKey = clean(raw.idempotencyKey, 120);
+  if (idempotencyKey) {
+    const existing = listBatches(root).find((batch) => batch.idempotencyKey === idempotencyKey);
+    if (existing) return getBatch(root, existing.id);
+  }
   if (ACTIVE_BATCHES.size) fail('已有自动化用例正在运行', 409);
   const links = ids.map((id) => findLink(root, id));
   if (links.some((item) => !item)) fail('存在无效的自动化用例');
@@ -1266,6 +1272,7 @@ export function startBatch(root, raw) {
   const batch = {
     id: crypto.randomUUID(),
     createdAt: new Date().toISOString(),
+    idempotencyKey,
     status: 'pending',
     env: clean(raw.env, 80),
     automationCaseIds: ids,

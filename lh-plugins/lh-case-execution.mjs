@@ -221,7 +221,10 @@ export function lhCaseExecutionPlugin() {
             if (method === 'POST' && tail.endsWith('/start'))
               return sendJson(res, 200, { ok: true, plan: startExecutionPlan(root, id) });
             if (method === 'POST' && tail.endsWith('/stop'))
-              return sendJson(res, 200, { ok: true, plan: stopExecutionPlan(root, id) });
+              return sendJson(res, 200, {
+                ok: true,
+                plan: stopExecutionPlan(root, id, JSON.parse((await readBody(req)) || '{}')),
+              });
           }
           if (method === 'GET' && tail === '/files') {
             return sendJson(res, 200, {

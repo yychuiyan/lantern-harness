@@ -446,6 +446,28 @@ describe('功能用例转 UI 自动化', () => {
     assert.match(batch.error, /服务已重启/);
   });
 
+  it('相同幂等键重复提交自动化批次会返回原任务', () => {
+    const id = '00000000-0000-4000-8000-000000000002';
+    writeBatch(root, {
+      id,
+      status: 'completed',
+      env: 'test',
+      idempotencyKey: 'order:batch:2026-12-16',
+      automationCaseIds: ['AUTO-1'],
+      items: [],
+      stop: false,
+      activeRunId: '',
+      createdAt: new Date().toISOString(),
+    });
+    const repeated = startBatch(root, {
+      automationCaseIds: ['AUTO-1'],
+      env: 'test',
+      idempotencyKey: 'order:batch:2026-12-16',
+    });
+    assert.equal(repeated.id, id);
+    assert.equal(repeated.status, 'completed');
+  });
+
   it('同一来源可拆多条原子用例，只写入明确勾选的条目，手动项不进入自动化文件', async () => {
     const projectDir = path.join(root, 'framework');
     fs.mkdirSync(path.join(projectDir, 'tests', 'iteration'), { recursive: true });

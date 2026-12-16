@@ -1,0 +1,118 @@
+import {
+  ARTIFACT_KIND_SCREENSHOT,
+  ARTIFACT_VERSION,
+} from '../../lh-plugins/uiauto-explorer/artifacts.mjs';
+import { automationContractSummary } from '../../lh-plugins/uiauto-explorer/contracts.mjs';
+import {
+  OBSERVATION_KIND,
+  OBSERVATION_VERSION,
+} from '../../lh-plugins/uiauto-explorer/observations.mjs';
+import {
+  EVIDENCE_CONTRACT_VERSION,
+  EVIDENCE_KINDS,
+  RUN_BUNDLE_CONTRACT_VERSION,
+} from '../jobs/evidence-resources.mjs';
+import { jobContractSummary } from '../jobs/job-contract.mjs';
+
+export const MCP_CAPABILITY_VERSION = 1;
+
+const DOMAINS = Object.freeze([
+  { id: 'spaces', status: 'stable', toolPrefixes: ['lantern_status', 'lantern_space_'] },
+  {
+    id: 'requirements',
+    status: 'stable',
+    toolPrefixes: ['lantern_requirement_', 'lantern_testpoints_'],
+  },
+  {
+    id: 'cases',
+    status: 'stable',
+    toolPrefixes: ['lantern_case_generation_', 'lantern_case_review_'],
+  },
+  {
+    id: 'ui-automation',
+    status: 'stable',
+    toolPrefixes: ['lantern_uiauto_', 'lantern_case_automation_'],
+  },
+  { id: 'case-execution', status: 'stable', toolPrefixes: ['lantern_case_execution_'] },
+  { id: 'business-map', status: 'stable', toolPrefixes: ['lantern_business_'] },
+  { id: 'defects', status: 'stable', toolPrefixes: ['lantern_defect_'] },
+  { id: 'statistics', status: 'stable', toolPrefixes: ['lantern_test_stats_'] },
+  { id: 'external-mcp', status: 'stable', toolPrefixes: ['lantern_mcp_'] },
+]);
+
+export function mcpCapabilityManifest(options = {}) {
+  return {
+    capabilityVersion: MCP_CAPABILITY_VERSION,
+    server: {
+      name: 'lantern-harness',
+      version: String(options.version || '0.0.0'),
+    },
+    transport: {
+      primary: 'stdio',
+      remoteHttp: 'not_enabled',
+    },
+    compatibility: {
+      client: 'MCP-compatible',
+      newTools: 'new_session_recommended_after_upgrade',
+      responseShape: 'text_and_structuredContent',
+      contractPolicy: 'additive_with_versioned_contracts',
+    },
+    permissions: {
+      source: 'Per-tool MCP annotations and caller approval',
+      readOnlyToolsRespectCurrentSpace: true,
+      secretsInResponses: false,
+    },
+    writeProtection: {
+      revisionFields: ['expectedRevision', 'contextRevision', 'revision'],
+      fileHashFields: ['expectedFileHash', 'expectedSourceFileHash', 'expectedHash'],
+      idempotencyFields: ['idempotencyKey'],
+      previewApply: 'Required for ambiguous or destructive multi-step changes',
+      controllerLease: {
+        mode: 'in_process_single_controller',
+        enforcedBy: 'Lantern service active-run maps and persisted job state',
+      },
+    },
+    modes: {
+      interactiveTools: true,
+      lanternManagedJobs: true,
+      managedJobKinds: ['automation_batch', 'agent_run', 'queue_batch'],
+    },
+    domains: DOMAINS.map((domain) => ({
+      ...domain,
+      toolPrefixes: [...domain.toolPrefixes],
+    })),
+    features: {
+      observations: true,
+      observationReferenceMode: true,
+      observationDiff: true,
+      strictRefsForNewSessions: true,
+      screenshotEvidence: true,
+      visualMcpImage: true,
+      externalMcpProxy: true,
+      durableAutomationBatches: true,
+      durableAgentJobs: true,
+      jobEvidenceResources: true,
+      queueJobs: true,
+      dataOracle: false,
+      locatorSelfHealing: false,
+      visualDiff: false,
+    },
+    contracts: {
+      automation: automationContractSummary(),
+      observation: {
+        version: OBSERVATION_VERSION,
+        kinds: [OBSERVATION_KIND],
+      },
+      artifact: {
+        version: ARTIFACT_VERSION,
+        kinds: [ARTIFACT_KIND_SCREENSHOT],
+      },
+      job: jobContractSummary(),
+      evidence: {
+        version: EVIDENCE_CONTRACT_VERSION,
+        kinds: [...EVIDENCE_KINDS],
+        runBundleVersion: RUN_BUNDLE_CONTRACT_VERSION,
+      },
+    },
+  };
+}

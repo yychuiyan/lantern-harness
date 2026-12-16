@@ -333,6 +333,25 @@ describe('需求、用例与人工验收', () => {
     assert.match(getExecutionPlan(root, plan.id).error, /基线已变化/);
   });
 
+  it('相同幂等键重复创建执行计划会返回原计划', async () => {
+    const saved = await generate();
+    const document = await loadCaseDocument(root, saved.path);
+    const input = {
+      casePath: saved.path,
+      expectedFileHash: document.fileHash,
+      caseIds: [document.cases[0].id],
+      engine: 'automation' as const,
+      projectId: 'configured',
+      file: 'test_api.py',
+      environment: { name: '测试', build: 'v1' },
+      idempotencyKey: 'queue:plan:idempotent',
+    };
+    const first = await createExecutionPlan(root, input);
+    const second = await createExecutionPlan(root, input);
+    assert.equal(second.id, first.id);
+    assert.equal(second.status, 'draft');
+  });
+
   it('同分析版本重新关联源文件后，环境筛选不能恢复旧通过', async () => {
     const saved = await generate();
     const document = await loadCaseDocument(root, saved.path);

@@ -17,6 +17,17 @@ import * as z from 'zod/v4';
 
 import { DEFECT_API } from '../lh-plugins/lh-defect-submit.mjs';
 import { analysisRevision } from '../lh-plugins/req-analysis-revision.mjs';
+import { mcpCapabilityManifest } from '../builtin/mcp/capabilities.mjs';
+import {
+  automationBatchJobEvents,
+  automationBatchToJob,
+} from '../builtin/jobs/automation-batch-adapter.mjs';
+import {
+  caseExecutionJobEvents,
+  caseExecutionToJob,
+} from '../builtin/jobs/case-execution-job-adapter.mjs';
+import { casePlanJobEvents, casePlanToJob } from '../builtin/jobs/case-plan-job-adapter.mjs';
+import { buildJobRunBundle, jobEvidenceResources } from '../builtin/jobs/evidence-resources.mjs';
 import { startLocalServer } from './server.mjs';
 
 const API_PREFIX = '/__tb_';
@@ -486,6 +497,160 @@ async function waitForCaseAutomationBatch(apiBase, batchId, timeoutMs) {
   return { ok: true, batch: latest };
 }
 
+async function waitForExecutionPlan(apiBase, planId, timeoutMs) {
+  const deadline = Date.now() + Math.max(1000, Math.min(Number(timeoutMs) || 25_000, 55_000));
+  let latest = null;
+  while (Date.now() < deadline) {
+    const data = await apiRequest(
+      apiBase,
+      `${CASE_EXECUTION_API}/plans/${encodeURIComponent(planId)}`,
+    );
+    latest = data.plan;
+    if (latest?.status !== 'running') break;
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+  if (!latest) {
+    const data = await apiRequest(
+      apiBase,
+      `${CASE_EXECUTION_API}/plans/${encodeURIComponent(planId)}`,
+    );
+    latest = data.plan;
+  }
+  return { ok: true, plan: latest };
+}
+
+function automationBatchIdFromJob(jobId) {
+  const id = String(jobId || '');
+  if (!id.startsWith('job_batch_') || id.length <= 'job_batch_'.length) {
+    throw new BridgeError('该 Job ID 不是自动化批次', 400);
+  }
+  return id.slice('job_batch_'.length);
+}
+
+function caseExecutionIdFromJob(jobId) {
+  const id = String(jobId || '');
+  if (!id.startsWith('job_agent_') || id.length <= 'job_agent_'.length) {
+    throw new BridgeError('该 Job ID 不是 AI 用例运行', 400);
+  }
+  return id.slice('job_agent_'.length);
+}
+
+function casePlanIdFromJob(jobId) {
+  const id = String(jobId || '');
+  if (!id.startsWith('job_queue_') || id.length <= 'job_queue_'.length) {
+    throw new BridgeError('该 Job ID 不是队列计划', 400);
+  }
+  return id.slice('job_queue_'.length);
+}
+
+async function currentSpaceId(apiBase) {
+  const spaces = await apiRequest(apiBase, `/${API_PREFIX.slice(1)}spaces`);
+  return String(spaces.activeId || 'current');
+}
+
+async function readUnifiedJob(apiBase, jobId) {
+  const spaceId = await currentSpaceId(apiBase);
+  if (String(jobId).startsWith('job_batch_')) {
+    const batchId = automationBatchIdFromJob(jobId);
+    const data = await apiRequest(
+      apiBase,
+      `${CASE_AUTOMATION_API}/runs/${encodeURIComponent(batchId)}`,
+    );
+    if (!data.batch) throw new BridgeError('自动化任务不存在', 404);
+    return {
+      job: automationBatchToJob(data.batch, { spaceId }),
+      sourceKind: 'automation_batch',
+      source: data.batch,
+    };
+  }
+  if (String(jobId).startsWith('job_agent_')) {
+    const runId = caseExecutionIdFromJob(jobId);
+    const data = await apiRequest(
+      apiBase,
+      `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}`,
+    );
+    if (!data.run) throw new BridgeError('AI 用例运行不存在', 404);
+    return {
+      job: caseExecutionToJob(data.run, { spaceId }),
+      sourceKind: 'agent_run',
+      source: data.run,
+    };
+  }
+  if (String(jobId).startsWith('job_queue_')) {
+    const planId = casePlanIdFromJob(jobId);
+    const data = await apiRequest(
+      apiBase,
+      `${CASE_EXECUTION_API}/plans/${encodeURIComponent(planId)}`,
+    );
+    if (!data.plan) throw new BridgeError('队列计划不存在', 404);
+    return {
+      job: casePlanToJob(data.plan, { spaceId }),
+      sourceKind: 'queue_batch',
+      source: data.plan,
+    };
+  }
+  throw new BridgeError('未知 Job ID 类型', 400);
+}
+
+async function readJobEvidenceResource(apiBase, resource, options = {}) {
+  const offset = Math.max(0, Number(options.offset) || 0);
+  const maxBytes = Math.max(1024, Math.min(64_000, Number(options.maxBytes) || 24_000));
+  const base = new URL(`${apiBase.replace(/\/+$/, '')}/`);
+  const target = new URL(String(resource.uri || ''), base);
+  if (target.origin !== base.origin || !target.pathname.startsWith('/__tb_')) {
+    throw new BridgeError('证据地址不在当前 Lantern 服务范围内', 400);
+  }
+  const isUiAutoLog = target.pathname === `${UI_AUTO_API}/run` && target.searchParams.has('id');
+  if (isUiAutoLog) target.searchParams.set('offset', String(offset));
+  const response = await fetch(target, { signal: AbortSignal.timeout(30_000) });
+  if (!response.ok) {
+    throw new BridgeError(`读取证据失败（HTTP ${response.status}）`, response.status);
+  }
+  const buffer = Buffer.from(await response.arrayBuffer());
+  const contentType = String(response.headers.get('content-type') || '').toLowerCase();
+  if (resource.kind === 'screenshot' || contentType.startsWith('image/')) {
+    if (buffer.length > 8 * 1024 * 1024) {
+      throw new BridgeError('截图超过 8MB，不能发送给模型', 413);
+    }
+    return {
+      kind: 'image',
+      mimeType: resource.mediaType || contentType.split(';')[0] || 'image/png',
+      bytes: buffer.length,
+      data: buffer.toString('base64'),
+    };
+  }
+
+  const text = buffer.toString('utf8');
+  if (contentType.includes('application/json')) {
+    const data = JSON.parse(text);
+    if (isUiAutoLog) {
+      const log = typeof data.log === 'string' ? data.log : '';
+      const clipped = log.length > maxBytes ? log.slice(0, maxBytes) : log;
+      return {
+        kind: 'json',
+        bytes: buffer.length,
+        data: { ...data, log: clipped },
+        offset,
+        nextOffset:
+          Number.isFinite(Number(data.nextOffset)) && Number(data.nextOffset) > offset
+            ? Number(data.nextOffset)
+            : offset + clipped.length,
+        truncated: clipped.length < log.length,
+      };
+    }
+    return { kind: 'json', bytes: buffer.length, data };
+  }
+  const slice = text.slice(offset, offset + maxBytes);
+  return {
+    kind: 'text',
+    bytes: buffer.length,
+    text: slice,
+    offset,
+    nextOffset: offset + slice.length,
+    truncated: offset + slice.length < text.length,
+  };
+}
+
 async function loadRequirementBreakdownList(apiBase) {
   const data = await apiRequest(apiBase, `${REQ_BREAKDOWN_API}/list`);
   if (!Array.isArray(data.entries)) throw new BridgeError('需求拆解库数据不可用', 502);
@@ -755,6 +920,445 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         activeId: spaces.activeId || '',
         spaces: spaces.spaces || [],
       });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_capabilities',
+    {
+      title: '读取 Lantern MCP 能力清单',
+      description:
+        '返回服务版本、稳定工具域、功能开关、交互工具与持久化 Job 模式，以及观测、截图和自动化契约版本。',
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async () => toolResult(mcpCapabilityManifest({ version }))),
+  );
+
+  server.registerTool(
+    'lantern_job_submit',
+    {
+      title: '提交 Lantern 异步任务',
+      description:
+        '按统一 Job 信封提交持久化任务；支持 automation_batch、agent_run 和 queue_batch，并使用幂等键避免重复执行。',
+      inputSchema: {
+        kind: z.enum(['automation_batch', 'agent_run', 'queue_batch']),
+        idempotencyKey: z.string().min(1).max(120),
+        automationCaseIds: z.array(z.string()).min(1).optional(),
+        env: z.string().max(80).optional(),
+        casePath: z.string().optional(),
+        rowIndex: z.number().int().nonnegative().optional(),
+        url: z.string().optional(),
+        storageStatePath: z.string().optional(),
+        allowedOrigins: z.array(z.string()).optional(),
+        environment: z
+          .object({
+            name: z.string(),
+            role: z.string().optional(),
+            build: z.string().optional(),
+            dataNote: z.string().optional(),
+          })
+          .optional(),
+        expectedFileHash: z.string().optional(),
+        caseIds: z.array(z.string()).min(1).optional(),
+        engine: z.enum(['browser', 'automation']).optional(),
+        projectId: z.string().optional(),
+        taskId: z.string().optional(),
+        setupTaskId: z.string().optional(),
+        cleanupTaskId: z.string().optional(),
+        file: z.string().optional(),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async (args) => {
+      const spaceId = await currentSpaceId(apiBase);
+      let job;
+      if (args.kind === 'automation_batch') {
+        if (!args.automationCaseIds?.length) {
+          throw new BridgeError('提交 automation_batch 必须选择 automationCaseIds', 400);
+        }
+        const data = await apiRequest(apiBase, `${CASE_AUTOMATION_API}/runs`, {
+          method: 'POST',
+          body: {
+            automationCaseIds: args.automationCaseIds,
+            env: args.env,
+            idempotencyKey: args.idempotencyKey,
+          },
+          timeoutMs: 30_000,
+        });
+        if (!data.batch) throw new BridgeError('自动化任务创建失败', 502);
+        job = automationBatchToJob(data.batch, { spaceId });
+      } else if (args.kind === 'agent_run') {
+        if (!args.casePath || args.rowIndex == null || !args.url) {
+          throw new BridgeError('提交 agent_run 必须提供 casePath、rowIndex 和 url', 400);
+        }
+        const data = await apiRequest(apiBase, `${CASE_EXECUTION_API}/runs`, {
+          method: 'POST',
+          body: {
+            casePath: args.casePath,
+            rowIndex: args.rowIndex,
+            url: args.url,
+            storageStatePath: args.storageStatePath,
+            allowedOrigins: args.allowedOrigins,
+            environment: args.environment,
+            idempotencyKey: args.idempotencyKey,
+          },
+          timeoutMs: 60_000,
+        });
+        if (!data.run) throw new BridgeError('AI 用例任务创建失败', 502);
+        job = caseExecutionToJob(data.run, { spaceId });
+      } else {
+        if (
+          !args.casePath ||
+          !args.expectedFileHash ||
+          !args.caseIds?.length ||
+          !args.environment
+        ) {
+          throw new BridgeError(
+            '提交 queue_batch 必须提供 casePath、expectedFileHash、caseIds 和 environment',
+            400,
+          );
+        }
+        const created = await apiRequest(apiBase, `${CASE_EXECUTION_API}/plans`, {
+          method: 'POST',
+          body: {
+            casePath: args.casePath,
+            expectedFileHash: args.expectedFileHash,
+            caseIds: args.caseIds,
+            engine: args.engine || 'browser',
+            url: args.url,
+            storageStatePath: args.storageStatePath,
+            allowedOrigins: args.allowedOrigins,
+            environment: args.environment,
+            projectId: args.projectId,
+            taskId: args.taskId,
+            setupTaskId: args.setupTaskId,
+            cleanupTaskId: args.cleanupTaskId,
+            file: args.file,
+            idempotencyKey: args.idempotencyKey,
+          },
+          timeoutMs: 30_000,
+        });
+        let plan = created.plan;
+        if (!plan) throw new BridgeError('队列任务创建失败', 502);
+        if (plan.status === 'draft') {
+          const started = await apiRequest(
+            apiBase,
+            `${CASE_EXECUTION_API}/plans/${encodeURIComponent(plan.id)}/start`,
+            { method: 'POST', body: {}, timeoutMs: 30_000 },
+          );
+          plan = started.plan || plan;
+        }
+        job = casePlanToJob(plan, { spaceId });
+      }
+      return toolResult(
+        { ok: true, job },
+        '任务已提交；后续用 lantern_job_get / events / wait / cancel 管理。',
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_job_get',
+    {
+      title: '读取 Lantern 异步任务',
+      description: '按 jobId 读取统一状态、序号、预算、资源绑定和摘要。',
+      inputSchema: { jobId: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ jobId }) => {
+      const { job } = await readUnifiedJob(apiBase, jobId);
+      return toolResult({ ok: true, job });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_job_events',
+    {
+      title: '读取 Lantern 异步任务事件',
+      description: '按 afterSeq 增量读取任务事件，避免重复传输已经确认的进度。',
+      inputSchema: {
+        jobId: z.string(),
+        afterSeq: z.number().int().min(0).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ jobId, afterSeq = 0, limit = 100 }) => {
+      const { job, sourceKind, source } = await readUnifiedJob(apiBase, jobId);
+      const events = (
+        sourceKind === 'automation_batch'
+          ? automationBatchJobEvents(source, { afterSeq })
+          : sourceKind === 'agent_run'
+            ? caseExecutionJobEvents(source, { afterSeq })
+            : casePlanJobEvents(source, { afterSeq })
+      ).slice(0, limit);
+      return toolResult({
+        ok: true,
+        jobId: job.id,
+        seq: job.seq,
+        events,
+        truncated: events.length === limit,
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_job_evidence',
+    {
+      title: '列出 Lantern 任务证据',
+      description:
+        '按 jobId 返回可读取的截图、报告、日志和运行记录引用；未实际生成的 trace 不会列出。',
+      inputSchema: {
+        jobId: z.string(),
+        afterSeq: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ jobId, afterSeq = 0 }) => {
+      const { job, sourceKind, source } = await readUnifiedJob(apiBase, jobId);
+      const resources = jobEvidenceResources(job, sourceKind, source, { afterSeq });
+      return toolResult({ ok: true, jobId, count: resources.length, resources });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_job_evidence_read',
+    {
+      title: '读取 Lantern 任务证据',
+      description:
+        '按 evidenceId 读取文本证据或截图；文本支持 offset/maxBytes，截图以 MCP 图片内容返回并限制 8MB。',
+      inputSchema: {
+        jobId: z.string(),
+        evidenceId: z.string(),
+        offset: z.number().int().min(0).optional(),
+        maxBytes: z.number().int().min(1024).max(64_000).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ jobId, evidenceId, offset = 0, maxBytes = 24_000 }) => {
+      const { job, sourceKind, source } = await readUnifiedJob(apiBase, jobId);
+      const resource = jobEvidenceResources(job, sourceKind, source).find(
+        (item) => item.id === evidenceId,
+      );
+      if (!resource) throw new BridgeError('任务证据不存在', 404, { jobId, evidenceId });
+      const result = await readJobEvidenceResource(apiBase, resource, { offset, maxBytes });
+      if (result.kind === 'image') {
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify({ ok: true, jobId, resource, bytes: result.bytes }, null, 2),
+            },
+            { type: 'image', mimeType: result.mimeType, data: result.data },
+          ],
+          structuredContent: {
+            ok: true,
+            jobId,
+            resource,
+            bytes: result.bytes,
+          },
+        };
+      }
+      return toolResult({
+        ok: true,
+        jobId,
+        resource,
+        ...result,
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_job_bundle',
+    {
+      title: '生成 Lantern 任务 Run Bundle',
+      description:
+        '汇总统一 Job、afterSeq 之后的事件和证据资源引用，生成带 SHA-256 的运行清单；不内嵌大文件内容。',
+      inputSchema: {
+        jobId: z.string(),
+        afterSeq: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ jobId, afterSeq = 0 }) => {
+      const { job, sourceKind, source } = await readUnifiedJob(apiBase, jobId);
+      const resources = jobEvidenceResources(job, sourceKind, source, { afterSeq });
+      const events =
+        sourceKind === 'automation_batch'
+          ? automationBatchJobEvents(source, { afterSeq })
+          : sourceKind === 'agent_run'
+            ? caseExecutionJobEvents(source, { afterSeq })
+            : casePlanJobEvents(source, { afterSeq });
+      return toolResult(
+        buildJobRunBundle({ job, resources, events }),
+        'Run Bundle 只包含清单和引用，按需用 lantern_job_evidence_read 读取具体内容。',
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_job_wait',
+    {
+      title: '等待 Lantern 异步任务',
+      description: '轮询任务直到结束或达到本轮等待上限；同时返回 afterSeq 之后的新事件。',
+      inputSchema: {
+        jobId: z.string(),
+        afterSeq: z.number().int().min(0).optional(),
+        timeoutMs: z.number().int().min(1000).max(55_000).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ jobId, afterSeq = 0, timeoutMs = 25_000 }) => {
+      const spaceId = await currentSpaceId(apiBase);
+      if (String(jobId).startsWith('job_batch_')) {
+        const batchId = automationBatchIdFromJob(jobId);
+        const data = await waitForCaseAutomationBatch(apiBase, batchId, timeoutMs);
+        return toolResult({
+          ok: true,
+          job: automationBatchToJob(data.batch, { spaceId }),
+          events: automationBatchJobEvents(data.batch, { afterSeq }),
+        });
+      }
+      if (String(jobId).startsWith('job_agent_')) {
+        const runId = caseExecutionIdFromJob(jobId);
+        const data = await waitForCaseExecution(apiBase, runId, timeoutMs, afterSeq);
+        return toolResult({
+          ok: true,
+          job: caseExecutionToJob(data.run, { spaceId }),
+          events: caseExecutionJobEvents(data.run, { afterSeq }),
+        });
+      }
+      if (String(jobId).startsWith('job_queue_')) {
+        const planId = casePlanIdFromJob(jobId);
+        const data = await waitForExecutionPlan(apiBase, planId, timeoutMs);
+        return toolResult({
+          ok: true,
+          job: casePlanToJob(data.plan, { spaceId }),
+          events: casePlanJobEvents(data.plan, { afterSeq }),
+        });
+      }
+      throw new BridgeError('未知 Job ID 类型', 400);
+    }),
+  );
+
+  server.registerTool(
+    'lantern_job_pause',
+    {
+      title: '暂停 Lantern 异步任务',
+      description:
+        '暂停支持挂起的队列计划；当前自动化批次和单条 AI 用例执行器不支持中途暂停，会明确报告冲突。',
+      inputSchema: { jobId: z.string() },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ jobId }) => {
+      const { job } = await readUnifiedJob(apiBase, jobId);
+      if (job.kind === 'queue_batch') {
+        const planId = casePlanIdFromJob(jobId);
+        const data = await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/plans/${encodeURIComponent(planId)}/stop`,
+          { method: 'POST', body: { pause: true }, timeoutMs: 30_000 },
+        );
+        if (!data.plan) throw new BridgeError('任务暂停失败', 502);
+        const spaceId = await currentSpaceId(apiBase);
+        return toolResult({
+          ok: true,
+          job: casePlanToJob(data.plan, { spaceId }),
+        });
+      }
+      throw new BridgeError(`当前 ${job.kind} 执行器不支持暂停，只能取消`, 409, {
+        jobId,
+        jobKind: job.kind,
+        supported: ['get', 'events', 'wait', 'cancel'],
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_job_resume',
+    {
+      title: '恢复 Lantern 异步任务',
+      description: '从检查点继续暂停或未完成的 queue_batch；单条 AI 和自动化批次不支持恢复。',
+      inputSchema: { jobId: z.string() },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ jobId }) => {
+      const { job, source } = await readUnifiedJob(apiBase, jobId);
+      if (job.kind === 'queue_batch' && job.state !== 'waiting_user') {
+        const planId = casePlanIdFromJob(jobId);
+        if (['queued', 'paused', 'failed', 'cancelled'].includes(job.state)) {
+          const data = await apiRequest(
+            apiBase,
+            `${CASE_EXECUTION_API}/plans/${encodeURIComponent(planId)}/start`,
+            { method: 'POST', body: {}, timeoutMs: 30_000 },
+          );
+          if (!data.plan) throw new BridgeError('任务恢复失败', 502);
+          const spaceId = await currentSpaceId(apiBase);
+          return toolResult({
+            ok: true,
+            job: casePlanToJob(data.plan, { spaceId }),
+          });
+        }
+        throw new BridgeError(`队列任务当前状态 ${source.status} 不能恢复`, 409);
+      }
+      throw new BridgeError(`当前 ${job.kind} 执行器不支持恢复`, 409, {
+        jobId,
+        jobKind: job.kind,
+        supported: ['get', 'events', 'wait', 'cancel'],
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_job_cancel',
+    {
+      title: '取消 Lantern 异步任务',
+      description: '请求停止任务并返回更新后的统一状态；已结束任务不会重新执行。',
+      inputSchema: { jobId: z.string() },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ jobId }) => {
+      const spaceId = await currentSpaceId(apiBase);
+      if (String(jobId).startsWith('job_batch_')) {
+        const batchId = automationBatchIdFromJob(jobId);
+        const data = await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/runs/${encodeURIComponent(batchId)}/stop`,
+          { method: 'POST', body: {}, timeoutMs: 30_000 },
+        );
+        if (!data.batch) throw new BridgeError('任务取消失败', 502);
+        return toolResult({
+          ok: true,
+          job: automationBatchToJob(data.batch, { spaceId }),
+        });
+      }
+      if (String(jobId).startsWith('job_agent_')) {
+        const runId = caseExecutionIdFromJob(jobId);
+        const data = await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/runs/${encodeURIComponent(runId)}/stop`,
+          { method: 'POST', body: {}, timeoutMs: 30_000 },
+        );
+        if (!data.run) throw new BridgeError('任务取消失败', 502);
+        return toolResult({
+          ok: true,
+          job: caseExecutionToJob(data.run, { spaceId }),
+        });
+      }
+      if (String(jobId).startsWith('job_queue_')) {
+        const planId = casePlanIdFromJob(jobId);
+        const data = await apiRequest(
+          apiBase,
+          `${CASE_EXECUTION_API}/plans/${encodeURIComponent(planId)}/stop`,
+          { method: 'POST', body: {}, timeoutMs: 30_000 },
+        );
+        if (!data.plan) throw new BridgeError('任务取消失败', 502);
+        return toolResult({
+          ok: true,
+          job: casePlanToJob(data.plan, { spaceId }),
+        });
+      }
+      throw new BridgeError('未知 Job ID 类型', 400);
     }),
   );
 

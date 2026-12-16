@@ -1,0 +1,46 @@
+import assert from 'node:assert/strict';
+import { describe, it } from 'node:test';
+
+import { MCP_CAPABILITY_VERSION, mcpCapabilityManifest } from '../../builtin/mcp/capabilities.mjs';
+
+describe('MCP 能力清单', () => {
+  it('报告三类已启用的 Job 执行器和当前功能开关', () => {
+    const manifest = mcpCapabilityManifest({ version: '0.2.24' });
+    assert.equal(manifest.capabilityVersion, MCP_CAPABILITY_VERSION);
+    assert.equal(manifest.server.version, '0.2.24');
+    assert.equal(manifest.transport.primary, 'stdio');
+    assert.equal(manifest.transport.remoteHttp, 'not_enabled');
+    assert.equal(manifest.compatibility.newTools, 'new_session_recommended_after_upgrade');
+    assert.equal(manifest.permissions.secretsInResponses, false);
+    assert.equal(manifest.writeProtection.controllerLease.mode, 'in_process_single_controller');
+    assert.ok(manifest.writeProtection.idempotencyFields.includes('idempotencyKey'));
+    assert.equal(manifest.modes.interactiveTools, true);
+    assert.equal(manifest.modes.lanternManagedJobs, true);
+    assert.deepEqual(manifest.modes.managedJobKinds, [
+      'automation_batch',
+      'agent_run',
+      'queue_batch',
+    ]);
+    assert.equal(manifest.features.observationDiff, true);
+    assert.equal(manifest.features.strictRefsForNewSessions, true);
+    assert.equal(manifest.features.visualMcpImage, true);
+    assert.equal(manifest.features.durableAutomationBatches, true);
+    assert.equal(manifest.features.durableAgentJobs, true);
+    assert.equal(manifest.features.jobEvidenceResources, true);
+    assert.equal(manifest.features.queueJobs, true);
+    assert.equal(manifest.features.dataOracle, false);
+    assert.equal(manifest.features.locatorSelfHealing, false);
+    assert.equal(manifest.features.visualDiff, false);
+    assert.equal(manifest.contracts.automation.version, 1);
+    assert.equal(manifest.contracts.observation.version, 1);
+    assert.equal(manifest.contracts.artifact.version, 1);
+    assert.equal(manifest.contracts.job.version, 1);
+    assert.equal(manifest.contracts.evidence.version, 1);
+    assert.equal(manifest.contracts.evidence.runBundleVersion, 1);
+    assert.equal(manifest.contracts.evidence.kinds.includes('trace'), true);
+    assert.ok(manifest.contracts.job.states.includes('waiting_user'));
+    assert.ok(manifest.contracts.job.kinds.includes('queue_batch'));
+    assert.equal(manifest.domains.length, 9);
+    assert.ok(manifest.domains.some((domain) => domain.id === 'ui-automation'));
+  });
+});

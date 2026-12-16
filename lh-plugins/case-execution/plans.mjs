@@ -61,7 +61,27 @@ export function listExecutionPlans(root, casePath = '') {
 export function getExecutionPlan(root, id) {
   return view(read(root, id));
 }
+function findPlanByIdempotencyKey(root, key) {
+  if (!key || !fs.existsSync(folder(root))) return null;
+  for (const name of fs.readdirSync(folder(root))) {
+    if (!name.endsWith('.json')) continue;
+    try {
+      const plan = JSON.parse(fs.readFileSync(path.join(folder(root), name), 'utf8'));
+      if (plan?.idempotencyKey === key) return plan;
+    } catch {
+      // 损坏的计划文件不参与幂等匹配
+    }
+  }
+  return null;
+}
 export async function createExecutionPlan(root, raw) {
+  const idempotencyKey = String(raw.idempotencyKey || '')
+    .trim()
+    .slice(0, 120);
+  if (idempotencyKey) {
+    const existing = findPlanByIdempotencyKey(root, idempotencyKey);
+    if (existing) return view(existing);
+  }
   if (!String(raw.environment?.name || '').trim() || !String(raw.environment?.build || '').trim())
     fail('环境名称与被测构建版本不能为空');
   const document = await loadCaseDocument(root, raw.casePath);
@@ -83,6 +103,7 @@ export async function createExecutionPlan(root, raw) {
   const plan = {
     version: 1,
     id: crypto.randomUUID(),
+    idempotencyKey,
     casePath: document.path,
     fileHash: document.fileHash,
     provenance: document.provenance,
@@ -133,7 +154,7 @@ async function execute(root, plan, state) {
         fail('计划用例已变化，请重新创建计划');
     }
     if (state.stop) {
-      plan.status = 'stopped';
+      plan.status = state.pause ? 'paused' : 'stopped';
       return;
     }
     if (plan.engine === 'automation') {
@@ -189,7 +210,7 @@ async function execute(root, plan, state) {
         plan.externalResult = primary;
       }
       if (!result) {
-        plan.status = 'stopped';
+        plan.status = state.pause ? 'paused' : 'stopped';
         return;
       }
       plan.items.forEach((item) => {
@@ -235,10 +256,14 @@ async function execute(root, plan, state) {
         save(root, plan);
         state.runId = '';
       }
-    plan.status = state.stop ? 'stopped' : 'awaiting_confirmation';
+    plan.status = state.stop ? (state.pause ? 'paused' : 'stopped') : 'awaiting_confirmation';
   } catch (error) {
-    plan.status = state.stop ? 'stopped' : 'blocked';
-    plan.error = state.stop ? '用户已停止计划；未完成项可显式继续' : error.message;
+    plan.status = state.stop ? (state.pause ? 'paused' : 'stopped') : 'blocked';
+    plan.error = state.stop
+      ? state.pause
+        ? '用户已暂停计划；可从检查点继续'
+        : '用户已停止计划；未完成项可显式继续'
+      : error.message;
   } finally {
     save(root, plan);
     active.delete(key(root, plan.id));
@@ -247,9 +272,9 @@ async function execute(root, plan, state) {
 export function startExecutionPlan(root, id) {
   if (active.size) fail('已有执行计划运行中', 409);
   const plan = read(root, id);
-  if (!['draft', 'interrupted', 'stopped', 'blocked'].includes(plan.status))
+  if (!['draft', 'interrupted', 'stopped', 'paused', 'blocked'].includes(plan.status))
     fail('此计划不可重复启动；重跑请新建计划', 409);
-  const state = { stop: false, runId: '', externalRunId: '' };
+  const state = { stop: false, pause: false, runId: '', externalRunId: '' };
   active.set(key(root, id), state);
   plan.status = 'running';
   plan.error = '';
@@ -257,14 +282,22 @@ export function startExecutionPlan(root, id) {
   void execute(root, plan, state);
   return view(plan);
 }
-export function stopExecutionPlan(root, id) {
+export function stopExecutionPlan(root, id, options = {}) {
   const state = active.get(key(root, id));
+  const pause = options.pause === true;
+  const plan = read(root, id);
   if (state) {
     state.stop = true;
+    state.pause = pause;
     if (state.runId) stopRun(root, state.runId);
     if (state.externalRunId) stopAutomationProjectRun(state.externalRunId);
+    if (plan.status === 'running') {
+      plan.status = pause ? 'paused' : 'stopped';
+      plan.error = pause ? '用户已暂停计划；可从检查点继续' : '用户已停止计划；未完成项可显式继续';
+      save(root, plan);
+    }
   }
-  return view(read(root, id));
+  return view(plan);
 }
 
 export async function verifyExecutionPlanItem(root, id, raw) {
