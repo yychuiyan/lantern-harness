@@ -8,6 +8,8 @@ import {
   slugify,
   splitEnvValue,
 } from './ir.mjs';
+import { locatorAlternativePlan } from './locator-metadata.mjs';
+import { renderSelfHealInline } from './self-heal.mjs';
 
 const q = (value) => JSON.stringify(String(value ?? ''));
 
@@ -44,8 +46,42 @@ function valueCode(value) {
   return q(value ?? '');
 }
 
+function actionOnTarget(step, target = 'target') {
+  switch (step.action) {
+    case 'click':
+      return `await ${target}.click();`;
+    case 'fill':
+      return `await ${target}.fill(${valueCode(step.value)});`;
+    case 'select':
+      return `await ${target}.selectOption(${valueCode(step.value)});`;
+    case 'press':
+      return `await ${target}.press(${q(step.key ?? 'Enter')});`;
+    case 'hover':
+      return `await ${target}.hover();`;
+    case 'expect':
+      if (step.text) return `await expect(${target}).toContainText(${valueCode(step.text)});`;
+      if (step.state === 'hidden') return `await expect(${target}).toBeHidden();`;
+      return `await expect(${target}).toBeVisible();`;
+    default:
+      return '';
+  }
+}
+
+export function locatorPlanCode(step, index = 0) {
+  const plan = locatorAlternativePlan(step, `step-${index + 1}`);
+  return plan ? JSON.stringify(plan) : '';
+}
+
 function stepCode(step, index) {
   const target = step.locator ? locatorCode(step.locator) : '';
+  const plan = locatorAlternativePlan(step, `step-${index + 1}`);
+  if (plan && actionOnTarget(step)) {
+    return [
+      `    await __lanternAct(page, ${JSON.stringify(plan)}, async (target) => {`,
+      `      ${actionOnTarget(step)}`,
+      '    });',
+    ].join('\n');
+  }
   switch (step.action) {
     case 'goto':
       return `    await page.goto(${q(step.url ?? '/')});`;
@@ -91,6 +127,9 @@ function testSignature(title, tag) {
 /** 生成 TS 脚本；`ir` 需先过 normalizeIr */
 export function renderTs(ir) {
   const title = ir.title || 'AI 生成用例';
+  const selfHeal = ir.steps.some((step, index) =>
+    Boolean(locatorAlternativePlan(step, `step-${index + 1}`)),
+  );
   const lines = [];
   lines.push('/**');
   lines.push(` * ${title}`);
@@ -100,8 +139,18 @@ export function renderTs(ir) {
     }
   }
   lines.push(' */');
-  lines.push("import { test, expect } from '@playwright/test';");
+  if (selfHeal) {
+    lines.push("import fs from 'node:fs';");
+    lines.push("import path from 'node:path';");
+    lines.push("import { test, expect, type Locator, type Page } from '@playwright/test';");
+  } else {
+    lines.push("import { test, expect } from '@playwright/test';");
+  }
   lines.push('');
+  if (selfHeal) {
+    lines.push(renderSelfHealInline());
+    lines.push('');
+  }
   const useOptions = [];
   if (ir.baseURL) useOptions.push(`baseURL: ${q(ir.baseURL)}`);
   // 探索时复用了登录态，生成的脚本也要带上，否则写回项目后第一步就卡登录

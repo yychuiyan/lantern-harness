@@ -8,6 +8,11 @@
  * 校验不通过的候选只保留信息，不会被推荐。
  */
 import { LOCATOR_KINDS } from './contracts.mjs';
+import {
+  buildLocatorSemantic,
+  locatorStability,
+  normalizeLocatorAlternatives,
+} from './locator-metadata.mjs';
 
 /** 候选类型的默认权重，越大越稳 */
 const KIND_SCORE = {
@@ -182,6 +187,7 @@ export async function verifyCandidates(page, element, candidates) {
       same,
       error,
       score: candidate.score,
+      stability: locatorStability(candidate.locator),
     });
 
     // 同一元素在页面上有多个同名按钮时（列表行操作），用 nth 收窄：
@@ -203,6 +209,7 @@ export async function verifyCandidates(page, element, candidates) {
           same: true,
           error: '',
           score: candidate.score - 25,
+          stability: 'order-dependent',
         });
       }
     }
@@ -260,9 +267,26 @@ export async function probeLocators(page, helpers, ref) {
     const info = await helpers.describeElement(page, element);
     const candidates = buildCandidateLocators(info);
     const verified = await verifyCandidates(page, element, candidates);
+    const semantic = buildLocatorSemantic(info);
+    const primaryKey = verified.recommended ? locatorKey(verified.recommended) : '';
+    const alternatives = normalizeLocatorAlternatives(
+      verified.candidates
+        .filter(
+          (item) =>
+            item.unique && item.same && (!primaryKey || locatorKey(item.locator) !== primaryKey),
+        )
+        .map((item) => ({
+          locator: item.locator,
+          source: item.source,
+          stability: item.stability,
+          score: item.score,
+        })),
+    );
     return {
       ref,
       element: info,
+      semantic,
+      alternatives,
       ...verified,
     };
   } finally {

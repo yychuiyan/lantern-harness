@@ -62,6 +62,34 @@ export interface UiTestStep {
   captureSource?: 'text' | 'value' | 'url';
   /** 从本流程运行期数据读取值，作为 fill / select 的实际值 */
   valueFrom?: string;
+  locatorAlternatives?: UiLocatorAlternative[];
+  locatorSemantic?: UiLocatorSemantic;
+  selfHeal?: { enabled: boolean };
+}
+
+function modelVisibleStep(step: UiTestStep): UiTestStep {
+  const {
+    locatorAlternatives: _alternatives,
+    locatorSemantic: _semantic,
+    selfHeal: _selfHeal,
+    ...visible
+  } = step;
+  return visible;
+}
+
+export interface UiLocatorAlternative {
+  locator: UiTestLocator;
+  source: string;
+  stability: 'strong' | 'medium' | 'order-dependent' | 'fragile';
+  score?: number;
+}
+
+export interface UiLocatorSemantic {
+  tag: string;
+  role: string;
+  name: string;
+  testId: string;
+  strong: boolean;
 }
 
 /* ------------------------------ 计划 ------------------------------ */
@@ -81,6 +109,9 @@ export interface UiPlanStep {
   note?: string;
   status: UiPlanStatus;
   locator?: UiTestLocator;
+  locatorAlternatives?: UiLocatorAlternative[];
+  locatorSemantic?: UiLocatorSemantic;
+  selfHeal?: { enabled: boolean };
   warning?: string;
   actorRoleId?: string;
   checkpointId?: string;
@@ -315,6 +346,8 @@ export interface UiProbeResult {
   ref: string;
   element: Record<string, unknown>;
   recommended: UiTestLocator | null;
+  alternatives?: UiLocatorAlternative[];
+  semantic?: UiLocatorSemantic | null;
   confidence: 'high' | 'medium' | 'low';
   fragile?: boolean;
   warning?: string;
@@ -793,7 +826,7 @@ export interface UiEmitFile {
   path: string;
   content: string;
   language: string;
-  /** spec 主用例 / page 页面对象 / fixture 登录态常量 */
+  /** spec 主用例 / page 页面对象 / fixture 登录态常量 / helper 定位器自愈运行时 */
   role: 'spec' | 'page' | 'fixture' | string;
 }
 
@@ -1233,7 +1266,7 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
     function: {
       name: 'ui_locator_probe',
       description:
-        '把一个 ref 转成可写进脚本的定位器，并校验唯一性。写步骤之前，对每个要操作的元素都调用一次。',
+        '把一个 ref 转成可写进脚本的定位器，校验唯一性，并在步骤可绑定时保存同一元素的稳定备选与语义指纹。写步骤之前，对每个要操作的元素都调用一次。',
       parameters: {
         type: 'object',
         properties: {
@@ -1281,7 +1314,8 @@ export const UI_AUTO_AGENT_TOOLS: ToolDef[] = [
                 },
                 locator: {
                   type: 'object',
-                  description: '定位器。首选 ui_locator_probe 给出的 recommended，不要自己拼长 CSS',
+                  description:
+                    '定位器。只复制 ui_locator_probe 给出的 recommended，不要自己拼长 CSS；备选与语义指纹由 Lantern 从已绑定计划自动回填',
                   properties: {
                     kind: {
                       type: 'string',
@@ -1669,6 +1703,8 @@ export async function runUiAutoAgentTool(
         element: result.element,
         confidence: result.confidence,
         recommended: result.recommended,
+        alternativeCount: Array.isArray(result.alternatives) ? result.alternatives.length : 0,
+        selfHeal: result.planStep?.selfHeal ?? null,
         fragile: Boolean(result.fragile),
         warning: result.warning ?? '',
         candidates: result.candidates.slice(0, 3),
@@ -1717,7 +1753,7 @@ export async function runUiAutoAgentTool(
       const data = await fetchGenerationSession(sessionId);
       return JSON.stringify({
         title: data.session.ir?.title ?? '',
-        steps: data.session.ir?.steps ?? [],
+        steps: (data.session.ir?.steps ?? []).map(modelVisibleStep),
         suggestedPath: data.suggestedPath,
       });
     }

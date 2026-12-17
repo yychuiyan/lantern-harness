@@ -19,7 +19,7 @@ import { diffText, summarizeDiff } from './diff.mjs';
 import { emitCode } from './emit.mjs';
 import { normalizeIr, slugify } from './ir.mjs';
 import { mergeGeneratedFile } from './merge.mjs';
-import { normalizePlan } from './plan.mjs';
+import { hydrateIrFromPlan, normalizePlan } from './plan.mjs';
 
 const RUNNER_PATH = path.join(path.dirname(fileURLToPath(import.meta.url)), 'runner.mjs');
 const MAX_VERIFY_LOG = 256 * 1024;
@@ -144,12 +144,14 @@ export function saveGeneratedSession(baseDir, rawPatch = {}) {
   const file = sessionFilePath(baseDir, id);
   const existing = readJson(file) || {};
   const now = new Date().toISOString();
+  const nextPlan =
+    patch.plan !== undefined ? normalizePlan(patch.plan) : normalizePlan(existing.plan || []);
   // 显式传 ir: null 表示「清掉上一轮的步骤」，不能当成没传而把旧脚本留下来
   const hasIr = Object.prototype.hasOwnProperty.call(patch, 'ir');
   const ir = !hasIr
     ? existing.ir || null
     : patch.ir
-      ? normalizeIr(patch.ir, {
+      ? normalizeIr(hydrateIrFromPlan(patch.ir, nextPlan), {
           title: existing.title,
           baseURL: existing.baseURL,
           storageState: existing.storageState,
@@ -164,7 +166,7 @@ export function saveGeneratedSession(baseDir, rawPatch = {}) {
     ...patch,
     id,
     ir,
-    plan: patch.plan !== undefined ? normalizePlan(patch.plan) : existing.plan || [],
+    plan: nextPlan,
     activity:
       patch.activity !== undefined ? normalizeActivity(patch.activity) : existing.activity || [],
     createdAt: existing.createdAt || now,

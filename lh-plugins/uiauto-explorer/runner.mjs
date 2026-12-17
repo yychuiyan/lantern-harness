@@ -604,6 +604,8 @@ const handlers = {
       ref,
       element: result.element,
       recommended: result.recommended,
+      alternatives: result.alternatives || [],
+      semantic: result.semantic || null,
       confidence: result.confidence,
       fragile: Boolean(result.fragile),
       warning: result.warning || '',
@@ -613,6 +615,7 @@ const handlers = {
         count: item.count,
         unique: item.unique,
         same: item.same,
+        stability: item.stability,
       })),
     };
   },

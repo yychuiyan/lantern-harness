@@ -36,7 +36,10 @@ import {
   supplementAutomationFlow,
 } from '../../lh-plugins/lh-business-map.mjs';
 import { uiautoCachePaths, uiautoStorePaths } from '../../lh-plugins/lh-uiauto.mjs';
-import { saveGeneratedSession } from '../../lh-plugins/uiauto-explorer/sessions.mjs';
+import {
+  findGeneratedSessionByAutomationCaseId,
+  saveGeneratedSession,
+} from '../../lh-plugins/uiauto-explorer/sessions.mjs';
 import { UI_AUTO_PROMPT_TEMPLATE } from '../../lh-plugins/uiauto-prompt.mjs';
 
 let root = '';
@@ -957,5 +960,68 @@ describe('冒烟 / 回归流程用例编排', () => {
         }),
       /配置 baseURL/,
     );
+  });
+
+  it('流程中的受控自愈步骤生成版本化 helper，并随 iteration 脚本一起写入', async () => {
+    const projectDir = createProject();
+    const casePath = createCaseFile();
+    createAtomicFixtures(casePath, projectDir);
+    createBusinessMap();
+    const sessionBase = uiautoCachePaths(root).dir;
+    for (const automationCaseId of ['AUTO-CLERK', 'AUTO-AUDITOR']) {
+      const session = findGeneratedSessionByAutomationCaseId(sessionBase, automationCaseId);
+      assert.ok(session);
+      const steps = session.ir.steps.map((item: any) => {
+        if (!item.locator || item.locatorAlternatives) return item;
+        const locator = item.locator;
+        const role =
+          locator.kind === 'label' ? 'textbox' : locator.kind === 'role' ? locator.role : '';
+        const name = locator.kind === 'label' ? locator.value : locator.name || '';
+        const alternative =
+          locator.kind === 'label'
+            ? { kind: 'placeholder', value: locator.value, exact: true }
+            : { kind: 'text', value: locator.name || locator.value, exact: true };
+        return {
+          ...item,
+          locatorAlternatives: [
+            {
+              locator: alternative,
+              source: locator.kind === 'label' ? 'placeholder 精确' : 'text 精确',
+              stability: 'medium',
+            },
+          ],
+          locatorSemantic: {
+            tag: locator.kind === 'label' ? 'input' : 'button',
+            role,
+            name,
+            testId: '',
+            strong: Boolean(name),
+          },
+          selfHeal: { enabled: true },
+        };
+      });
+      saveGeneratedSession(sessionBase, {
+        id: session.id,
+        ir: { ...session.ir, steps },
+      });
+    }
+
+    const created = await createAutomationFlow(root, {
+      casePath,
+      projectId: 'ui-1',
+      iteration: 'v1.0',
+      automationCaseIds: ['AUTO-CLERK', 'AUTO-AUDITOR'],
+      title: 'Self Heal Flow',
+      kind: 'smoke',
+    });
+    assert.ok(created.flow);
+    const helper = path.join(projectDir, 'helpers', 'lantern-locator-v1.ts');
+    assert.equal(fs.existsSync(helper), true);
+    const spec = fs.readFileSync(
+      path.join(projectDir, 'tests', 'iteration', 'v1.0.spec.ts'),
+      'utf8',
+    );
+    assert.match(spec, /from '\.\.\/\.\.\/helpers\/lantern-locator-v1'/);
+    assert.match(spec, /lanternAct\(roleFor\(/);
   });
 });

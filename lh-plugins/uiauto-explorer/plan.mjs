@@ -8,6 +8,12 @@
  * 计划绑定的定位器由 `/agent/probe` 回填，状态从 pending → bound。
  */
 import { STEP_ACTIONS } from './ir.mjs';
+import {
+  locatorAlternativePlan,
+  normalizeLocatorAlternatives,
+  normalizeLocatorSemantic,
+  normalizeLocatorSpec,
+} from './locator-metadata.mjs';
 
 /** 计划步允许的动作：截图是探索时给人看的工具动作，不是测试步骤 */
 export const PLAN_ACTIONS = STEP_ACTIONS.filter((action) => action !== 'screenshot');
@@ -64,6 +70,17 @@ export function normalizePlan(raw) {
     if (note && note !== target) step.note = note.slice(0, 200);
     if (PLAN_STATUSES.includes(item.status)) step.status = item.status;
     if (item.locator && typeof item.locator === 'object') step.locator = item.locator;
+    const alternatives = normalizeLocatorAlternatives(item.locatorAlternatives);
+    if (alternatives.length) step.locatorAlternatives = alternatives;
+    const semantic = normalizeLocatorSemantic(item.locatorSemantic);
+    if (semantic && (semantic.tag || semantic.role || semantic.name || semantic.testId)) {
+      step.locatorSemantic = semantic;
+    }
+    if (item.selfHeal === true || item.selfHeal?.enabled === true) {
+      step.selfHeal = { enabled: true };
+    } else if (item.selfHeal?.enabled === false) {
+      step.selfHeal = { enabled: false };
+    }
     if (item.warning) step.warning = clean(item.warning).slice(0, 200);
     const actorRoleId = clean(item.actorRoleId)
       .toLowerCase()
@@ -110,7 +127,19 @@ export function mergePlanWithModel(current, incoming) {
     if (!patch) return step;
     byId.delete(step.id);
     const out = { ...step };
-    if (patch.locator) out.locator = patch.locator;
+    if (patch.locator) {
+      const before = normalizeLocatorSpec(step.locator);
+      const after = normalizeLocatorSpec(patch.locator);
+      if (JSON.stringify(before) !== JSON.stringify(after)) {
+        delete out.locatorAlternatives;
+        delete out.locatorSemantic;
+        delete out.selfHeal;
+      }
+      out.locator = patch.locator;
+    }
+    if (patch.locatorAlternatives) out.locatorAlternatives = patch.locatorAlternatives;
+    if (patch.locatorSemantic) out.locatorSemantic = patch.locatorSemantic;
+    if (patch.selfHeal) out.selfHeal = patch.selfHeal;
     if (patch.warning) out.warning = patch.warning;
     // 用户已经绑定过的步骤不要被模型打回 pending
     if (patch.status && !(step.status === 'bound' && patch.status === 'pending')) {
@@ -170,20 +199,95 @@ export function bindPlanStep(plan, stepId, probe) {
   if (!Array.isArray(plan) || !stepId) return plan;
   return plan.map((step) => {
     if (step.id !== stepId) return step;
+    const {
+      locatorAlternatives: _locatorAlternatives,
+      locatorSemantic: _locatorSemantic,
+      selfHeal: _selfHeal,
+      ...baseStep
+    } = step;
     const locator = probe?.recommended ?? null;
     if (!locator) {
       return {
-        ...step,
+        ...baseStep,
         status: 'failed',
         warning: probe?.warning || '没有唯一候选，换一个更具体的元素',
       };
     }
+    const locatorAlternatives = normalizeLocatorAlternatives(probe?.alternatives);
+    const locatorSemantic = normalizeLocatorSemantic(probe?.semantic);
+    const hasLocatorMetadata =
+      Boolean(locatorAlternatives.length) &&
+      Boolean(
+        locatorSemantic && (locatorSemantic.tag || locatorSemantic.role || locatorSemantic.name),
+      );
+    const selfHealEnabled =
+      step.selfHeal?.enabled === false
+        ? false
+        : Boolean(
+            locatorAlternativePlan({
+              ...step,
+              locator,
+              locatorAlternatives,
+              locatorSemantic,
+              selfHeal: { enabled: true },
+            }),
+          );
     return {
-      ...step,
+      ...baseStep,
       status: 'bound',
       locator,
+      ...(locatorAlternatives.length ? { locatorAlternatives } : {}),
+      ...(hasLocatorMetadata ? { locatorSemantic } : {}),
+      ...(hasLocatorMetadata ? { selfHeal: { enabled: selfHealEnabled } } : {}),
       warning:
         probe?.confidence === 'high' ? '' : probe?.warning || '定位器不够稳，建议补 data-testid',
     };
   });
+}
+
+/**
+ * 模型提交 IR 时只复制 recommended，隐藏的备选 / 语义指纹仍留在计划里。
+ * 落盘前按 planStepId 或唯一相同的 action + locator 回填，且只接受完全相同的首选。
+ */
+export function hydrateIrFromPlan(rawIr, rawPlan) {
+  if (!rawIr || typeof rawIr !== 'object' || !Array.isArray(rawIr.steps)) return rawIr;
+  const plan = normalizePlan(rawPlan);
+  const byId = new Map(plan.map((step) => [step.id, step]));
+  return {
+    ...rawIr,
+    steps: rawIr.steps.map((rawStep) => {
+      if (!rawStep || typeof rawStep !== 'object') return rawStep;
+      const locator = normalizeLocatorSpec(rawStep.locator);
+      if (!locator) return rawStep;
+      const locatorKey = JSON.stringify(locator);
+      let matched = rawStep.planStepId ? byId.get(String(rawStep.planStepId)) : null;
+      if (!matched) {
+        const candidates = plan.filter(
+          (step) =>
+            step.action === rawStep.action &&
+            step.locator &&
+            JSON.stringify(normalizeLocatorSpec(step.locator)) === locatorKey,
+        );
+        if (candidates.length === 1) matched = candidates[0];
+      }
+      if (
+        !matched?.locator ||
+        JSON.stringify(normalizeLocatorSpec(matched.locator)) !== locatorKey
+      ) {
+        return rawStep;
+      }
+      return {
+        ...rawStep,
+        planStepId: rawStep.planStepId || matched.id,
+        locator,
+        ...(!rawStep.locatorAlternatives && matched.locatorAlternatives
+          ? { locatorAlternatives: matched.locatorAlternatives }
+          : {}),
+        ...(!rawStep.locatorSemantic && matched.locatorSemantic
+          ? { locatorSemantic: matched.locatorSemantic }
+          : {}),
+        ...(!rawStep.selfHeal && matched.selfHeal ? { selfHeal: matched.selfHeal } : {}),
+      };
+    }),
+  };
 }

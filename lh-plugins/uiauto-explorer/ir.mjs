@@ -7,7 +7,12 @@
  * - 代码风格、转义、环境变量读取都由模板保证，不受模型心情影响
  */
 
-import { ACTION_LOCATOR_REQUIRED, LOCATOR_KINDS, STEP_ACTIONS } from './contracts.mjs';
+import { ACTION_LOCATOR_REQUIRED, STEP_ACTIONS } from './contracts.mjs';
+import {
+  normalizeLocatorAlternatives,
+  normalizeLocatorSemantic,
+  normalizeLocatorSpec,
+} from './locator-metadata.mjs';
 
 export { STEP_ACTIONS };
 
@@ -42,9 +47,19 @@ export function normalizeIr(raw, fallback = {}) {
     if (!STEP_ACTIONS.includes(action)) continue;
     const locator = normalizeLocator(step.locator);
     if (LOCATOR_ACTIONS.has(action) && !locator) continue;
+    const locatorAlternatives = normalizeLocatorAlternatives(step.locatorAlternatives);
+    const locatorSemantic = normalizeLocatorSemantic(step.locatorSemantic);
+    const hasSelfHealMetadata = Boolean(locatorAlternatives.length && locatorSemantic?.strong);
+    const selfHealEnabled =
+      step.selfHeal?.enabled === false
+        ? false
+        : hasSelfHealMetadata || step.selfHeal?.enabled === true;
     normalized.push({
       action,
       locator: locator || undefined,
+      ...(locatorAlternatives.length ? { locatorAlternatives } : {}),
+      ...(hasSelfHealMetadata ? { locatorSemantic } : {}),
+      ...(hasSelfHealMetadata ? { selfHeal: { enabled: selfHealEnabled } } : {}),
       url: typeof step.url === 'string' ? step.url : undefined,
       value: step.value == null ? undefined : String(step.value),
       key: typeof step.key === 'string' ? step.key : undefined,
@@ -114,34 +129,7 @@ export function normalizeIr(raw, fallback = {}) {
 }
 
 export function normalizeLocator(raw) {
-  if (!raw || typeof raw !== 'object') return null;
-  const kind = String(raw.kind ?? '').trim();
-  if (!LOCATOR_KINDS.includes(kind)) return null;
-  const spec = { kind };
-  if (kind === 'role') {
-    const role = String(raw.role ?? '').trim();
-    if (!role) return null;
-    spec.role = role;
-    if (raw.name != null && String(raw.name).trim()) {
-      spec.name = String(raw.name).trim();
-      spec.exact = raw.exact !== false;
-    }
-  } else if (kind === 'attr') {
-    const attr = String(raw.attr ?? '').trim();
-    const value = String(raw.value ?? '').trim();
-    if (!attr || !value) return null;
-    spec.attr = attr;
-    spec.value = value;
-  } else {
-    const value = String(raw.value ?? '').trim();
-    if (!value) return null;
-    spec.value = value;
-    if (kind === 'label' || kind === 'placeholder' || kind === 'text') {
-      spec.exact = raw.exact !== false;
-    }
-  }
-  if (Number.isInteger(raw.nth) && Number(raw.nth) >= 0) spec.nth = Number(raw.nth);
-  return spec;
+  return normalizeLocatorSpec(raw);
 }
 
 /** `${NAME}` 这类占位符 → 环境变量读取，避免把账号写死进脚本 */

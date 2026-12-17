@@ -408,6 +408,8 @@ async function buildFlowBody(root, raw, apply) {
   const layout = detectEmitLayout(project.dir, health.testDir || '');
   const testDir = String(layout.testDir || 'tests').replaceAll(path.sep, '/');
   const iterationFile = path.posix.join(testDir, 'iteration', `${iteration}.spec.ts`);
+  const iterationDir = path.posix.dirname(iterationFile);
+  const helpersDir = layout.rootPages ? 'helpers' : `${testDir}/helpers`;
   const sourceText = checkpoints
     .map((checkpoint) => `${checkpoint.title} / 角色：${roleName(project, checkpoint.actorRoleId)}`)
     .join('\n');
@@ -421,8 +423,16 @@ async function buildFlowBody(root, raw, apply) {
     source: sourceText,
     steps,
   };
-  const spec = emitFiles(ir, 'ts', { testDir }).files.find((file) => file.role === 'spec');
+  const emitted = emitFiles(ir, 'ts', {
+    testDir,
+    pagesDir: layout.pagesDir,
+    fixturesDir: layout.fixturesDir,
+    helpersDir,
+    specDir: iterationDir,
+  });
+  const spec = emitted.files.find((file) => file.role === 'spec');
   if (!spec) fail('流程脚本生成失败');
+  const helperFiles = emitted.files.filter((file) => file.role === 'helper');
   const specAbs = path.resolve(project.dir, iterationFile);
   if (!specAbs.startsWith(`${path.resolve(project.dir)}${path.sep}`)) {
     fail('目标迭代文件路径越界', 400);
@@ -449,6 +459,7 @@ async function buildFlowBody(root, raw, apply) {
     flowCaseId,
     iterationFile,
     ir,
+    helperFiles,
     specAbs,
     existing,
     merged,
@@ -501,13 +512,26 @@ export async function createAutomationFlow(root, raw = {}) {
     businessFlowId,
     flowCaseId,
     ir,
+    helperFiles,
     specAbs,
     merged,
   } = body;
   let mapPatch = body.mapPatch;
+  const rootAbs = `${path.resolve(project.dir)}${path.sep}`;
+  const preparedHelpers = helperFiles.map((file) => {
+    const abs = path.resolve(project.dir, file.path);
+    if (!abs.startsWith(rootAbs)) fail('流程定位器 helper 路径越界', 400);
+    const existed = fs.existsSync(abs);
+    const before = existed ? fs.readFileSync(abs, 'utf8') : '';
+    if (existed && before !== file.content) {
+      fail(`版本化定位器 helper 与项目已有文件冲突：${file.path}`, 409);
+    }
+    return { ...file, abs, existed, before };
+  });
   const hadExistingFile = fs.existsSync(specAbs);
   const backup = hadExistingFile ? `${specAbs}.lantern-backup-${Date.now()}` : '';
   if (backup) fs.copyFileSync(specAbs, backup);
+  const createdHelpers = [];
   const mapFile = businessMapFilePath(root);
   const mapBefore = fs.existsSync(mapFile) ? fs.readFileSync(mapFile) : null;
   const flowStoreBefore = readFlowStore(root);
@@ -518,6 +542,11 @@ export async function createAutomationFlow(root, raw = {}) {
   let mapTouched = false;
   let sessionId = '';
   try {
+    for (const helper of preparedHelpers) {
+      if (helper.existed) continue;
+      writeFileAtomic(helper.abs, helper.content);
+      createdHelpers.push(helper.abs);
+    }
     if (!merged.unchanged) writeFileAtomic(specAbs, merged.content);
     if (raw.autoSupplementBusinessMap === true && mapPatch) {
       const applied = supplementAutomationFlow(root, {
@@ -686,6 +715,7 @@ export async function createAutomationFlow(root, raw = {}) {
       if (hadExistingFile) fs.copyFileSync(backup, specAbs);
       else fs.rmSync(specAbs, { force: true });
     }
+    for (const abs of createdHelpers) fs.rmSync(abs, { force: true });
     throw error;
   } finally {
     if (backup) fs.rmSync(backup, { force: true });

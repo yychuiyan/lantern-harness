@@ -376,9 +376,11 @@ UI 自动化闭环分为项目、原子评估、探索写盘、流程编排和�
 4. `lantern_case_automation_assess` 评估明确选择的功能用例并生成自动 / 手动执行方式、是否需要流程、稳定性、门禁资格、角色和原子 UI Plan。每批最多 100 条，页面默认按 20 条分片；只有 `scopeAction=keep` 才生成原子 UI 自动化，转接口 / 转性能 / 退役项不产生 `automationCases`；使用 `valueFrom` 的原子块会标记 `flowOnly`，只能通过流程运行。评估记录写入本机缓存，正式用例文件和项目尚未修改。
 5. 用户确认后 `lantern_case_automation_apply` 必须同时传 `selectedSourceCaseIds` 和 `selectedAutomationCaseIds`，只写入明确选择的可自动化用例，落到 `用例管理/自动化测试/`，并创建绑定 `automationCaseId`、目标 iteration 文件和脚本的生成会话。手动用例不生成伪自动化行；评估后技能或源文件变化会拒绝旧结果。
 6. 对返回的 `uiSessionId` 使用 `lantern_uiauto_agent_session_get`；用 `open`、`snapshot`、`action`、`wait`、`probe` 在当前目标系统中探索并绑定定位器。步骤可带 `actorRoleId`、检查点字段和 `captureAs` / `valueFrom`；缺角色登录态时先让用户补充。打开、快照、动作和等待都可传 `view=reference` 只拿 `observationId/runId/generation`；后续用 `lantern_uiauto_agent_observation` 按 `ref` 子树、深度或文本读取，用 `observations` 按运行/步骤筛选，用 `observation_diff` 比较语义变化。历史观测只读，不会操作页面或改变当前 `ref`。复杂交互按下方动作注册表和安全边界执行。
-7. `lantern_uiauto_agent_save` 保存 Plan / IR，`lantern_uiauto_agent_emit` 预览 spec、page object 和 fixture。`lantern_uiauto_agent_verify` 在隔离草稿中试跑；通过后再用 `lantern_uiauto_agent_write` 合并到项目 iteration 文件。
-8. 需要跨角色或完整业务链路时，先用 `lantern_case_automation_flow_preview` 预览检查点、Playwright 多 Context 脚本和业务地图只追加补丁。预览必须包含最新业务地图 revision；用户确认后调用 `flow_create` 写 iteration、流程、自动化用例文件中的「流程」行和地图。
-9. `lantern_case_automation_run` 启动正式批次，使用 `run_wait` / `run_get` 读取逐 automationCaseId 结果。生成技能或流程编排技能变化会把旧关联标为过期。原子用例全部通过时才同步来源功能用例；流程只回写自身 `checkpointResults`，失败后的后续检查点标 `not_reached`，并返回 `environment / login / missing_role / role_permission_mismatch / role_session_expired / locator / test_data / assertion / dependency` 分类。
+   - `probe` 返回首选、通过「唯一 + 指向同一 ref 元素」校验的备选、稳定性来源和元素语义指纹。绑定到计划步骤后，模型提交 IR 只需复制 `recommended`；Lantern 会按 `planStepId` 或唯一相同的动作 + 首选自动回填隐藏元数据。首选 `nth`、脆弱长 CSS、无强语义指纹或没有安全备选的步骤不会启用自动回退。
+   - 生成脚本运行时先试首选，再按保存顺序尝试稳定备选；每次尝试都要求当前唯一且标签 / 角色 / 可访问名称 / `testid` 语义一致。发生回退会写 `locator.self_healed`，并在正式运行记录的 `selfHeal` 中汇总；不会修改动作参数、填写值或断言。全部候选不可用时明确抛出 `LOCATOR_UNRESOLVED`，不能把同名但不同角色或 `testid` 冲突的元素当成自愈成功。
+7. `lantern_uiauto_agent_save` 保存 Plan / IR，`lantern_uiauto_agent_emit` 预览 spec、page object、fixture 和按需生成的版本化定位器 helper。`lantern_uiauto_agent_verify` 在隔离草稿中试跑；通过后再用 `lantern_uiauto_agent_write` 合并到项目 iteration 文件。
+8. 需要跨角色或完整业务链路时，先用 `lantern_case_automation_flow_preview` 预览检查点、Playwright 多 Context 脚本和业务地图只追加补丁。预览必须包含最新业务地图 revision；用户确认后调用 `flow_create` 写 iteration、流程、自动化用例文件中的「流程」行、必要的定位器 helper 和地图；中途失败时一起回滚。
+9. `lantern_case_automation_run` 启动正式批次，使用 `run_wait` / `run_get` 读取逐 automationCaseId 结果。生成技能或流程编排技能变化会把旧关联标为过期。原子用例全部通过时才同步来源功能用例；流程只回写自身 `checkpointResults`，失败后的后续检查点标 `not_reached`，并返回 `environment / login / missing_role / role_permission_mismatch / role_session_expired / locator / test_data / assertion / dependency` 分类。正式运行会注入 `LANTERN_RUN_ID` 与专属 `LANTERN_SELF_HEAL_LOG`，运行记录用 `selfHeal.count / events / logRel` 保存自愈回执，不能把发生过自愈等同于业务缺陷已修复。
 
 浏览器探索动作与边界：
 

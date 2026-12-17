@@ -1536,8 +1536,70 @@ function normalizeRun(raw) {
     allureResults: raw.allureResults === true,
     resultRel: text(raw.resultRel, 1024),
     logRel: text(raw.logRel, 1024),
+    selfHeal: normalizeRunSelfHeal(raw.selfHeal),
     error: text(raw.error, 4000),
   };
+}
+
+function normalizeRunSelfHeal(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  const events = Array.isArray(source.events)
+    ? source.events
+        .filter((item) => item && typeof item === 'object')
+        .slice(-500)
+        .map((item) => ({
+          at: text(item.at, 40),
+          runId: text(item.runId, 120),
+          stepId: text(item.stepId, 80),
+          action: text(item.action, 40),
+          primary: item.primary && typeof item.primary === 'object' ? item.primary : null,
+          selected: item.selected && typeof item.selected === 'object' ? item.selected : null,
+          source: text(item.source, 120),
+          stability: text(item.stability, 40),
+          candidateIndex: intOr(item.candidateIndex, 0, 0, 20),
+          attempts: Array.isArray(item.attempts)
+            ? item.attempts
+                .filter((attempt) => attempt && typeof attempt === 'object')
+                .slice(-20)
+                .map((attempt) => ({
+                  index: intOr(attempt.index, 0, 0, 20),
+                  count: intOr(attempt.count, 0, 0, 1_000_000),
+                  sameSemantic: attempt.sameSemantic === true,
+                  reason: text(attempt.reason, 300),
+                }))
+            : [],
+        }))
+    : [];
+  return {
+    count: intOr(source.count, events.length, 0, 1_000_000),
+    events,
+    logRel: text(source.logRel, 1024),
+  };
+}
+
+function readRunSelfHealLog(file, runId) {
+  try {
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > 5 * 1024 * 1024) return { count: 0, events: [] };
+    const matches = fs
+      .readFileSync(file, 'utf8')
+      .split(/\r?\n/)
+      .filter(Boolean)
+      .map((line) => {
+        try {
+          return JSON.parse(line);
+        } catch {
+          return null;
+        }
+      })
+      .filter(
+        (record) =>
+          record?.type === 'locator.self_healed' && (!record.runId || record.runId === runId),
+      );
+    return { count: matches.length, events: matches.slice(-500) };
+  } catch {
+    return { count: 0, events: [] };
+  }
 }
 
 function normalizeRunArgs(raw) {
@@ -2133,6 +2195,14 @@ function finishRun(root, entry, runId, exitCode, spawnError) {
   run.reportRel = reportRel;
   run.allureRel = allureRel;
   run.allureResults = allureResults;
+  const selfHealFile = pp ? path.join(pp.logDir, `${runId}.self-heal.jsonl`) : '';
+  const selfHeal = selfHealFile
+    ? readRunSelfHealLog(selfHealFile, runId)
+    : { count: 0, events: [] };
+  run.selfHeal = {
+    ...selfHeal,
+    logRel: selfHeal.count && selfHealFile ? toPosixRel(paths.dir, selfHealFile) : '',
+  };
   run.error = error;
 
   if (project) {
@@ -2220,6 +2290,7 @@ function startRun(root, body, executionPolicy = {}) {
   const resultRel = toPosixRel(paths.dir, resultAbs);
   const logAbs = path.join(pp.logDir, `${runId}.log`);
   const logRel = toPosixRel(paths.dir, logAbs);
+  const selfHealLogAbs = path.join(pp.logDir, `${runId}.self-heal.jsonl`);
   fs.mkdirSync(pp.reportDir, { recursive: true });
   fs.mkdirSync(pp.resultDir, { recursive: true });
   fs.mkdirSync(pp.logDir, { recursive: true });
@@ -2264,6 +2335,8 @@ function startRun(root, body, executionPolicy = {}) {
       // 面板选的 ENV：框架内部已经解析出 ENV 时以框架的为准（下面 resolved.env 覆盖它）
       ...(runEnv ? { ENV: runEnv } : {}),
       ...(resolved.env ?? {}),
+      LANTERN_RUN_ID: runId,
+      LANTERN_SELF_HEAL_LOG: selfHealLogAbs,
       FORCE_COLOR: '0',
       NO_COLOR: '1',
     },
@@ -2329,6 +2402,7 @@ function startRun(root, body, executionPolicy = {}) {
     reportRel: '',
     resultRel,
     logRel,
+    selfHeal: { count: 0, events: [], logRel: '' },
     error: '',
   };
   store.runs.push(run);
@@ -5271,10 +5345,14 @@ export function lhUiautoPlugin() {
             const record = text(body.sessionId, 64)
               ? readGeneratedSession(agentBaseDir, text(body.sessionId, 64))
               : null;
+            const specDir = record?.iterationFile
+              ? path.posix.dirname(String(record.iterationFile).replace(/\\/g, '/'))
+              : undefined;
             let multi = emitFiles(body.ir || {}, body.target, {
               testDir: layout.testDir,
               pagesDir: layout.pagesDir || undefined,
               fixturesDir: layout.fixturesDir || undefined,
+              specDir,
               tag: text(body.tag, 40),
               hasBaseURL: Boolean(body.hasBaseURL),
             });
@@ -5370,6 +5448,9 @@ export function lhUiautoPlugin() {
               const emitted = emitFiles(record.ir || {}, record.target, {
                 ...detectEmitLayout(project.dir),
                 hasBaseURL: projectHasBaseURL(project.dir),
+                specDir: record.iterationFile
+                  ? path.posix.dirname(String(record.iterationFile).replace(/\\/g, '/'))
+                  : undefined,
               });
               files = applyPinnedIterationTarget(project, record, emitted.files);
             } else if (record.iterationFile) {

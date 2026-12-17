@@ -12,11 +12,31 @@
 import path from 'node:path';
 
 import { emitCode } from './emit.mjs';
-import { locatorCode as tsLocator, valueCode as tsValue } from './emit-ts.mjs';
+import { locatorCode as tsLocator, locatorPlanCode, valueCode as tsValue } from './emit-ts.mjs';
 import { locatorCode as pyLocator, valueCode as pyValue } from './emit-python.mjs';
 import { DEFAULT_TEST_TAG, normalizeIr, normalizeTag, pythonFunctionName, slugify } from './ir.mjs';
+import { locatorAlternativePlan } from './locator-metadata.mjs';
+import {
+  renderSelfHealModule,
+  renderSelfHealPythonModule,
+  SELF_HEAL_HELPER_BASENAME,
+} from './self-heal.mjs';
 
 const q = (value) => JSON.stringify(String(value ?? ''));
+
+function pyLiteral(value) {
+  if (value == null) return 'None';
+  if (typeof value === 'boolean') return value ? 'True' : 'False';
+  if (typeof value === 'number') return Number.isFinite(value) ? String(value) : 'None';
+  if (typeof value === 'string') return q(value);
+  if (Array.isArray(value)) return `[${value.map(pyLiteral).join(', ')}]`;
+  if (typeof value === 'object') {
+    return `{${Object.entries(value)
+      .map(([key, item]) => `${q(key)}: ${pyLiteral(item)}`)
+      .join(', ')}}`;
+  }
+  return 'None';
+}
 
 /** 元素操作（进 page object）；导航类动作留在 spec */
 const ELEMENT_ACTIONS = new Set(['click', 'fill', 'select', 'press', 'hover', 'expect']);
@@ -112,7 +132,11 @@ export function splitPages(ir) {
     const used = new Set();
     for (const step of segment.steps) {
       if (!ELEMENT_ACTIONS.has(step.action) || !step.locator) continue;
-      methods.push({ step, name: uniqueName(methodBase(step), used) });
+      methods.push({
+        step,
+        name: uniqueName(methodBase(step), used),
+        irIndex: ir.steps.indexOf(step),
+      });
     }
     if (!methods.length) continue;
     const name = uniqueName(pageNameFor(segment.url), usedPageNames);
@@ -130,6 +154,29 @@ function tsMethod(method, index) {
   const { step, name } = method;
   const target = tsLocator(step.locator, 'this.page');
   const note = step.note ? `  /** ${step.note.replace(/\s+/g, ' ').slice(0, 120)} */\n` : '';
+  const plan = locatorPlanCode(step, method.irIndex ?? index);
+  if (plan) {
+    const act = (action) =>
+      `${note}  async ${name}(${
+        step.action === 'fill' || step.action === 'select'
+          ? 'value: string'
+          : step.action === 'press'
+            ? `key = ${q(step.key ?? 'Enter')}`
+            : ''
+      }) {\n    await lanternAct(this.page, ${plan}, async (target) => {\n      ${action}\n    });\n  }`;
+    if (step.action === 'fill') return act('await target.fill(value);');
+    if (step.action === 'select') return act('await target.selectOption(value);');
+    if (step.action === 'press') return act('await target.press(key);');
+    if (step.action === 'click') return act('await target.click();');
+    if (step.action === 'hover') return act('await target.hover();');
+    if (step.action === 'expect') {
+      if (step.text) {
+        return act(`await expect(target).toContainText(${q(step.text)});`);
+      }
+      if (step.state === 'hidden') return act('await expect(target).toBeHidden();');
+      return act('await expect(target).toBeVisible();');
+    }
+  }
   if (step.action === 'fill') {
     return `${note}  async ${name}(value: string) {\n    await ${target}.fill(value);\n  }`;
   }
@@ -157,12 +204,18 @@ function tsMethod(method, index) {
   return `${note}  async ${name}() {\n    // 第 ${index + 1} 步：${step.action}\n  }`;
 }
 
-export function renderTsPage(page) {
+export function renderTsPage(page, options = {}) {
+  const selfHeal = page.methods.some((method, index) =>
+    Boolean(locatorPlanCode(method.step, method.irIndex ?? index)),
+  );
   const lines = [];
   lines.push('/**');
   lines.push(` * ${page.name}：${page.url || '/'} 上的元素操作。`);
   lines.push(' */');
   lines.push("import { expect, type Page } from '@playwright/test';");
+  if (selfHeal && options.helperImport) {
+    lines.push(`import { lanternAct } from '${options.helperImport}';`);
+  }
   lines.push('');
   lines.push(`export class ${page.name} {`);
   lines.push('  constructor(private readonly page: Page) {}');
@@ -199,7 +252,7 @@ export function renderTsPage(page) {
   }
 }
 
-function flowActionLine(step, roleExpr, dataExpr) {
+function flowActionLine(step, roleExpr, dataExpr, index = 0) {
   const pageExpr = `${roleExpr}.page`;
   const valueExpr = step.valueFrom ? `flowValue(${q(step.valueFrom)})` : tsValue(step.value);
   const capture = (locatorExpr) => {
@@ -212,6 +265,36 @@ function flowActionLine(step, roleExpr, dataExpr) {
     }
     return [`${dataExpr}[${q(step.captureAs)}] = (await ${locatorExpr}.innerText()).trim();`];
   };
+  const plan = locatorPlanCode(step, index);
+  if (plan && step.action !== 'goto' && step.action !== 'wait' && step.action !== 'expectUrl') {
+    const body = [];
+    if (step.action === 'click') body.push('await target.click();');
+    else if (step.action === 'fill') body.push(`await target.fill(${valueExpr});`);
+    else if (step.action === 'select') body.push(`await target.selectOption(${valueExpr});`);
+    else if (step.action === 'hover') body.push('await target.hover();');
+    else if (step.action === 'press') body.push(`await target.press(${q(step.key ?? 'Enter')});`);
+    else if (step.action === 'expect') {
+      if (step.text) body.push(`await expect(target).toContainText(${tsValue(step.text)});`);
+      else if (step.state === 'hidden') body.push('await expect(target).toBeHidden();');
+      else body.push('await expect(target).toBeVisible();');
+    }
+    if (body.length) {
+      if (step.action === 'fill' || step.action === 'select') {
+        if (step.captureAs) body.push(`${dataExpr}[${q(step.captureAs)}] = ${valueExpr};`);
+      } else {
+        if (step.captureAs) {
+          if (step.captureSource === 'url') {
+            body.push(`${dataExpr}[${q(step.captureAs)}] = ${pageExpr}.url();`);
+          } else if (step.captureSource === 'value') {
+            body.push(`${dataExpr}[${q(step.captureAs)}] = await target.inputValue();`);
+          } else {
+            body.push(`${dataExpr}[${q(step.captureAs)}] = (await target.innerText()).trim();`);
+          }
+        }
+      }
+      return [`await lanternAct(${pageExpr}, ${plan}, async (target) => { ${body.join(' ')} });`];
+    }
+  }
 
   if (step.action === 'goto') {
     return [
@@ -284,6 +367,12 @@ export function renderTsFlowSpec(ir, options = {}) {
   }
   lines.push(' */');
   lines.push(`import { test, expect } from '${options.testImport || '@playwright/test'}';`);
+  if (
+    options.helperImport &&
+    ir.steps.some((step, index) => Boolean(locatorPlanCode(step, index)))
+  ) {
+    lines.push(`import { lanternAct } from '${options.helperImport}';`);
+  }
   lines.push('');
   lines.push('');
   if (automationCaseId) lines.push(`/* lantern-automation:start ${automationCaseId} */`);
@@ -328,7 +417,7 @@ export function renderTsFlowSpec(ir, options = {}) {
   lines.push('      };');
   let currentCheckpoint = '';
   let indent = '      ';
-  for (const step of ir.steps) {
+  for (const [stepIndex, step] of ir.steps.entries()) {
     const checkpoint = step.checkpointId || '';
     if (checkpoint !== currentCheckpoint) {
       if (currentCheckpoint) {
@@ -345,7 +434,7 @@ export function renderTsFlowSpec(ir, options = {}) {
     }
     if (step.note) lines.push(`${indent}// ${step.note.replace(/\s+/g, ' ').slice(0, 160)}`);
     const roleExpr = `roleFor(${q(step.actorRoleId || defaultRoleId)})`;
-    for (const action of flowActionLine(step, roleExpr, 'flowData')) {
+    for (const action of flowActionLine(step, roleExpr, 'flowData', stepIndex)) {
       lines.push(`${indent}${action}`);
     }
   }
@@ -469,6 +558,22 @@ function pyMethod(method, index) {
   const withValue = step.action === 'fill' || step.action === 'select';
   const signature = `def ${name}(self${withValue ? ', value: str' : ''}) -> None:`;
   const note = step.note ? `    # ${step.note.replace(/\s+/g, ' ').slice(0, 120)}\n` : '';
+  const plan = locatorAlternativePlan(step, `step-${(method.irIndex ?? index) + 1}`);
+  if (plan) {
+    const planCode = pyLiteral(plan);
+    const act = (action) =>
+      `${note}    ${signature}\n        lantern_act(self.page, ${planCode}, lambda target: ${action})`;
+    if (step.action === 'fill') return act('target.fill(value)');
+    if (step.action === 'select') return act('target.select_option(value)');
+    if (step.action === 'press') return act(`target.press(${q(step.key ?? 'Enter')})`);
+    if (step.action === 'click') return act('target.click()');
+    if (step.action === 'hover') return act('target.hover()');
+    if (step.action === 'expect') {
+      if (step.text) return act(`expect(target).to_contain_text(${q(step.text)})`);
+      if (step.state === 'hidden') return act('expect(target).to_be_hidden()');
+      return act('expect(target).to_be_visible()');
+    }
+  }
   if (step.action === 'fill') return `${note}    ${signature}\n        ${target}.fill(value)`;
   if (step.action === 'select') {
     return `${note}    ${signature}\n        ${target}.select_option(value)`;
@@ -491,11 +596,15 @@ function pyMethod(method, index) {
 }
 
 export function renderPyPage(page) {
+  const selfHeal = page.methods.some((method, index) =>
+    Boolean(locatorAlternativePlan(method.step, `step-${(method.irIndex ?? index) + 1}`)),
+  );
   const lines = [];
   lines.push('"""');
   lines.push(`${page.name}：${page.url || '/'} 上的元素操作。`);
   lines.push('"""');
   lines.push('from playwright.sync_api import Page, expect');
+  if (selfHeal) lines.push('from pages.lantern_locator import lantern_act');
   lines.push('');
   lines.push('');
   lines.push(`class ${page.name}:`);
@@ -632,11 +741,20 @@ export function emitFiles(rawIr, target, options = {}) {
   const ir = normalizeIr(rawIr, { target });
   const language = target === 'python' || ir.target === 'python' ? 'python' : 'ts';
   const testDir = normalizeDir(options.testDir, 'tests');
+  const specDir = normalizeDir(options.specDir, testDir);
   // 页面对象 / fixture 的落点：企业级骨架在根级，老项目在 testDir 下
   const pagesDir = normalizeDir(options.pagesDir, `${testDir}/pages`);
   const fixturesDir = normalizeDir(options.fixturesDir, `${testDir}/fixtures`);
+  const rootLevelPages = pagesDir === 'pages' || !pagesDir.startsWith(`${testDir}/`);
+  const helpersDir = normalizeDir(
+    options.helpersDir,
+    rootLevelPages ? 'helpers' : `${testDir}/helpers`,
+  );
   const single = emitCode(ir, language);
   const multiRole = Object.keys(ir.roleStorageStates || {}).length > 0;
+  const hasSelfHeal = ir.steps.some((step, index) =>
+    Boolean(locatorAlternativePlan(step, `step-${index + 1}`)),
+  );
   if (multiRole && language !== 'ts') {
     throw new Error('多角色流程脚本当前只支持 Playwright + TypeScript');
   }
@@ -645,11 +763,19 @@ export function emitFiles(rawIr, target, options = {}) {
 
   if (language === 'python') {
     files.push({
-      path: `${testDir}/${single.filename}`,
+      path: `${specDir}/${single.filename}`,
       content: renderPySpec(ir, pages),
       language: 'python',
       role: 'spec',
     });
+    if (hasSelfHeal) {
+      files.push({
+        path: `${pagesDir}/lantern_locator.py`,
+        content: renderSelfHealPythonModule(),
+        language: 'python',
+        role: 'helper',
+      });
+    }
     for (const page of pages) {
       files.push({
         path: `${pagesDir}/${snake(page.name).replace(/_page$/, '')}_page.py`,
@@ -660,24 +786,35 @@ export function emitFiles(rawIr, target, options = {}) {
     }
   } else {
     const fixturePath = `${fixturesDir}/auth-state.ts`;
-    const fixtureImport = `${relativeImport(testDir, fixturesDir)}/auth-state`;
+    const fixtureImport = `${relativeImport(specDir, fixturesDir)}/auth-state`;
+    const helperImport = `${relativeImport(specDir, helpersDir)}/${SELF_HEAL_HELPER_BASENAME}`;
+    const pageHelperImport = `${relativeImport(pagesDir, helpersDir)}/${SELF_HEAL_HELPER_BASENAME}`;
     const useFixture = !multiRole && Boolean(ir.storageState) && options.fixture !== false;
     files.push({
-      path: `${testDir}/${single.filename}`,
+      path: `${specDir}/${single.filename}`,
       content: renderTsSpec(ir, pages, {
         fixturePath: useFixture ? fixturePath : '',
         fixtureImport,
-        pagesImport: relativeImport(testDir, pagesDir),
+        pagesImport: relativeImport(specDir, pagesDir),
+        helperImport,
         tag: options.tag,
         testImport: options.testImport,
       }),
       language: 'ts',
       role: 'spec',
     });
+    if (hasSelfHeal) {
+      files.push({
+        path: `${helpersDir}/${SELF_HEAL_HELPER_BASENAME}.ts`,
+        content: renderSelfHealModule(),
+        language: 'ts',
+        role: 'helper',
+      });
+    }
     for (const page of pages) {
       files.push({
         path: `${pagesDir}/${page.name}.ts`,
-        content: renderTsPage(page),
+        content: renderTsPage(page, { helperImport: pageHelperImport }),
         language: 'ts',
         role: 'page',
       });

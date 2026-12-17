@@ -334,6 +334,9 @@ function mergeServerPlan(prev: UiPlanStep[], incoming: UiPlanStep[]): UiPlanStep
       ...step,
       status: next.status,
       locator: next.locator,
+      locatorAlternatives: next.locatorAlternatives,
+      locatorSemantic: next.locatorSemantic,
+      selfHeal: next.selfHeal,
       warning: next.warning,
     };
   });
@@ -638,6 +641,7 @@ function dirName(filePath: string) {
 function roleMeta(role: string) {
   if (role === 'page') return { label: '页面', className: 'bg-sky-50 text-sky-600' };
   if (role === 'fixture') return { label: '登录态', className: 'bg-violet-50 text-violet-600' };
+  if (role === 'helper') return { label: '自愈运行时', className: 'bg-amber-50 text-amber-700' };
   return { label: '用例', className: 'bg-emerald-50 text-emerald-600' };
 }
 
@@ -1243,7 +1247,7 @@ export default function UiAutoGenerate({
   }, []);
 
   /**
-   * 按当前 IR 出整组文件（spec + page object + fixture）。
+   * 按当前 IR 出整组文件（spec + page object + fixture + 可选自愈 helper）。
    * testDir 从建议路径反推；page object / fixture 的落点由服务端按项目实际目录判定
    * （企业级骨架在根级 pages/，老项目在 tests/pages/），所以这里带上 projectId。
    */
@@ -1971,7 +1975,7 @@ export default function UiAutoGenerate({
         kind: 'info',
         name: '生成代码',
         detail: emittedFiles.length
-          ? `按步骤出了 ${emittedFiles.length} 个文件（用例 / 页面对象 / 登录态）`
+          ? `按步骤出了 ${emittedFiles.length} 个文件（含用例、页面对象、登录态或定位器运行时）`
           : '步骤已就绪，代码页可点「重新出码」',
         status: 'done',
       });
@@ -3382,7 +3386,7 @@ export default function UiAutoGenerate({
                   </div>
                 ) : writeFiles.length ? (
                   <div className="flex min-h-0 flex-1">
-                    {/* 文件清单：主用例 / 页面对象 / 登录态 */}
+                    {/* 文件清单：主用例 / 页面对象 / 登录态 / 定位器运行时 */}
                     <div className="flex w-56 shrink-0 flex-col border-r border-stone-100">
                       <div className="flex shrink-0 items-center gap-2 border-b border-stone-100 px-2.5 py-1.5">
                         <span className="text-[11px] font-medium text-stone-600">
@@ -3520,7 +3524,8 @@ export default function UiAutoGenerate({
                   </div>
                 ) : (
                   <div className="flex h-full items-center justify-center px-4 text-center text-xs leading-relaxed text-stone-400">
-                    生成步骤并试跑后，这里会列出要写入项目的 spec、页面对象与登录态文件
+                    生成步骤并试跑后，这里会列出要写入项目的
+                    spec、页面对象、登录态与定位器运行时文件
                   </div>
                 )
               ) : null}

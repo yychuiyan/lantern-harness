@@ -157,7 +157,7 @@ describe('自动化触发策略', () => {
   });
 
   it('定时触发在到期时只创建一个幂等批次，并推进下一时间', () => {
-    const startAt = '2026-12-17T01:00:00.000Z';
+    const startAt = '2099-12-17T01:00:00.000Z';
     const created = saveTrigger(
       root,
       triggerInput({
@@ -168,17 +168,17 @@ describe('自动化触发策略', () => {
       }),
     );
     assert.equal(created.trigger.schedule.nextRunAt, startAt);
-    assert.equal(runDueTriggers(root, { now: new Date('2026-12-17T00:59:00.000Z') }).length, 0);
-    const due = runDueTriggers(root, { now: new Date('2026-12-17T01:00:10.000Z') });
+    assert.equal(runDueTriggers(root, { now: new Date('2099-12-17T00:59:00.000Z') }).length, 0);
+    const due = runDueTriggers(root, { now: new Date('2099-12-17T01:00:10.000Z') });
     assert.equal(due.length, 1);
     assert.equal(due[0].dispatched, true);
     assert.equal(due[0].batch.trigger.kind, 'schedule');
-    assert.equal(due[0].nextRunAt, '2026-12-17T01:05:00.000Z');
-    assert.equal(runDueTriggers(root, { now: new Date('2026-12-17T01:00:20.000Z') }).length, 0);
+    assert.equal(due[0].nextRunAt, '2099-12-17T01:05:00.000Z');
+    assert.equal(runDueTriggers(root, { now: new Date('2099-12-17T01:00:20.000Z') }).length, 0);
     assert.equal(listBatchRuns(root, { triggerId: created.trigger.id }).total, 1);
     assert.equal(listTriggerRuns(root, { triggerId: created.trigger.id }).total, 1);
 
-    const next = runDueTriggers(root, { now: new Date('2026-12-17T01:05:05.000Z') });
+    const next = runDueTriggers(root, { now: new Date('2099-12-17T01:05:05.000Z') });
     assert.equal(next.length, 1);
     assert.notEqual(next[0].batch.id, due[0].batch.id);
     assert.equal(next[0].batch.idempotencyKey.startsWith('trigger:'), true);
