@@ -1537,6 +1537,7 @@ function normalizeRun(raw) {
     resultRel: text(raw.resultRel, 1024),
     logRel: text(raw.logRel, 1024),
     selfHeal: normalizeRunSelfHeal(raw.selfHeal),
+    locator: normalizeRunLocator(raw.locator),
     error: text(raw.error, 4000),
   };
 }
@@ -1577,11 +1578,33 @@ function normalizeRunSelfHeal(raw) {
   };
 }
 
-function readRunSelfHealLog(file, runId) {
+function normalizeRunLocator(raw) {
+  const source = raw && typeof raw === 'object' ? raw : {};
+  return {
+    measured: source.measured === true,
+    resolvedHits: intOr(source.resolvedHits, 0, 0, 1_000_000),
+    primaryHits: intOr(source.primaryHits, 0, 0, 1_000_000),
+    fallbackHits: intOr(source.fallbackHits, 0, 0, 1_000_000),
+    unresolved: intOr(source.unresolved, 0, 0, 1_000_000),
+    logRel: text(source.logRel, 1024),
+  };
+}
+
+function readRunLocatorLog(file, runId) {
+  const empty = {
+    selfHeal: { count: 0, events: [] },
+    locator: {
+      measured: false,
+      resolvedHits: 0,
+      primaryHits: 0,
+      fallbackHits: 0,
+      unresolved: 0,
+    },
+  };
   try {
     const stat = fs.statSync(file);
-    if (!stat.isFile() || stat.size > 5 * 1024 * 1024) return { count: 0, events: [] };
-    const matches = fs
+    if (!stat.isFile() || stat.size > 5 * 1024 * 1024) return empty;
+    const records = fs
       .readFileSync(file, 'utf8')
       .split(/\r?\n/)
       .filter(Boolean)
@@ -1594,11 +1617,32 @@ function readRunSelfHealLog(file, runId) {
       })
       .filter(
         (record) =>
-          record?.type === 'locator.self_healed' && (!record.runId || record.runId === runId),
+          ['locator.resolved', 'locator.self_healed', 'locator.unresolved'].includes(
+            record?.type,
+          ) &&
+          (!record.runId || record.runId === runId),
       );
-    return { count: matches.length, events: matches.slice(-500) };
+    const selfHealed = records.filter((record) => record.type === 'locator.self_healed');
+    const primary = records.filter((record) => record.type === 'locator.resolved');
+    const unresolved = records.filter((record) => record.type === 'locator.unresolved');
+    const measured = records.some(
+      (record) => Number(record.contractVersion) >= 2 && record.type.startsWith('locator.'),
+    );
+    return {
+      selfHeal: {
+        count: selfHealed.length,
+        events: selfHealed.slice(-500),
+      },
+      locator: {
+        measured,
+        resolvedHits: measured ? primary.length + selfHealed.length : 0,
+        primaryHits: measured ? primary.length : 0,
+        fallbackHits: selfHealed.length,
+        unresolved: unresolved.length,
+      },
+    };
   } catch {
-    return { count: 0, events: [] };
+    return empty;
   }
 }
 
@@ -2196,12 +2240,27 @@ function finishRun(root, entry, runId, exitCode, spawnError) {
   run.allureRel = allureRel;
   run.allureResults = allureResults;
   const selfHealFile = pp ? path.join(pp.logDir, `${runId}.self-heal.jsonl`) : '';
-  const selfHeal = selfHealFile
-    ? readRunSelfHealLog(selfHealFile, runId)
-    : { count: 0, events: [] };
+  const locatorLog = selfHealFile
+    ? readRunLocatorLog(selfHealFile, runId)
+    : {
+        selfHeal: { count: 0, events: [] },
+        locator: {
+          measured: false,
+          resolvedHits: 0,
+          primaryHits: 0,
+          fallbackHits: 0,
+          unresolved: 0,
+        },
+      };
+  const hasLocatorEvidence = Boolean(locatorLog.selfHeal.count || locatorLog.locator.measured);
+  const logRel = hasLocatorEvidence && selfHealFile ? toPosixRel(paths.dir, selfHealFile) : '';
   run.selfHeal = {
-    ...selfHeal,
-    logRel: selfHeal.count && selfHealFile ? toPosixRel(paths.dir, selfHealFile) : '',
+    ...locatorLog.selfHeal,
+    logRel: locatorLog.selfHeal.count ? logRel : '',
+  };
+  run.locator = {
+    ...locatorLog.locator,
+    logRel,
   };
   run.error = error;
 
@@ -2403,6 +2462,14 @@ function startRun(root, body, executionPolicy = {}) {
     resultRel,
     logRel,
     selfHeal: { count: 0, events: [], logRel: '' },
+    locator: {
+      measured: false,
+      resolvedHits: 0,
+      primaryHits: 0,
+      fallbackHits: 0,
+      unresolved: 0,
+      logRel: '',
+    },
     error: '',
   };
   store.runs.push(run);
@@ -5757,4 +5824,13 @@ export function readAutomationProjectRun(root, id) {
   const run = findRun(readStore(root).store, id);
   if (!run) throw new Error('自动化执行记录不存在');
   return runView(run);
+}
+
+export function listAutomationProjectRuns(root, ids = []) {
+  const wanted = new Set(
+    (Array.isArray(ids) ? ids : []).map((item) => String(item || '').trim()).filter(Boolean),
+  );
+  return readStore(root)
+    .store.runs.filter((run) => !wanted.size || wanted.has(run.id))
+    .map(runView);
 }

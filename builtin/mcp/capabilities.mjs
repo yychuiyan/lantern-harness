@@ -141,7 +141,10 @@ export function mcpCapabilityManifest(options = {}) {
       workspaceLinks: true,
       runTrend: true,
       bundlePagination: true,
-      locatorSelfHealing: false,
+      locatorSelfHealing: true,
+      flakyMetrics: true,
+      caseIsolation: true,
+      reviewReruns: true,
       visualDiff: false,
     },
     contracts: {

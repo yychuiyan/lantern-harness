@@ -316,7 +316,7 @@ describe('自愈代码生成', () => {
       multi.files.map((file) => [file.path, file.role]),
       [
         ['tests/save-flow.spec.ts', 'spec'],
-        ['tests/helpers/lantern-locator-v1.ts', 'helper'],
+        ['tests/helpers/lantern-locator-v2.ts', 'helper'],
         ['tests/pages/HomePage.ts', 'page'],
       ],
     );
@@ -324,7 +324,7 @@ describe('自愈代码生成', () => {
     const page = multi.files.find((file) => file.role === 'page');
     assert.ok(helper && page);
     assert.match(helper.content, /export async function lanternAct/);
-    assert.match(page.content, /from '\.\.\/helpers\/lantern-locator-v1'/);
+    assert.match(page.content, /from '\.\.\/helpers\/lantern-locator-v2'/);
     assert.match(page.content, /lanternAct\(this\.page,/);
     assert.equal((parseTs(helper.content).diagnostics ?? []).length, 0);
 
@@ -342,11 +342,11 @@ describe('自愈代码生成', () => {
         specDir: 'tests/iteration',
       },
     );
-    assert.ok(flow.files.some((file) => file.path === 'helpers/lantern-locator-v1.ts'));
+    assert.ok(flow.files.some((file) => file.path === 'helpers/lantern-locator-v2.ts'));
     const flowSpec = flow.files.find((file) => file.role === 'spec');
     assert.ok(flowSpec);
     assert.equal(flowSpec.path, 'tests/iteration/multi-role-flow.spec.ts');
-    assert.match(flowSpec.content, /from '\.\.\/\.\.\/helpers\/lantern-locator-v1'/);
+    assert.match(flowSpec.content, /from '\.\.\/\.\.\/helpers\/lantern-locator-v2'/);
     assert.match(flowSpec.content, /lanternAct\(roleFor\("clerk"\)\.page,/);
   });
 
@@ -418,7 +418,7 @@ describe('真实 Chromium 受控自愈', () => {
         target: ts.ScriptTarget.ES2022,
       },
     }).outputText;
-    const helper = path.join(tempDir, 'lantern-locator-v1.mjs');
+    const helper = path.join(tempDir, 'lantern-locator-v2.mjs');
     fs.writeFileSync(helper, output);
     generated = (await import(
       `${pathToFileURL(helper).href}?t=${Date.now()}`
@@ -472,6 +472,62 @@ describe('真实 Chromium 受控自愈', () => {
     assert.equal(event.stepId, 'save');
     assert.equal(event.candidateIndex, 1);
     assert.equal(event.attempts[0].reason, 'not_unique');
+    await page.close();
+  });
+
+  it('首选正常命中写 locator.resolved，全部失效写 locator.unresolved', async () => {
+    const page = await browser.newPage();
+    await page.goto(`${baseURL}/fallback`);
+    let primaryLog = '';
+    await withLog('run-primary', async (file) => {
+      primaryLog = file;
+      const result = await generated.lanternAct(
+        page,
+        {
+          ...planFor(
+            { kind: 'role', role: 'button', name: '保存', exact: true },
+            { kind: 'text', value: '保存', exact: true },
+          ),
+          alternatives: [
+            {
+              locator: { kind: 'text', value: '保存', exact: true },
+              source: 'text 精确',
+              stability: 'medium',
+            },
+          ],
+        },
+        async (target: any) => target.click(),
+      );
+      assert.equal(result.healed, false);
+    });
+    const resolved = JSON.parse(fs.readFileSync(primaryLog, 'utf8').trim());
+    assert.equal(resolved.type, 'locator.resolved');
+    assert.equal(resolved.contractVersion, 2);
+    assert.equal(resolved.candidateIndex, 0);
+    assert.equal(resolved.source, 'primary');
+
+    let failureLog = '';
+    await withLog('run-unresolved', async (file) => {
+      failureLog = file;
+      await assert.rejects(
+        () =>
+          generated.lanternAct(
+            page,
+            planFor(
+              { kind: 'testid', value: 'missing-primary' },
+              { kind: 'role', role: 'button', name: '不存在', exact: true },
+            ),
+            async () => undefined,
+          ),
+        (error: any) => error.code === 'LOCATOR_UNRESOLVED',
+      );
+    });
+    const unresolved = JSON.parse(fs.readFileSync(failureLog, 'utf8').trim());
+    assert.equal(unresolved.type, 'locator.unresolved');
+    assert.equal(unresolved.contractVersion, 2);
+    assert.equal(unresolved.candidateIndex, -1);
+    assert.equal(unresolved.attempts.length, 2);
+    assert.match(unresolved.error, /定位器不可用/);
     await page.close();
   });
 
@@ -665,7 +721,7 @@ describe('正式自动化运行回执', () => {
         '#!/usr/bin/env node',
         "const fs = require('node:fs');",
         'const record = {',
-        '  contractVersion: 1,',
+        '  contractVersion: 2,',
         "  type: 'locator.self_healed',",
         '  at: new Date().toISOString(),',
         '  runId: process.env.LANTERN_RUN_ID,',
@@ -677,6 +733,7 @@ describe('正式自动化运行回执', () => {
         '  attempts: [{ index: 0, count: 0, sameSemantic: false, reason: "not_unique" }],',
         '};',
         "fs.appendFileSync(process.env.LANTERN_SELF_HEAL_LOG, JSON.stringify(record) + '\\n');",
+        "fs.appendFileSync(process.env.LANTERN_SELF_HEAL_LOG, JSON.stringify({ ...record, type: 'locator.resolved', candidateIndex: 0, source: 'primary', stability: 'primary' }) + '\\n');",
         'fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_NAME, JSON.stringify({ stats: { expected: 1, unexpected: 0, skipped: 0, flaky: 0, duration: 1 }, suites: [], errors: [] }));',
         '',
       ].join('\n'),
@@ -716,6 +773,11 @@ describe('正式自动化运行回执', () => {
       assert.equal(run.selfHeal.events[0].candidateIndex, 1);
       assert.match(run.selfHeal.logRel, /\.self-heal\.jsonl$/);
       assert.equal(fs.existsSync(path.join(paths.dir, run.selfHeal.logRel)), true);
+      assert.equal(run.locator.measured, true);
+      assert.equal(run.locator.resolvedHits, 2);
+      assert.equal(run.locator.primaryHits, 1);
+      assert.equal(run.locator.fallbackHits, 1);
+      assert.equal(run.locator.unresolved, 0);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

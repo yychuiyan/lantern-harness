@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http from 'node:http';
 import os from 'node:os';
@@ -9,7 +10,13 @@ import { after, before, describe, it } from 'node:test';
 import { __resetSpaceContext, setActiveRoot } from '../../builtin/session/space-context.mjs';
 import { spaceConfigFile, spaceLocalFile } from '../../builtin/session/space-layout.mjs';
 import { lhCaseAutomationPlugin } from '../../lh-plugins/lh-case-automation.mjs';
-import { upsertAutomationLinks } from '../../lh-plugins/case-automation/store.mjs';
+import {
+  upsertAutomationLinks,
+  writeBatch,
+  writeBatchShard,
+} from '../../lh-plugins/case-automation/store.mjs';
+import { getBatch } from '../../lh-plugins/case-automation/service.mjs';
+import { snapshotAutomationCase } from '../../lh-plugins/case-automation/batch-shards.mjs';
 import { getQueueTask } from '../../builtin/queue/client.mjs';
 
 let root = '';
@@ -194,5 +201,146 @@ describe('自动化批次分片、汇总与重跑 API', () => {
       body: '{}',
     });
     assert.equal(oldToken.status, 401);
+  });
+
+  it('稳定性 API 汇总 Flaky、隔离、创建复核并按上限受控重跑', async () => {
+    const batchId = crypto.randomUUID();
+    const snapshot = snapshotAutomationCase(
+      {
+        automationCaseId: 'API-BATCH-A',
+        title: 'A',
+        projectId: 'project-a',
+        iterationFile: 'tests/a.spec.ts',
+        iteration: 'v1',
+      },
+      'qa',
+    );
+    writeBatch(root, {
+      version: 2,
+      id: batchId,
+      createdAt: '2026-12-17T01:00:00.000Z',
+      updatedAt: '2026-12-17T01:00:00.000Z',
+      status: 'completed',
+      env: 'qa',
+      automationCaseIds: ['API-BATCH-A'],
+      caseSnapshots: [snapshot],
+      shardPolicy: { version: 1, dimensions: ['project'], maxShardSize: 20 },
+      shards: [
+        {
+          id: 'shard-0001',
+          index: 1,
+          key: 'project=project-a',
+          part: 1,
+          filters: { project: 'project-a' },
+          automationCaseIds: ['API-BATCH-A'],
+          status: 'completed',
+          queueTaskId: '',
+        },
+      ],
+      items: [],
+      rootBatchId: batchId,
+      parentBatchId: '',
+      retryOfBatchId: '',
+      generation: 0,
+      runKind: 'standard',
+      retryBatchIds: [],
+    });
+    writeBatchShard(root, batchId, {
+      id: 'shard-0001',
+      batchId,
+      status: 'completed',
+      automationCaseIds: ['API-BATCH-A'],
+      items: [
+        {
+          automationCaseId: 'API-BATCH-A',
+          status: 'failed',
+          error: 'locator not found',
+          durationMs: 120,
+        },
+      ],
+      error: '',
+      usage: {},
+    });
+    getBatch(root, batchId);
+
+    const listed = await call('/stability/cases?limit=10');
+    assert.equal(listed.status, 200);
+    assert.equal(listed.data.cases[0].automationCaseId, 'API-BATCH-A');
+    assert.equal(listed.data.cases[0].classification, 'insufficient');
+    const revision = listed.data.revision;
+
+    const isolated = await call('/stability/cases/API-BATCH-A/isolate', {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedRevision: revision,
+        reason: 'API 隔离验证',
+        category: 'locator',
+      }),
+    });
+    assert.equal(isolated.status, 200);
+    assert.equal(isolated.data.case.isolated, true);
+
+    const released = await call('/stability/cases/API-BATCH-A/release', {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedRevision: isolated.data.revision,
+        reason: 'API 恢复验证',
+      }),
+    });
+    assert.equal(released.status, 200);
+    assert.equal(released.data.case.isolated, false);
+
+    const review = await call('/stability/reviews', {
+      method: 'POST',
+      body: JSON.stringify({
+        automationCaseId: 'API-BATCH-A',
+        expectedRevision: released.data.revision,
+        reason: 'API 复核验证',
+        maxReruns: 1,
+      }),
+    });
+    assert.equal(review.status, 200);
+    assert.equal(review.data.review.status, 'open');
+
+    const rerun = await call(`/stability/reviews/${review.data.review.id}/rerun`, {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedRevision: review.data.revision,
+        idempotencyKey: 'api-review-rerun-1',
+      }),
+    });
+    assert.equal(rerun.status, 200);
+    assert.equal(rerun.data.batch.runKind, 'review');
+    assert.equal(rerun.data.review.status, 'rerun_pending');
+
+    const pendingDecision = await call(`/stability/reviews/${review.data.review.id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedRevision: rerun.data.revision,
+        decision: 'flaky',
+        note: '尚未结束',
+      }),
+    });
+    assert.equal(pendingDecision.status, 409);
+
+    await call(`/runs/${rerun.data.batch.id}/stop`, {
+      method: 'POST',
+      body: '{}',
+    });
+    const reviewed = await call(`/stability/reviews/${review.data.review.id}`);
+    assert.equal(reviewed.status, 200);
+    assert.equal(reviewed.data.review.status, 'needs_manual_review');
+    assert.equal(reviewed.data.review.rerunSummary.incomplete, 1);
+    const decided = await call(`/stability/reviews/${review.data.review.id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedRevision: reviewed.data.revision,
+        decision: 'defect',
+        note: '按原始失败保留缺陷判断',
+      }),
+    });
+    assert.equal(decided.status, 200);
+    assert.equal(decided.data.review.status, 'closed');
+    assert.equal(decided.data.review.decision, 'defect');
   });
 });

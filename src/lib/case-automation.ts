@@ -147,6 +147,9 @@ export interface CaseAutomationBatch {
   rootBatchId?: string;
   retryOfBatchId?: string;
   generation?: number;
+  runKind?: 'standard' | 'failed_retry' | 'review';
+  reviewTaskId?: string;
+  reviewAttempt?: number;
   retryBatchIds?: string[];
   shards?: Array<{
     id: string;
@@ -168,6 +171,124 @@ export interface CaseAutomationBatch {
   summary?: CaseAutomationBatchSummary;
   createdAt: string;
   updatedAt: string;
+}
+
+export type CaseAutomationFlakyClassification =
+  'flaky' | 'broken' | 'insufficient' | 'stable' | 'no_history';
+
+export interface CaseAutomationFlakyMetrics {
+  version: number;
+  windowSize: number;
+  samples: number;
+  executed: number;
+  passed: number;
+  failed: number;
+  skipped: number;
+  passRate: number;
+  failureRate: number;
+  transitions: number;
+  transitionRate: number;
+  flakeScore: number;
+  classification: CaseAutomationFlakyClassification;
+  confidence: 'high' | 'medium' | 'low';
+  duration: { totalMs: number; averageMs: number; p95Ms: number; maxMs: number };
+  locator: {
+    measuredRuns: number;
+    coverageRate: number;
+    resolvedHits: number;
+    primaryHits: number;
+    fallbackHits: number;
+    unresolved: number;
+    selfHealEvents: number;
+    locatorFailures: number;
+  };
+  failureCategories: Record<string, number>;
+  firstRunAt: string;
+  lastRunAt: string;
+}
+
+export interface CaseAutomationStabilityReview {
+  id: string;
+  automationCaseId: string;
+  title: string;
+  status: 'open' | 'rerun_pending' | 'needs_manual_review' | 'closed';
+  reason: string;
+  note: string;
+  maxReruns: number;
+  rerunsUsed: number;
+  rerunsRemaining: number;
+  pending: boolean;
+  canRerun: boolean;
+  canDecide: boolean;
+  decision: '' | 'flaky' | 'defect' | 'environment' | 'inconclusive';
+  decisionNote: string;
+  baseline: {
+    batchId: string;
+    rootBatchId: string;
+    runId: string;
+    status: string;
+    failureCategory: string;
+    finishedAt: string;
+    metrics: Omit<CaseAutomationFlakyMetrics, 'version' | 'windowSize'>;
+    evidence: Record<string, unknown>;
+  };
+  attempts: Array<{
+    attempt: number;
+    batchId: string;
+    status: string;
+    outcome?: string;
+    runId?: string;
+    durationMs?: number;
+    error?: string;
+    triggeredAt: string;
+    finishedAt?: string;
+  }>;
+  rerunSummary: {
+    total: number;
+    passed: number;
+    failed: number;
+    incomplete: number;
+    pending: number;
+  };
+  nextAction: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CaseAutomationStabilityCase {
+  automationCaseId: string;
+  title: string;
+  projectId: string;
+  projectName: string;
+  roleId: string;
+  environment: string;
+  version: string;
+  iterationFile: string;
+  classification: CaseAutomationFlakyClassification;
+  metrics: CaseAutomationFlakyMetrics;
+  isolated: boolean;
+  isolationHistory: Array<Record<string, unknown>>;
+  isolation: null | {
+    isolated: true;
+    category: 'flaky' | 'locator' | 'data' | 'environment' | 'unknown';
+    reason: string;
+    note: string;
+    isolatedAt: string;
+    evidence: Record<string, unknown> | null;
+    history: Array<Record<string, unknown>>;
+  };
+  reviews: CaseAutomationStabilityReview[];
+  openReviewCount: number;
+  history: Array<Record<string, unknown>>;
+  trend: Array<{
+    batchId: string;
+    runId: string;
+    status: 'passed' | 'failed' | 'skipped';
+    finishedAt: string;
+    durationMs: number;
+    locatorResolved: number | null;
+    selfHealed: number;
+  }>;
 }
 
 export interface CaseAutomationBatchSummary {
@@ -381,6 +502,7 @@ export async function startCaseAutomationBatch(params: {
   automationCaseIds: string[];
   env?: string;
   idempotencyKey?: string;
+  includeIsolated?: boolean;
   shardPolicy?: {
     dimensions?: Array<'project' | 'role' | 'environment' | 'version'>;
     maxShardSize?: number;
@@ -447,6 +569,168 @@ export async function compareCaseAutomationBatches(
 ): Promise<{ comparison: Record<string, unknown> }> {
   const query = new URLSearchParams({ baseline, candidate });
   return request(`/runs/compare?${query.toString()}`);
+}
+
+export async function listCaseAutomationStability(
+  params: {
+    query?: string;
+    classification?: CaseAutomationFlakyClassification;
+    isolated?: boolean;
+    projectId?: string;
+    environment?: string;
+    version?: string;
+    since?: string;
+    until?: string;
+    windowSize?: number;
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  revision: number;
+  cases: CaseAutomationStabilityCase[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+  summary: {
+    total: number;
+    isolated: number;
+    flaky: number;
+    broken: number;
+    insufficient: number;
+    stable: number;
+    noHistory: number;
+    needsReview: number;
+  };
+}> {
+  const query = new URLSearchParams();
+  for (const key of [
+    'query',
+    'classification',
+    'projectId',
+    'environment',
+    'version',
+    'since',
+    'until',
+  ] as const) {
+    if (params[key]) query.set(key, String(params[key]));
+  }
+  if (params.isolated !== undefined) query.set('isolated', String(params.isolated));
+  if (params.windowSize !== undefined) query.set('windowSize', String(params.windowSize));
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/stability/cases${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getCaseAutomationStability(
+  automationCaseId: string,
+): Promise<{ revision: number; case: CaseAutomationStabilityCase }> {
+  return request(`/stability/cases/${encodeURIComponent(automationCaseId)}`);
+}
+
+export async function isolateCaseAutomation(params: {
+  automationCaseId: string;
+  expectedRevision: number;
+  reason: string;
+  category?: 'flaky' | 'locator' | 'data' | 'environment' | 'unknown';
+  note?: string;
+  actor?: string;
+  evidenceBatchIds?: string[];
+}): Promise<{ revision: number; case: CaseAutomationStabilityCase }> {
+  const { automationCaseId, ...body } = params;
+  return request(`/stability/cases/${encodeURIComponent(automationCaseId)}/isolate`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function releaseCaseAutomation(params: {
+  automationCaseId: string;
+  expectedRevision: number;
+  reason: string;
+  actor?: string;
+}): Promise<{ revision: number; case: CaseAutomationStabilityCase }> {
+  const { automationCaseId, ...body } = params;
+  return request(`/stability/cases/${encodeURIComponent(automationCaseId)}/release`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function createCaseAutomationReview(params: {
+  automationCaseId: string;
+  expectedRevision: number;
+  reason: string;
+  note?: string;
+  maxReruns?: number;
+  actor?: string;
+  idempotencyKey?: string;
+}): Promise<{ revision: number; review: CaseAutomationStabilityReview; duplicate?: boolean }> {
+  return request('/stability/reviews', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listCaseAutomationReviews(
+  params: {
+    automationCaseId?: string;
+    status?: CaseAutomationStabilityReview['status'];
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  revision: number;
+  reviews: CaseAutomationStabilityReview[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.automationCaseId) query.set('automationCaseId', params.automationCaseId);
+  if (params.status) query.set('status', params.status);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/stability/reviews${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getCaseAutomationReview(
+  reviewId: string,
+): Promise<{ revision: number; review: CaseAutomationStabilityReview }> {
+  return request(`/stability/reviews/${encodeURIComponent(reviewId)}`);
+}
+
+export async function rerunCaseAutomationReview(params: {
+  reviewId: string;
+  expectedRevision: number;
+  idempotencyKey?: string;
+  actor?: string;
+}): Promise<{
+  revision: number;
+  review: CaseAutomationStabilityReview;
+  batch: CaseAutomationBatch;
+  duplicate?: boolean;
+}> {
+  const { reviewId, ...body } = params;
+  return request(`/stability/reviews/${encodeURIComponent(reviewId)}/rerun`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function decideCaseAutomationReview(params: {
+  reviewId: string;
+  expectedRevision: number;
+  decision: 'flaky' | 'defect' | 'environment' | 'inconclusive';
+  note: string;
+  actor?: string;
+}): Promise<{ revision: number; review: CaseAutomationStabilityReview }> {
+  const { reviewId, ...body } = params;
+  return request(`/stability/reviews/${encodeURIComponent(reviewId)}/decision`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
 }
 
 export async function listCaseAutomationTriggers(

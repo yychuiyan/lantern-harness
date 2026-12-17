@@ -441,6 +441,17 @@ export interface UiAutoRun {
       error: string;
     }>;
   }>;
+  /** 定位器回退证据；旧运行可能没有 */
+  selfHeal?: { count: number; events: Array<Record<string, unknown>>; logRel: string };
+  /** 本次运行的首选命中、备选命中与未解析数量 */
+  locator?: {
+    measured: boolean;
+    resolvedHits: number;
+    primaryHits: number;
+    fallbackHits: number;
+    unresolved: number;
+    logRel: string;
+  };
   reportRel: string;
   resultRel: string;
   logRel: string;

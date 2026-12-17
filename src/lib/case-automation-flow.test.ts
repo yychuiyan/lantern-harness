@@ -1015,13 +1015,13 @@ describe('冒烟 / 回归流程用例编排', () => {
       kind: 'smoke',
     });
     assert.ok(created.flow);
-    const helper = path.join(projectDir, 'helpers', 'lantern-locator-v1.ts');
+    const helper = path.join(projectDir, 'helpers', 'lantern-locator-v2.ts');
     assert.equal(fs.existsSync(helper), true);
     const spec = fs.readFileSync(
       path.join(projectDir, 'tests', 'iteration', 'v1.0.spec.ts'),
       'utf8',
     );
-    assert.match(spec, /from '\.\.\/\.\.\/helpers\/lantern-locator-v1'/);
+    assert.match(spec, /from '\.\.\/\.\.\/helpers\/lantern-locator-v2'/);
     assert.match(spec, /lanternAct\(roleFor\(/);
   });
 });

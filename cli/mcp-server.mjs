@@ -3864,6 +3864,10 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         automationCaseIds: z.array(z.string()).min(1),
         env: z.string().optional(),
         idempotencyKey: z.string().min(1).max(120).optional(),
+        includeIsolated: z
+          .boolean()
+          .optional()
+          .describe('显式允许运行已隔离用例；默认阻断，复核任务重跑不需要此开关'),
         shardPolicy: z
           .object({
             dimensions: z
@@ -4035,6 +4039,261 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         await apiRequest(apiBase, `${CASE_AUTOMATION_API}/runs/compare?${query.toString()}`),
       );
     }),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_flaky_list',
+    {
+      title: '查询自动化 Flaky 指标',
+      description:
+        '按真实批次和项目运行记录汇总通过 / 失败、Flaky 分数、耗时、定位器命中与自愈、隔离状态和复核任务；复核批次不计入 Flaky 样本。',
+      inputSchema: {
+        query: z.string().optional(),
+        classification: z
+          .enum(['flaky', 'broken', 'insufficient', 'stable', 'no_history'])
+          .optional(),
+        isolated: z.boolean().optional(),
+        projectId: z.string().optional(),
+        environment: z.string().optional(),
+        version: z.string().optional(),
+        since: z.string().optional(),
+        until: z.string().optional(),
+        windowSize: z.number().int().min(1).max(100).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(
+      async ({
+        query,
+        classification,
+        isolated,
+        projectId,
+        environment,
+        version,
+        since,
+        until,
+        windowSize,
+        limit,
+        offset,
+      }) => {
+        const search = new URLSearchParams();
+        if (query) search.set('query', query);
+        if (classification) search.set('classification', classification);
+        if (isolated !== undefined) search.set('isolated', String(isolated));
+        if (projectId) search.set('projectId', projectId);
+        if (environment) search.set('environment', environment);
+        if (version) search.set('version', version);
+        if (since) search.set('since', since);
+        if (until) search.set('until', until);
+        if (windowSize !== undefined) search.set('windowSize', String(windowSize));
+        if (limit !== undefined) search.set('limit', String(limit));
+        if (offset !== undefined) search.set('offset', String(offset));
+        return toolResult(
+          await apiRequest(
+            apiBase,
+            `${CASE_AUTOMATION_API}/stability/cases${search.size ? `?${search.toString()}` : ''}`,
+          ),
+        );
+      },
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_flaky_get',
+    {
+      title: '读取单条自动化 Flaky 证据',
+      description:
+        '读取一个 automationCaseId 的完整历史、分面指标、最近批次 / 运行证据、隔离状态和复核任务。',
+      inputSchema: { automationCaseId: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ automationCaseId }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/cases/${encodeURIComponent(automationCaseId)}`,
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_case_isolate',
+    {
+      title: '隔离自动化用例',
+      description:
+        '保存隔离原因、类别和真实执行证据；隔离后普通批次默认阻断。必须携带最新 expectedRevision，不修改原运行或源用例结果。',
+      inputSchema: {
+        automationCaseId: z.string(),
+        expectedRevision: z.number().int().min(0),
+        reason: z.string().min(1),
+        category: z.enum(['flaky', 'locator', 'data', 'environment', 'unknown']).optional(),
+        note: z.string().optional(),
+        actor: z.string().optional(),
+        evidenceBatchIds: z.array(z.string()).max(50).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ automationCaseId, ...body }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/cases/${encodeURIComponent(automationCaseId)}/isolate`,
+          { method: 'POST', body },
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_case_release',
+    {
+      title: '解除自动化用例隔离',
+      description: '记录解除原因并恢复普通运行资格；必须携带最新 expectedRevision。',
+      inputSchema: {
+        automationCaseId: z.string(),
+        expectedRevision: z.number().int().min(0),
+        reason: z.string().min(1),
+        actor: z.string().optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ automationCaseId, ...body }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/cases/${encodeURIComponent(automationCaseId)}/release`,
+          { method: 'POST', body },
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_review_create',
+    {
+      title: '创建自动化复核任务',
+      description:
+        '为有失败历史的自动化用例创建复核任务，固化原始失败证据，并设置 1–5 次受控重跑上限；不会自动判为通过。',
+      inputSchema: {
+        automationCaseId: z.string(),
+        expectedRevision: z.number().int().min(0),
+        reason: z.string().min(1),
+        note: z.string().optional(),
+        maxReruns: z.number().int().min(1).max(5).optional(),
+        actor: z.string().optional(),
+        idempotencyKey: z.string().min(1).max(120).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${CASE_AUTOMATION_API}/stability/reviews`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_review_list',
+    {
+      title: '分页列出自动化复核任务',
+      description: '读取复核任务状态、原始失败证据、已用 / 剩余重跑次数和人工结论。',
+      inputSchema: {
+        automationCaseId: z.string().optional(),
+        status: z.enum(['open', 'rerun_pending', 'needs_manual_review', 'closed']).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ automationCaseId, status, limit, offset }) => {
+      const query = new URLSearchParams();
+      if (automationCaseId) query.set('automationCaseId', automationCaseId);
+      if (status) query.set('status', status);
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (offset !== undefined) query.set('offset', String(offset));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/reviews${query.size ? `?${query}` : ''}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_review_get',
+    {
+      title: '读取自动化复核任务',
+      description:
+        '读取复核批次结果、耗时与限制；重跑通过只表示需要人工复核，不会把原失败改成通过。',
+      inputSchema: { reviewId: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ reviewId }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/reviews/${encodeURIComponent(reviewId)}`,
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_review_rerun',
+    {
+      title: '触发受控复核重跑',
+      description:
+        '为复核任务创建证据专用子批次，受剩余次数、单次幂等键和最新 expectedRevision 限制；不更新原关联、表格或来源用例。',
+      inputSchema: {
+        reviewId: z.string(),
+        expectedRevision: z.number().int().min(0),
+        idempotencyKey: z.string().min(1).max(120).optional(),
+        actor: z.string().optional(),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async ({ reviewId, ...body }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/reviews/${encodeURIComponent(reviewId)}/rerun`,
+          { method: 'POST', body },
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_review_decide',
+    {
+      title: '提交自动化复核结论',
+      description:
+        '人工结论只能标记 flaky / defect / environment / inconclusive 并关闭复核任务，不修改原始运行或业务用例结果。',
+      inputSchema: {
+        reviewId: z.string(),
+        expectedRevision: z.number().int().min(0),
+        decision: z.enum(['flaky', 'defect', 'environment', 'inconclusive']),
+        note: z.string().min(1),
+        actor: z.string().optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ reviewId, ...body }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/reviews/${encodeURIComponent(reviewId)}/decision`,
+          { method: 'POST', body },
+        ),
+      ),
+    ),
   );
 
   server.registerTool(

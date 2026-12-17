@@ -10,8 +10,8 @@ import {
   semanticMatches,
 } from './locator-metadata.mjs';
 
-export const SELF_HEAL_CONTRACT_VERSION = 1;
-export const SELF_HEAL_HELPER_BASENAME = 'lantern-locator-v1';
+export const SELF_HEAL_CONTRACT_VERSION = 2;
+export const SELF_HEAL_HELPER_BASENAME = 'lantern-locator-v2';
 
 function clean(value, max = 200) {
   return String(value ?? '')
@@ -119,25 +119,42 @@ export async function readLocatorSemantic(locator) {
   });
 }
 
-export function writeSelfHealEvent(plan, resolution, options = {}) {
+export function writeLocatorEvent(plan, resolution, options = {}) {
   const file = selfHealLogPath(options);
+  const type = ['locator.resolved', 'locator.self_healed', 'locator.unresolved'].includes(
+    options.type,
+  )
+    ? options.type
+    : resolution?.healed
+      ? 'locator.self_healed'
+      : resolution
+        ? 'locator.resolved'
+        : 'locator.unresolved';
   const record = {
     contractVersion: SELF_HEAL_CONTRACT_VERSION,
-    type: 'locator.self_healed',
+    type,
     at: new Date(options.now || Date.now()).toISOString(),
     runId: clean(options.runId || process.env.LANTERN_RUN_ID, 120),
     stepId: clean(plan?.stepId, 80),
     action: clean(plan?.action, 40),
     primary: plan?.primary || null,
-    selected: resolution.locatorSpec,
-    source: clean(resolution.source, 120),
-    stability: resolution.stability,
-    candidateIndex: resolution.candidateIndex,
-    attempts: resolution.attempts,
+    selected: resolution?.locatorSpec || null,
+    source: clean(resolution?.source, 120),
+    stability: clean(resolution?.stability, 40),
+    candidateIndex: resolution?.candidateIndex ?? -1,
+    attempts: resolution?.attempts || options.attempts || [],
+    ...(options.error ? { error: clean(options.error, 300) } : {}),
   };
   fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
   fs.appendFileSync(file, `${JSON.stringify(record)}\n`, { encoding: 'utf8', mode: 0o600 });
   return record;
+}
+
+export function writeSelfHealEvent(plan, resolution, options = {}) {
+  return writeLocatorEvent(plan, resolution, {
+    ...options,
+    type: 'locator.self_healed',
+  });
 }
 
 export async function resolveLocatorPlan(page, plan, options = {}) {
@@ -209,8 +226,22 @@ export async function resolveLocatorPlan(page, plan, options = {}) {
 }
 
 export async function lanternAct(page, plan, operation, options = {}) {
-  const resolution = await resolveLocatorPlan(page, plan, options);
-  if (resolution.healed) writeSelfHealEvent(plan, resolution, options);
+  let resolution;
+  try {
+    resolution = await resolveLocatorPlan(page, plan, options);
+  } catch (error) {
+    writeLocatorEvent(plan, null, {
+      ...options,
+      type: 'locator.unresolved',
+      attempts: error?.attempts || [],
+      error: error instanceof Error ? error.message : String(error || ''),
+    });
+    throw error;
+  }
+  writeLocatorEvent(plan, resolution, {
+    ...options,
+    type: resolution.healed ? 'locator.self_healed' : 'locator.resolved',
+  });
   await operation(resolution.locator);
   return {
     healed: resolution.healed,
@@ -484,7 +515,13 @@ function runtimeLines({ resolveName, actName, exported }) {
     '  );',
     '}',
     '',
-    'function recordLanternSelfHeal(plan: LocatorPlan, resolution: Resolution) {',
+    'function recordLanternLocatorEvent(',
+    '  plan: LocatorPlan,',
+    '  type: "locator.resolved" | "locator.self_healed" | "locator.unresolved",',
+    '  resolution: Resolution | null,',
+    '  attempts: LocatorAttempt[] = [],',
+    '  errorText = "",',
+    ') {',
     '  const file =',
     '    process.env.LANTERN_SELF_HEAL_LOG ||',
     '    path.resolve(process.cwd(), "reports", "lantern-self-heal.jsonl");',
@@ -492,18 +529,19 @@ function runtimeLines({ resolveName, actName, exported }) {
     '  fs.appendFileSync(',
     '    file,',
     '    JSON.stringify({',
-    '      contractVersion: 1,',
-    '      type: "locator.self_healed",',
+    '      contractVersion: 2,',
+    '      type,',
     '      at: new Date().toISOString(),',
     '      runId: lanternText(process.env.LANTERN_RUN_ID, 120),',
     '      stepId: lanternText(plan.stepId, 80),',
     '      action: lanternText(plan.action, 40),',
     '      primary: plan.primary,',
-    '      selected: resolution.locatorSpec,',
-    '      source: lanternText(resolution.source, 120),',
-    '      stability: lanternText(resolution.stability, 40),',
-    '      candidateIndex: resolution.candidateIndex,',
-    '      attempts: resolution.attempts,',
+    '      selected: resolution?.locatorSpec ?? null,',
+    '      source: lanternText(resolution?.source, 120),',
+    '      stability: lanternText(resolution?.stability, 40),',
+    '      candidateIndex: resolution?.candidateIndex ?? -1,',
+    '      attempts,',
+    '      ...(errorText ? { error: errorText } : {}),',
     '    }) + "\\n",',
     '    { encoding: "utf8", mode: 0o600 },',
     '  );',
@@ -514,8 +552,26 @@ function runtimeLines({ resolveName, actName, exported }) {
     '  plan: LocatorPlan,',
     '  operation: (target: Locator) => Promise<void>,',
     ') {',
-    `  const resolution = await ${resolveName}(page, plan);`,
-    '  if (resolution.healed) recordLanternSelfHeal(plan, resolution);',
+    '  let resolution: Resolution;',
+    '  try {',
+    `    resolution = await ${resolveName}(page, plan);`,
+    '  } catch (error) {',
+    '    const failure = error as Error & { attempts?: LocatorAttempt[] };',
+    '    recordLanternLocatorEvent(',
+    '      plan,',
+    '      "locator.unresolved",',
+    '      null,',
+    '      failure.attempts || [],',
+    '      lanternText(failure.message, 300),',
+    '    );',
+    '    throw error;',
+    '  }',
+    '  recordLanternLocatorEvent(',
+    '    plan,',
+    '    resolution.healed ? "locator.self_healed" : "locator.resolved",',
+    '    resolution,',
+    '    resolution.attempts,',
+    '  );',
     '  await operation(resolution.locator);',
     '  return {',
     '    healed: resolution.healed,',
@@ -756,24 +812,31 @@ export function renderSelfHealPythonModule() {
     '    raise RuntimeError("LOCATOR_UNRESOLVED: 未找到唯一且语义一致的同一元素")',
     '',
     '',
-    'def _record_self_heal(plan: dict[str, Any], resolution: dict[str, Any]) -> None:',
+    'def _record_locator_event(',
+    '    plan: dict[str, Any],',
+    '    event_type: str,',
+    '    resolution: dict[str, Any] | None = None,',
+    '    error_text: str = "",',
+    ') -> None:',
     '    file = pathlib.Path(',
     '        os.environ.get("LANTERN_SELF_HEAL_LOG")',
     '        or pathlib.Path.cwd() / "reports" / "lantern-self-heal.jsonl"',
     '    )',
     '    file.parent.mkdir(parents=True, exist_ok=True, mode=0o700)',
     '    record = {',
-    '        "contractVersion": 1,',
-    '        "type": "locator.self_healed",',
+    '        "contractVersion": 2,',
+    '        "type": event_type,',
     '        "at": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),',
     '        "runId": _text(os.environ.get("LANTERN_RUN_ID"), 120),',
     '        "stepId": _text(plan.get("stepId"), 80),',
     '        "action": _text(plan.get("action"), 40),',
     '        "primary": plan.get("primary"),',
-    '        "selected": resolution.get("locatorSpec"),',
-    '        "source": _text(resolution.get("source"), 120),',
-    '        "stability": _text(resolution.get("stability"), 40),',
-    '        "candidateIndex": resolution.get("candidateIndex"),',
+    '        "selected": (resolution or {}).get("locatorSpec"),',
+    '        "source": _text((resolution or {}).get("source"), 120),',
+    '        "stability": _text((resolution or {}).get("stability"), 40),',
+    '        "candidateIndex": (resolution or {}).get("candidateIndex", -1),',
+    '        "attempts": [],',
+    '        **({"error": _text(error_text, 300)} if error_text else {}),',
     '    }',
     '    with file.open("a", encoding="utf-8") as stream:',
     '        stream.write(json.dumps(record, ensure_ascii=False) + "\\n")',
@@ -784,9 +847,16 @@ export function renderSelfHealPythonModule() {
     '    plan: dict[str, Any],',
     '    operation: Callable[[Locator], Any],',
     ') -> dict[str, Any]:',
-    '    locator, resolution = resolve_lantern_locator(page, plan)',
-    '    if resolution["healed"]:',
-    '        _record_self_heal(plan, resolution)',
+    '    try:',
+    '        locator, resolution = resolve_lantern_locator(page, plan)',
+    '    except Exception as error:',
+    '        _record_locator_event(plan, "locator.unresolved", error_text=str(error))',
+    '        raise',
+    '    _record_locator_event(',
+    '        plan,',
+    '        "locator.self_healed" if resolution["healed"] else "locator.resolved",',
+    '        resolution,',
+    '    )',
     '    operation(locator)',
     '    return {',
     '        "healed": resolution["healed"],',

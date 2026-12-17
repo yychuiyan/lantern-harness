@@ -61,7 +61,10 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.features.workspaceLinks, true);
     assert.equal(manifest.features.runTrend, true);
     assert.equal(manifest.features.bundlePagination, true);
-    assert.equal(manifest.features.locatorSelfHealing, false);
+    assert.equal(manifest.features.locatorSelfHealing, true);
+    assert.equal(manifest.features.flakyMetrics, true);
+    assert.equal(manifest.features.caseIsolation, true);
+    assert.equal(manifest.features.reviewReruns, true);
     assert.equal(manifest.features.visualDiff, false);
     assert.equal(manifest.contracts.automation.version, 1);
     assert.equal(manifest.contracts.observation.version, 1);

@@ -55,6 +55,10 @@
 | `lantern_job_bundle`                                                         | 汇总 Job、事件和证据引用为 Run Bundle       | 否          |
 | `lantern_case_automation_run_list` / `summary`                               | 分页列出批次，读取四维汇总和资源用量        | 否          |
 | `lantern_case_automation_run_retry` / `compare`                              | 仅重跑失败子集，比较两个批次的恢复或回归    | 重跑是      |
+| `lantern_case_automation_flaky_list` / `flaky_get`                           | 查询 Flaky、耗时、定位器与隔离证据          | 否          |
+| `lantern_case_automation_case_isolate` / `case_release`                      | 隔离或恢复自动化用例并记录 revision 证据    | 是          |
+| `lantern_case_automation_review_create` / `review_list` / `review_get`       | 创建和读取人工复核任务                      | 创建是      |
+| `lantern_case_automation_review_rerun` / `review_decide`                     | 受控证据重跑并提交人工复核结论              | 是          |
 | `lantern_case_automation_trigger_list` / `runs`                              | 分页查看触发器和调用回执                    | 否          |
 | `lantern_case_automation_trigger_save` / `delete` / `run`                    | 管理触发器并本地手动执行                    | 是          |
 | `lantern_run_bundle_export` / `list` / `get`                                 | 导出、列出或读取离线 Run Bundle v2          | 导出为是    |
@@ -143,7 +147,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页以及手动 / API/CI / 定时触发；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`。`features.locatorSelfHealing` 与 `features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns=true`。`features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受四类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
@@ -189,6 +193,16 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 读取汇总使用 `lantern_case_automation_run_summary`，返回通过 / 失败 / 跳过 / 未运行数量、四维分布、逐用例状态、分片完成情况，以及 Worker ID、领取次数、排队耗时、执行耗时和 wall time。`lantern_case_automation_run_compare` 只对两个完整批次给出比较结论，列出恢复、回归、仍失败和资源差值；未完成批次返回 `comparable=false`，不会把未运行项当成失败或通过。
 
 `lantern_case_automation_run_retry` 从原批次只选择实际失败项创建新子批次，并记录 `parentBatchId / retryOfBatchId / rootBatchId / generation`。原批次条目和报告不被改写，只追加 `retryBatchIds`；相同幂等键重复重试返回同一子批次。`lantern_case_automation_run_list` 按创建时间倒序分页，可按 `status / rootBatchId / parentBatchId` 查询重试链。HTTP 对应 `/__tb_case_automation/runs`、`/runs/:id/summary`、`/runs/compare` 和 `/runs/:id/retry`。
+
+## 自动化 Flaky、隔离与复核
+
+`lantern_case_automation_flaky_list` / `flaky_get` 直接汇总 `.lantern/local/case-automation/runs/` 中已完成的普通批次和失败重跑，再按 `runId` 关联自动化项目运行记录。`runKind=review` 的复核批次只保留为独立证据，不进入 Flaky 样本。默认窗口为最近 20 次执行，分类使用 `no_history / insufficient / stable / broken / flaky`：至少两次可执行样本且同时有通过和失败才标记 `flaky`。`flakeScore` 由通过 / 失败少数比例与相邻结果切换率各占一半计算，范围为 0–1；同时返回平均 / P95 / 最大耗时和失败分类。
+
+定位器统计来自 `lantern-locator-v2` 运行事件：每个 `lanternAct` 写一条 `locator.resolved`、`locator.self_healed` 或 `locator.unresolved`。正式运行记录将其归并为 `run.locator.measured / resolvedHits / primaryHits / fallbackHits / unresolved`；旧运行没有完整事件时 `measured=false`，只展示已知自愈次数，不把缺失数据算成首选命中。
+
+隔离状态保存在 `.lantern/local/case-automation/stability.json` 并携带整数 `revision`。`case_isolate` 必须填写原因并可以从真实执行历史选择 `evidenceBatchIds`；普通 `run`、失败重试和触发器遇到隔离项会返回 `409 AUTOMATION_CASES_ISOLATED`。只有显式 `includeIsolated=true`，或由复核任务创建的专用批次可以绕过；`case_release` 同样需要最新 `expectedRevision` 和原因。隔离只控制运行资格，不修改原批次、执行记录或来源用例。
+
+`review_create` 只接受存在失败历史的自动化用例，固化最新失败批次 / 运行与当时指标，并设置 1–5 次重跑上限（默认 2）。`review_rerun` 先占用一次额度，再创建一个 `runKind=review` 的证据专用子批次；相同 `idempotencyKey` 返回原批次，次数耗尽返回 `REVIEW_RERUN_LIMIT`。该批次即使通过也只把任务变为 `needs_manual_review`，不会更新自动化关联、流程检查点、自动化用例文件或来源功能用例。`review_decide` 必须由人工提交 `flaky / defect / environment / inconclusive` 和依据，关闭任务但不改写原始失败。HTTP 对应 `/stability/cases`、`/stability/cases/:id/isolate|release`、`/stability/reviews`、`/:id/rerun` 与 `/:id/decision`。
 
 ## 触发策略、CI 与定时入口
 
@@ -377,10 +391,11 @@ UI 自动化闭环分为项目、原子评估、探索写盘、流程编排和�
 5. 用户确认后 `lantern_case_automation_apply` 必须同时传 `selectedSourceCaseIds` 和 `selectedAutomationCaseIds`，只写入明确选择的可自动化用例，落到 `用例管理/自动化测试/`，并创建绑定 `automationCaseId`、目标 iteration 文件和脚本的生成会话。手动用例不生成伪自动化行；评估后技能或源文件变化会拒绝旧结果。
 6. 对返回的 `uiSessionId` 使用 `lantern_uiauto_agent_session_get`；用 `open`、`snapshot`、`action`、`wait`、`probe` 在当前目标系统中探索并绑定定位器。步骤可带 `actorRoleId`、检查点字段和 `captureAs` / `valueFrom`；缺角色登录态时先让用户补充。打开、快照、动作和等待都可传 `view=reference` 只拿 `observationId/runId/generation`；后续用 `lantern_uiauto_agent_observation` 按 `ref` 子树、深度或文本读取，用 `observations` 按运行/步骤筛选，用 `observation_diff` 比较语义变化。历史观测只读，不会操作页面或改变当前 `ref`。复杂交互按下方动作注册表和安全边界执行。
    - `probe` 返回首选、通过「唯一 + 指向同一 ref 元素」校验的备选、稳定性来源和元素语义指纹。绑定到计划步骤后，模型提交 IR 只需复制 `recommended`；Lantern 会按 `planStepId` 或唯一相同的动作 + 首选自动回填隐藏元数据。首选 `nth`、脆弱长 CSS、无强语义指纹或没有安全备选的步骤不会启用自动回退。
-   - 生成脚本运行时先试首选，再按保存顺序尝试稳定备选；每次尝试都要求当前唯一且标签 / 角色 / 可访问名称 / `testid` 语义一致。发生回退会写 `locator.self_healed`，并在正式运行记录的 `selfHeal` 中汇总；不会修改动作参数、填写值或断言。全部候选不可用时明确抛出 `LOCATOR_UNRESOLVED`，不能把同名但不同角色或 `testid` 冲突的元素当成自愈成功。
+   - 生成脚本运行时先试首选，再按保存顺序尝试稳定备选；每次尝试都要求当前唯一且标签 / 角色 / 可访问名称 / `testid` 语义一致。每个动作写 `locator.resolved / locator.self_healed / locator.unresolved` 之一，正式运行分别汇总到 `run.locator` 与 `run.selfHeal`；不会修改动作参数、填写值或断言。全部候选不可用时明确抛出 `LOCATOR_UNRESOLVED`，不能把同名但不同角色或 `testid` 冲突的元素当成自愈成功。
 7. `lantern_uiauto_agent_save` 保存 Plan / IR，`lantern_uiauto_agent_emit` 预览 spec、page object、fixture 和按需生成的版本化定位器 helper。`lantern_uiauto_agent_verify` 在隔离草稿中试跑；通过后再用 `lantern_uiauto_agent_write` 合并到项目 iteration 文件。
 8. 需要跨角色或完整业务链路时，先用 `lantern_case_automation_flow_preview` 预览检查点、Playwright 多 Context 脚本和业务地图只追加补丁。预览必须包含最新业务地图 revision；用户确认后调用 `flow_create` 写 iteration、流程、自动化用例文件中的「流程」行、必要的定位器 helper 和地图；中途失败时一起回滚。
 9. `lantern_case_automation_run` 启动正式批次，使用 `run_wait` / `run_get` 读取逐 automationCaseId 结果。生成技能或流程编排技能变化会把旧关联标为过期。原子用例全部通过时才同步来源功能用例；流程只回写自身 `checkpointResults`，失败后的后续检查点标 `not_reached`，并返回 `environment / login / missing_role / role_permission_mismatch / role_session_expired / locator / test_data / assertion / dependency` 分类。正式运行会注入 `LANTERN_RUN_ID` 与专属 `LANTERN_SELF_HEAL_LOG`，运行记录用 `selfHeal.count / events / logRel` 保存自愈回执，不能把发生过自愈等同于业务缺陷已修复。
+10. 需要判断 Flaky 或隔离时调用 `flaky_list / flaky_get`，根据真实批次历史、耗时、失败分类和定位器证据决定。隔离与恢复必须带原因和最新 revision；需要进一步确认时创建复核任务，最多重跑 1–5 次。复核批次只产生证据，不更新原关联或来源用例；即使重跑通过也必须由人工调用 `review_decide` 给出结论。
 
 浏览器探索动作与边界：
 

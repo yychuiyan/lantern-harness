@@ -52,6 +52,8 @@ import {
   snapshotAutomationCase,
   summarizeAutomationBatch,
 } from './batch-shards.mjs';
+import { classifyAutomationFailure } from './failure-classification.mjs';
+import { isolatedCaseGate } from './stability.mjs';
 
 export const AUTOMATION_HEADERS = [
   '用例类型',
@@ -88,8 +90,11 @@ const queueCancelled = (message) =>
   Object.assign(new Error(message), { code: 'QUEUE_CANCELLED', statusCode: 409 });
 const TRIGGER_KINDS = new Set(['manual', 'api', 'ci', 'schedule']);
 
-const fail = (message, statusCode = 400) => {
-  throw Object.assign(new Error(message), { statusCode });
+const fail = (message, statusCode = 400, code = '') => {
+  throw Object.assign(new Error(message), {
+    statusCode,
+    ...(code ? { code } : {}),
+  });
 };
 const clean = (value, max = 4000) => (typeof value === 'string' ? value.trim().slice(0, max) : '');
 
@@ -885,22 +890,7 @@ function runStatus(link, run) {
   return run.status === 'passed' ? 'passed' : 'failed';
 }
 
-function classifyFlowFailure(messages) {
-  const text = messages.filter(Boolean).join('\n');
-  if (/missing[_ ]role|角色未绑定|缺少角色/i.test(text)) return 'missing_role';
-  if (/session.?expired|storageState|登录态.*(失效|过期)|token.*expired|401/i.test(text)) {
-    return 'role_session_expired';
-  }
-  if (/permission|forbidden|403|无权限|权限不足/i.test(text)) return 'role_permission_mismatch';
-  if (/login|登录失败|用户名|密码/i.test(text)) return 'login';
-  if (/locator|strict mode|selector|not found|waiting for|元素.*(找不到|不可见)/i.test(text)) {
-    return 'locator';
-  }
-  if (/test data|测试数据|数据不存在|缺少数据/i.test(text)) return 'test_data';
-  if (/expect|assertion|断言|toEqual|toContain/i.test(text)) return 'assertion';
-  if (/ECONN|network|网络|服务.*(不可用|异常)|timeout|超时/i.test(text)) return 'environment';
-  return text ? 'dependency' : '';
-}
+const classifyFlowFailure = classifyAutomationFailure;
 
 function checkpointMatches(step, checkpoint) {
   const title = String(step?.title || '');
@@ -1291,6 +1281,7 @@ async function executeBatchCases(root, batch, state, ids, context, save) {
   state.startedAt ||= new Date().toISOString();
   if (!save(state)) return { interrupted: true };
   const requestedStop = () => context.signal?.aborted || Boolean(stopRequested(root, batch));
+  const evidenceOnly = batch.runKind === 'review';
   const documents = new Map();
   for (const id of ids) {
     const link = findLink(root, id);
@@ -1331,8 +1322,10 @@ async function executeBatchCases(root, batch, state, ids, context, save) {
       save(state);
       continue;
     }
-    link = { ...link, status: 'running' };
-    upsertAutomationLinks(root, [link]);
+    if (!evidenceOnly) {
+      link = { ...link, status: 'running' };
+      upsertAutomationLinks(root, [link]);
+    }
     const started = startQueuedAutomationProjectRun(root, {
       projectId: link.projectId,
       taskId: 'full',
@@ -1341,9 +1334,11 @@ async function executeBatchCases(root, batch, state, ids, context, save) {
       env: batch.env || '',
     });
     if (started.error) {
-      upsertAutomationLinks(root, [
-        { ...link, status: 'failed', error: started.error, latestRunId: '' },
-      ]);
+      if (!evidenceOnly) {
+        upsertAutomationLinks(root, [
+          { ...link, status: 'failed', error: started.error, latestRunId: '' },
+        ]);
+      }
       item.status = 'failed';
       item.error = started.error;
       save(state);
@@ -1384,7 +1379,7 @@ async function executeBatchCases(root, batch, state, ids, context, save) {
       const actual =
         errors.join('\n') || (finalStatus === 'passed' ? '自动化运行通过' : '自动化运行失败');
       let flowBeforeUpdate = null;
-      if (link.caseKind === 'flow') {
+      if (!evidenceOnly && link.caseKind === 'flow') {
         const flow = readFlowStore(root).items.find(
           (item) => item.flowCaseId === link.flowCaseId || item.automationCaseId === id,
         );
@@ -1402,42 +1397,48 @@ async function executeBatchCases(root, batch, state, ids, context, save) {
           };
         }
       }
-      link = {
-        ...link,
-        status: finalStatus,
-        latestRunId: run.id,
-        reportUrl: run.reportUrl || '',
-        logUrl: run.logUrl || '',
-        error: errors[0] || '',
-      };
-      upsertAutomationLinks(root, [link]);
-      const rowUpdated = await updateAutomationRow(root, link, {
-        运行状态: statusText(finalStatus),
-        实际结果: actual,
-        报告地址: run.reportUrl || '',
-      }).catch(() => false);
-      if (!rowUpdated) {
-        if (flowBeforeUpdate) upsertFlowCases(root, [flowBeforeUpdate]);
+      if (!evidenceOnly) {
         link = {
           ...link,
-          status: 'failed',
-          error: '自动化用例文件已变化，运行结果未能回写',
+          status: finalStatus,
+          latestRunId: run.id,
+          reportUrl: run.reportUrl || '',
+          logUrl: run.logUrl || '',
+          error: errors[0] || '',
         };
         upsertAutomationLinks(root, [link]);
+        const rowUpdated = await updateAutomationRow(root, link, {
+          运行状态: statusText(finalStatus),
+          实际结果: actual,
+          报告地址: run.reportUrl || '',
+        }).catch(() => false);
+        if (!rowUpdated) {
+          if (flowBeforeUpdate) upsertFlowCases(root, [flowBeforeUpdate]);
+          link = {
+            ...link,
+            status: 'failed',
+            error: '自动化用例文件已变化，运行结果未能回写',
+          };
+          upsertAutomationLinks(root, [link]);
+        }
       }
-      item.status = link.status;
+      item.runKind = batch.runKind || 'standard';
+      item.status = evidenceOnly ? finalStatus : link.status;
       item.runId = run.id;
       item.reportUrl = run.reportUrl || '';
-      item.error = link.error || errors[0] || '';
+      item.error = (evidenceOnly ? errors[0] : link.error || errors[0]) || '';
+      item.failureCategory = item.status === 'failed' ? classifyFlowFailure(errors) : '';
       item.durationMs = Math.max(0, Number(run.durationMs) || 0);
     }
     state.activeRunId = '';
     save(state);
     if (requestedStop()) break;
   }
-  await syncPassedSources(root, [
-    ...new Set(ids.map((id) => findLink(root, id)?.source?.casePath).filter(Boolean)),
-  ]);
+  if (!evidenceOnly) {
+    await syncPassedSources(root, [
+      ...new Set(ids.map((id) => findLink(root, id)?.source?.casePath).filter(Boolean)),
+    ]);
+  }
   if (leaseLost(context)) {
     return { stopped: false, interrupted: true, leaseLost: true };
   }
@@ -1660,6 +1661,25 @@ export function startBatch(root, raw, lineage = {}) {
   if (flowOnly) {
     fail(`自动化用例「${flowOnly.title}」依赖前序流程数据，请从对应冒烟/回归流程运行`, 422);
   }
+  const runKind =
+    lineage.runKind === 'review'
+      ? 'review'
+      : lineage.runKind === 'failed_retry'
+        ? 'failed_retry'
+        : 'standard';
+  const isolated = isolatedCaseGate(root, ids, {
+    allow: raw.includeIsolated === true,
+    runKind,
+  });
+  if (isolated.length) {
+    fail(
+      `以下自动化用例已隔离，普通运行已阻断：${isolated
+        .map((item) => `${item.automationCaseId}（${item.category}：${item.reason}）`)
+        .join('；')}`,
+      409,
+      'AUTOMATION_CASES_ISOLATED',
+    );
+  }
   const snapshots = links.map((link) => snapshotAutomationCase(link, raw.env || ''));
   const { policy, shards } = buildBatchShards(snapshots, raw.shardPolicy);
   const rootBatchId = clean(lineage.rootBatchId, 120) || '';
@@ -1686,6 +1706,9 @@ export function startBatch(root, raw, lineage = {}) {
     rootBatchId,
     retryOfBatchId: clean(lineage.retryOfBatchId, 120),
     generation: Math.max(0, Number(lineage.generation) || 0),
+    runKind,
+    reviewTaskId: clean(lineage.reviewTaskId, 120),
+    reviewAttempt: Math.max(0, Number(lineage.reviewAttempt) || 0),
     retryBatchIds: [],
     trigger: {
       kind: triggerKind,
@@ -1864,6 +1887,9 @@ export function compareBatchRuns(root, baselineId, candidateId) {
 
 export function retryFailedBatch(root, id, raw = {}) {
   const source = getBatch(root, id);
+  if (source.runKind === 'review') {
+    fail('复核批次只保存复核证据，请从复核任务继续受控重跑或人工判定', 409);
+  }
   if (['pending', 'running'].includes(source.status)) {
     fail('批次仍在运行，结束后再重跑失败子集', 409);
   }
@@ -1894,6 +1920,7 @@ export function retryFailedBatch(root, id, raw = {}) {
       shardPolicy: source.shardPolicy,
     },
     {
+      runKind: 'failed_retry',
       parentBatchId: source.id,
       rootBatchId: source.rootBatchId || source.id,
       generation: Math.max(0, Number(source.generation) || 0) + 1,

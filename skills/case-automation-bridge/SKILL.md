@@ -48,9 +48,13 @@ description: 将功能测试用例分成自动执行与手动执行，拆解为�
 - `lantern_case_automation_apply`：只写明确勾选的自动化用例并创建探索会话。
 - `lantern_case_automation_flow_preview`：预览冒烟/回归流程、脚本和业务地图补丁。
 - `lantern_case_automation_flow_create`：用户确认后写 iteration 文件、流程和地图。
+- `lantern_case_automation_flaky_list` / `flaky_get`：读取真实批次历史、Flaky 指标、耗时、定位器与隔离证据。
+- `lantern_case_automation_case_isolate` / `case_release`：按最新 revision 隔离或恢复用例。
+- `lantern_case_automation_review_*`：创建人工复核、受控证据重跑并提交结论。
 
 ## 禁止
 
 - 不修改原功能用例，不覆盖人工执行结果。
 - 不自动开始浏览器探索、写项目或运行脚本。
 - 流程结果不能批量回写来源功能用例。
+- 复核重跑通过不能自动把原失败标为通过；必须保留原批次证据并等待人工结论。

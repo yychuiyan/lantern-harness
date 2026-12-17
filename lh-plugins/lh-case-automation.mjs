@@ -26,6 +26,17 @@ import {
   listAutomationFlows,
   previewAutomationFlow,
 } from './case-automation/flows.mjs';
+import {
+  createStabilityReview,
+  decideStabilityReview,
+  getAutomationStability,
+  getStabilityReview,
+  isolateAutomationCase,
+  listAutomationStability,
+  listStabilityReviews,
+  releaseAutomationCase,
+  triggerStabilityReviewRerun,
+} from './case-automation/stability.mjs';
 import { ensurePluginPrompt, isPluginOnInSpace } from './plugin-prompts.mjs';
 import { automationSummaryForFile } from './case-automation/store.mjs';
 import {
@@ -247,6 +258,103 @@ export function lhCaseAutomationPlugin(options = {}) {
               ...deleteTrigger(root, tail.split('/')[2] || '', body),
             });
           }
+          if (method === 'GET' && tail === '/stability/cases') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...listAutomationStability(root, {
+                query: parsed.searchParams.get('query') || '',
+                classification: parsed.searchParams.get('classification') || '',
+                isolated: parsed.searchParams.get('isolated') ?? '',
+                projectId: parsed.searchParams.get('projectId') || '',
+                environment: parsed.searchParams.get('environment') || '',
+                version: parsed.searchParams.get('version') || '',
+                since: parsed.searchParams.get('since') || '',
+                until: parsed.searchParams.get('until') || '',
+                windowSize: parsed.searchParams.get('windowSize') || '',
+                limit: parsed.searchParams.get('limit') || '',
+                offset: parsed.searchParams.get('offset') || '',
+              }),
+            });
+          }
+          if (method === 'GET' && tail.startsWith('/stability/cases/')) {
+            const id = decodeURIComponent(tail.split('/')[3] || '');
+            return sendJson(res, 200, {
+              ok: true,
+              ...getAutomationStability(root, id),
+            });
+          }
+          if (
+            method === 'POST' &&
+            tail.startsWith('/stability/cases/') &&
+            tail.endsWith('/isolate')
+          ) {
+            const id = decodeURIComponent(tail.split('/')[3] || '');
+            return sendJson(res, 200, {
+              ok: true,
+              ...isolateAutomationCase(root, id, JSON.parse((await readBody(req)) || '{}')),
+            });
+          }
+          if (
+            method === 'POST' &&
+            tail.startsWith('/stability/cases/') &&
+            tail.endsWith('/release')
+          ) {
+            const id = decodeURIComponent(tail.split('/')[3] || '');
+            return sendJson(res, 200, {
+              ok: true,
+              ...releaseAutomationCase(root, id, JSON.parse((await readBody(req)) || '{}')),
+            });
+          }
+          if (method === 'GET' && tail === '/stability/reviews') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...listStabilityReviews(root, {
+                automationCaseId: parsed.searchParams.get('automationCaseId') || '',
+                status: parsed.searchParams.get('status') || '',
+                limit: parsed.searchParams.get('limit') || '',
+                offset: parsed.searchParams.get('offset') || '',
+              }),
+            });
+          }
+          if (method === 'POST' && tail === '/stability/reviews') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...createStabilityReview(root, JSON.parse((await readBody(req)) || '{}')),
+            });
+          }
+          if (method === 'GET' && tail.startsWith('/stability/reviews/')) {
+            const id = decodeURIComponent(tail.split('/')[3] || '');
+            return sendJson(res, 200, {
+              ok: true,
+              ...getStabilityReview(root, id),
+            });
+          }
+          if (
+            method === 'POST' &&
+            tail.startsWith('/stability/reviews/') &&
+            tail.endsWith('/rerun')
+          ) {
+            const id = decodeURIComponent(tail.split('/')[3] || '');
+            return sendJson(res, 200, {
+              ok: true,
+              ...(await triggerStabilityReviewRerun(
+                root,
+                id,
+                JSON.parse((await readBody(req)) || '{}'),
+              )),
+            });
+          }
+          if (
+            method === 'POST' &&
+            tail.startsWith('/stability/reviews/') &&
+            tail.endsWith('/decision')
+          ) {
+            const id = decodeURIComponent(tail.split('/')[3] || '');
+            return sendJson(res, 200, {
+              ok: true,
+              ...decideStabilityReview(root, id, JSON.parse((await readBody(req)) || '{}')),
+            });
+          }
           if (method === 'GET' && tail === '/runs') {
             return sendJson(res, 200, {
               ok: true,
@@ -346,6 +454,10 @@ export function lhCaseAutomationPlugin(options = {}) {
           return sendJson(res, error.statusCode || 500, {
             ok: false,
             error: error instanceof Error ? error.message : String(error),
+            ...(error?.code ? { code: error.code } : {}),
+            ...(error?.currentRevision !== undefined
+              ? { currentRevision: error.currentRevision }
+              : {}),
           });
         }
       });

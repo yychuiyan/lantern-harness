@@ -109,6 +109,7 @@ Do not assume a specific client name. Any MCP-capable model or orchestrator may 
 11. Close exploration with `lantern_uiauto_agent_close`.
 12. Start formal runs with `lantern_case_automation_run`, then use `run_wait` / `run_get`. Use `run_stop` only when requested or when the run is no longer useful.
 13. Report per-automationCaseId status, flow checkpoint status, failure categories, self-heal count / step evidence and report paths. A formal atomic pass may update the source case only when all linked atomic cases pass and no manual result takes precedence. A flow pass must not bulk-update source functional cases.
+14. When outcomes are intermittent or a case needs quarantine, call `lantern_case_automation_flaky_list` / `flaky_get` before proposing isolation or review. Isolation and release require an explicit reason and the latest governance `expectedRevision`; ordinary runs are blocked for isolated cases unless `includeIsolated=true` is explicitly justified. Create review tasks with a bounded 1–5 rerun limit; each rerun creates a review-only evidence batch. A passing rerun only reaches `needs_manual_review` and must not change the original failed link, automation row or source case. Submit `flaky / defect / environment / inconclusive` only after reviewing the original failure and rerun evidence; report the evidence and never claim a defect was fixed by rerunning.
 
 ## Blindspot completion
 

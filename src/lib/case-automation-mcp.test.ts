@@ -216,6 +216,37 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
       candidateBatchId: 'batch-2',
     });
     await call('lantern_case_automation_run_stop', { batchId: 'batch-1' });
+    await call('lantern_case_automation_flaky_list', { limit: 10 });
+    await call('lantern_case_automation_flaky_get', { automationCaseId: 'AUTO-1' });
+    await call('lantern_case_automation_case_isolate', {
+      automationCaseId: 'AUTO-1',
+      expectedRevision: 0,
+      reason: '偶发失败',
+    });
+    await call('lantern_case_automation_case_release', {
+      automationCaseId: 'AUTO-1',
+      expectedRevision: 1,
+      reason: '复核恢复',
+    });
+    await call('lantern_case_automation_review_create', {
+      automationCaseId: 'AUTO-1',
+      expectedRevision: 2,
+      reason: '确认稳定性',
+      maxReruns: 2,
+    });
+    await call('lantern_case_automation_review_list', { limit: 10 });
+    await call('lantern_case_automation_review_get', { reviewId: 'review-1' });
+    await call('lantern_case_automation_review_rerun', {
+      reviewId: 'review-1',
+      expectedRevision: 3,
+      idempotencyKey: 'review-rerun-1',
+    });
+    await call('lantern_case_automation_review_decide', {
+      reviewId: 'review-1',
+      expectedRevision: 4,
+      decision: 'flaky',
+      note: '通过 / 失败交替',
+    });
     await call('lantern_case_automation_trigger_list', { kind: 'ci', limit: 10 });
     await call('lantern_case_automation_trigger_save', {
       name: 'CI 回归',
@@ -321,6 +352,36 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
     assert.ok(
       calls.some(
         (call) => call.method === 'POST' && call.path === '/__tb_case_automation/runs/batch-1/stop',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' && call.path.startsWith('/__tb_case_automation/stability/cases?'),
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_case_automation/stability/cases/AUTO-1/isolate' &&
+          call.body?.expectedRevision === 0,
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_case_automation/stability/reviews/review-1/rerun' &&
+          call.body?.idempotencyKey === 'review-rerun-1',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_case_automation/stability/reviews/review-1/decision' &&
+          call.body?.decision === 'flaky',
       ),
     );
     assert.ok(
