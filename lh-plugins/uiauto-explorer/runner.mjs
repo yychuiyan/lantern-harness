@@ -638,6 +638,21 @@ const handlers = {
 
   async screenshot(args) {
     await ensurePage();
+    if (args.stabilize === true) {
+      await page
+        .evaluate(async () => {
+          if (document.fonts?.ready) {
+            await Promise.race([
+              document.fonts.ready,
+              new Promise((resolve) => setTimeout(resolve, 1500)),
+            ]);
+          }
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+        })
+        .catch(() => {});
+    }
     shotSeq += 1;
     const raw = String(args.label || `step-${shotSeq}`);
     const name = `${String(shotSeq).padStart(2, '0')}-${raw
@@ -645,12 +660,45 @@ const handlers = {
       .replace(/^-+|-+$/g, '')
       .slice(0, 40)}.png`;
     const abs = path.join(shotDir, name);
-    await page.screenshot({ path: abs, fullPage: Boolean(args.fullPage) });
+    const screenshotOptions = {
+      path: abs,
+      fullPage: Boolean(args.fullPage),
+    };
+    if (args.animations === 'allow' || args.animations === 'disabled') {
+      screenshotOptions.animations = args.animations;
+    }
+    if (args.caret === 'initial' || args.caret === 'hide') {
+      screenshotOptions.caret = args.caret;
+    }
+    if (args.scale === 'css' || args.scale === 'device') {
+      screenshotOptions.scale = args.scale;
+    }
+    if (args.clip && typeof args.clip === 'object') {
+      const x = Number(args.clip.x);
+      const y = Number(args.clip.y);
+      const width = Number(args.clip.width);
+      const height = Number(args.clip.height);
+      if (
+        Number.isFinite(x) &&
+        Number.isFinite(y) &&
+        Number.isFinite(width) &&
+        Number.isFinite(height) &&
+        x >= 0 &&
+        y >= 0 &&
+        width >= 1 &&
+        height >= 1
+      ) {
+        screenshotOptions.clip = { x, y, width, height };
+        screenshotOptions.fullPage = false;
+      }
+    }
+    await page.screenshot(screenshotOptions);
     return {
       file: name,
       bytes: fs.statSync(abs).size,
       url: page.url(),
       title: await page.title(),
+      viewport: page.viewportSize(),
     };
   },
 

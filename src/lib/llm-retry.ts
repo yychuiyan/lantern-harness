@@ -30,8 +30,10 @@ export function isRetryableLlmError(err: unknown): boolean {
 
 export function retryDelayMs(attempt: number, baseDelayMs = 400): number {
   const n = Math.max(0, attempt);
-  const jitter = Math.floor(Math.random() * 120);
-  return Math.min(8_000, baseDelayMs * 2 ** n + jitter);
+  const base = Math.max(0, Number(baseDelayMs) || 0);
+  const jitterLimit = Math.max(0, Math.min(120, base - 1));
+  const jitter = Math.floor(Math.random() * jitterLimit);
+  return Math.min(8_000, base * 2 ** n + jitter);
 }
 
 function sleep(ms: number, signal?: AbortSignal): Promise<void> {

@@ -144,6 +144,11 @@
 | `lantern_case_automation_run` / `run_get` / `run_wait` / `run_stop`          | 正式运行、等待和停止自动化批次              | 运行写为是  |
 | `lantern_uiauto_agent_session_get` / `open` / `snapshot` / `action` / `wait` | 读取会话并探索目标系统                      | 操作为是    |
 | `lantern_uiauto_agent_screenshot`                                            | 截图并在明确授权时向视觉模型返回 PNG 证据   | 否          |
+| `lantern_uiauto_visual_capture`                                              | 捕获确定性视觉观察，不自动设置基线          | 本地证据    |
+| `lantern_uiauto_visual_baselines` / `baseline_get`                           | 读取视觉基线与当前 revision                 | 否          |
+| `lantern_uiauto_visual_baseline_set` / `baseline_delete`                     | 按 revision 设置、替换或删除视觉基线        | 是          |
+| `lantern_uiauto_visual_compare` / `comparisons`                              | 比较截图并读取内容 / 布局 / 噪声区域        | 本地证据    |
+| `lantern_uiauto_visual_image` / `lantern_uiauto_visual_prune`                | 按需读取视觉图片或清理过期无引用证据        | 清理是      |
 | `lantern_uiauto_agent_observations` / `observation` / `observation_diff`     | 按 ID、运行、步骤读取或比较落盘页面观测     | 否          |
 | `lantern_uiauto_agent_observation_delete`                                    | 删除明确点名的历史观测                      | 是          |
 | `lantern_uiauto_agent_probe` / `save` / `emit` / `verify` / `write`          | 绑定定位器、预览、试跑并写入项目            | 写为是      |
@@ -151,7 +156,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索与脚本修复候选；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance=true`。`features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选和受控视觉差异；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff=true`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受四类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
@@ -215,6 +220,18 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 `reexplore_create` 只接受存在失败历史或隔离状态的自动化用例。它固化最新失败记录、Flaky 指标、隔离状态、频繁自愈建议和聚焦步骤，并创建或复用绑定 `automationCaseId` 的草稿生成会话；不会清空已有 IR，也不会自动写项目。`reexplore_list / get` 返回请求及当前会话状态，后续使用现有 `lantern_uiauto_agent_*` 工具重新探索和写盘。
 
 `repair_preview` 只接受真实成功自愈事件，要求当前生成会话首选定位器仍等于事件中的原首选，并把已验证备选切换为新首选。候选返回项目文件前后哈希、逐文件行级 diff、来源运行和生成会话 IR / Plan 快照；它只保存候选，不写入项目。`repair_apply` 必须显式传 `confirm=true` 和最新 `expectedRevision`，服务端再次校验候选状态、项目文件哈希及生成会话 IR 哈希；任一变化都拒绝整批写入，写入异常会回滚已改文件与会话。应用成功后不自动解除隔离，也不自动运行测试；调用方必须另行复核和运行。`repair_reject` 只更新拒绝状态与原因。完整候选内容保存在 `.lantern/local/case-automation/repairs/`，状态仍统一保存在 `stability.json` 的 revision 中。HTTP 对应 `/stability/suggestions`、`/stability/reexplores`、`/stability/reexplores/:id`、`/stability/repairs`、`/stability/repairs/preview` 与 `/:id/apply|reject`。
+
+## 受控视觉观察与截图差异
+
+`lantern_uiauto_visual_capture` 对当前已打开的探索页面捕获 PNG。捕获会等待字体稳定、禁用动画、隐藏光标、按 CSS 像素缩放，并支持 `fullPage` 或单个 `clip` 区域；未打开浏览器时返回 `409 VISUAL_BROWSER_NOT_OPEN`，不会静默启动空白页。观察保存到当前空间 `.lantern/local/uiauto/visual/observations/`，记录不可变 PNG、SHA-256、宽高、会话语义、脱敏 URL、标题、视口和捕获选项；原始会话截图仍是临时证据。
+
+视觉基线保存在 `visual/baselines.json`，以逻辑 `key` 指向一个观察。`visual_baselines` 返回全局 `revision`；`visual_baseline_set` 必须携带最新 `expectedRevision`，同一 key 已存在时必须显式传 `replaceExisting=true`，重复指向同一观察则为幂等成功。`visual_baseline_delete` 只删除基线引用，不删除历史观察和比较证据。基线图像不受生成会话 7 天清理影响。
+
+`visual_compare` 可以直接用 `sessionId` 捕获新截图，也可以用 `actualVisualId` 比较已有观察。`ignoreRegions` 在比较前按坐标清除动态区域，最多 32 个；返回 `identical / noise / content / layout / mixed` 分类与 `passed / different` 状态，并给出每个变化区域的 bbox、像素数、变化密度和边缘结构相似度。相同尺寸下边缘结构保持一致而颜色 / 内容变化归为 `content`；页面尺寸改变、元素位移或边缘结构消失归为 `layout`；小于 `minRegionPixels` 的少量差异归为 `noise`。这些是确定性启发式，用于证据分流，不替代人工判断。
+
+每次比较保存 `comparison.json` 与 `diff.png`，并引用不可变的 baseline / actual 观察图。结果中的图片地址只用于回查；MCP 不自动内嵌三张图片，需要调用 `lantern_uiauto_visual_image` 明确选择 `baseline / actual / diff`，服务端复核 SHA-256 并限制单张模型读取为 8MB。`visual_prune` 必须传 `confirm=true` 和保留天数，只删除过期比较及不再被基线和保留比较引用的观察；当前基线原图始终保留。
+
+HTTP 对应 `/agent/visual/capture`、`/agent/visual/compare`、`/visual/baselines*`、`/visual/comparisons*`、`/visual/observations/:id/image`、`/visual/image` 与 `/visual/prune`。视觉证据最大 16MB / 1200 万像素；模型可见读取上限 8MB。本阶段不提供坐标点击或视觉定位，定位仍必须通过唯一语义元素探测与校验。
 
 ## 触发策略、CI 与定时入口
 
@@ -408,6 +425,7 @@ UI 自动化闭环分为项目、原子评估、探索写盘、流程编排和�
 8. 需要跨角色或完整业务链路时，先用 `lantern_case_automation_flow_preview` 预览检查点、Playwright 多 Context 脚本和业务地图只追加补丁。预览必须包含最新业务地图 revision；用户确认后调用 `flow_create` 写 iteration、流程、自动化用例文件中的「流程」行、必要的定位器 helper 和地图；中途失败时一起回滚。
 9. `lantern_case_automation_run` 启动正式批次，使用 `run_wait` / `run_get` 读取逐 automationCaseId 结果。生成技能或流程编排技能变化会把旧关联标为过期。原子用例全部通过时才同步来源功能用例；流程只回写自身 `checkpointResults`，失败后的后续检查点标 `not_reached`，并返回 `environment / login / missing_role / role_permission_mismatch / role_session_expired / locator / test_data / assertion / dependency` 分类。正式运行会注入 `LANTERN_RUN_ID` 与专属 `LANTERN_SELF_HEAL_LOG`，运行记录用 `selfHeal.count / events / logRel` 保存自愈回执，不能把发生过自愈等同于业务缺陷已修复。
 10. 需要判断 Flaky 或隔离时调用 `flaky_list / flaky_get`，根据真实批次历史、耗时、失败分类和定位器证据决定。隔离与恢复必须带原因和最新 revision；需要进一步确认时创建复核任务，最多重跑 1–5 次。复核批次只产生证据，不更新原关联或来源用例；即使重跑通过也必须由人工调用 `review_decide` 给出结论。
+11. 需要视觉回归时，先 `visual_capture` 并核对观察元数据，再由用户明确选择观察并 `visual_baseline_set`（首次携带最新 revision；替换传 `replaceExisting=true`）。后续使用 `visual_compare` 比较当前页面或已有观察；动态时间、广告位等噪声用 `ignoreRegions` 排除。分类只作为证据分流：`layout` 或 `content` 不能自动判业务通过，`noise` 也要结合差异图确认。需要看图时调用 `visual_image`，不得把图片地址当成已读取内容；清理旧证据使用独立的 `visual_prune` 与显式确认。
 
 浏览器探索动作与边界：
 

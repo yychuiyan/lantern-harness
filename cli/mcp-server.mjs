@@ -4804,6 +4804,278 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_uiauto_visual_capture',
+    {
+      title: '捕获受控视觉观察',
+      description:
+        '对当前已打开的探索页面捕获确定性 PNG（字体稳定、禁用动画、隐藏光标、CSS 缩放），保存到独立视觉证据库；不修改基线，也不自动返回图片。',
+      inputSchema: {
+        sessionId: z.string(),
+        key: z.string().min(1).max(160).optional(),
+        label: z.string().min(1).max(60).optional(),
+        fullPage: z.boolean().optional(),
+        clip: z
+          .object({
+            x: z.number().min(0),
+            y: z.number().min(0),
+            width: z.number().positive(),
+            height: z.number().positive(),
+          })
+          .optional(),
+        stepId: z.string().optional(),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/visual/capture`, {
+          method: 'POST',
+          body: args,
+          timeoutMs: 60_000,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_baselines',
+    {
+      title: '列出视觉基线',
+      description: '读取当前空间的视觉基线 key、observation、版本和最新 revision；不返回图片本体。',
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async () =>
+      toolResult(await apiRequest(apiBase, `${UI_AUTO_API}/visual/baselines`)),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_baseline_get',
+    {
+      title: '读取指定视觉基线',
+      description: '按逻辑 key 读取当前基线 observation、版本、哈希和图片地址。',
+      inputSchema: { key: z.string().min(1).max(160) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ key }) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/visual/baselines/${encodeURIComponent(key)}`),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_baseline_set',
+    {
+      title: '设置或替换视觉基线',
+      description:
+        '把明确选择的视觉观察设为基线。必须携带最新 expectedRevision；已有 key 的替换必须显式传 replaceExisting=true，不修改原观察文件。',
+      inputSchema: {
+        key: z.string().min(1).max(160),
+        observationId: z.string(),
+        expectedRevision: z.number().int().min(0),
+        replaceExisting: z.boolean().optional(),
+        actor: z.string().max(120).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/visual/baselines`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_baseline_delete',
+    {
+      title: '删除视觉基线',
+      description:
+        '按 key 删除基线引用并携带最新 expectedRevision；历史观察和比较证据保留，不删除原始 PNG。',
+      inputSchema: {
+        key: z.string().min(1).max(160),
+        expectedRevision: z.number().int().min(0),
+        actor: z.string().max(120).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ key, ...body }) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/visual/baselines/${encodeURIComponent(key)}`, {
+          method: 'DELETE',
+          body,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_compare',
+    {
+      title: '比较当前截图与视觉基线',
+      description:
+        '用当前 sessionId 捕获新截图，或用 actualVisualId 指定已有观察，与 key 指向的基线比较。返回内容 / 布局 / 噪声分类、区域 bbox、指标和三张证据地址；图片需另行显式读取。',
+      inputSchema: {
+        key: z.string().min(1).max(160),
+        sessionId: z.string().optional(),
+        actualVisualId: z.string().optional(),
+        label: z.string().min(1).max(60).optional(),
+        fullPage: z.boolean().optional(),
+        clip: z
+          .object({
+            x: z.number().min(0),
+            y: z.number().min(0),
+            width: z.number().positive(),
+            height: z.number().positive(),
+          })
+          .optional(),
+        stepId: z.string().optional(),
+        ignoreRegions: z
+          .array(
+            z.object({
+              x: z.number().int().min(0),
+              y: z.number().int().min(0),
+              width: z.number().int().positive(),
+              height: z.number().int().positive(),
+              label: z.string().max(120).optional(),
+            }),
+          )
+          .max(32)
+          .optional(),
+        pixelThreshold: z.number().int().min(1).max(255).optional(),
+        minorThreshold: z.number().int().min(0).max(254).optional(),
+        edgeThreshold: z.number().int().min(1).max(255).optional(),
+        layoutEdgeSimilarity: z.number().min(0).max(1).optional(),
+        layoutMinArea: z.number().int().min(16).max(100_000_000).optional(),
+        minRegionPixels: z.number().int().min(1).max(10_000).optional(),
+        maxNoisePixels: z.number().int().min(0).max(10_000).optional(),
+        maxRegions: z.number().int().min(1).max(200).optional(),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    protectedTool(async (args) => {
+      if (!args.sessionId && !args.actualVisualId) {
+        throw new BridgeError('视觉比较需要 sessionId 或 actualVisualId', 400);
+      }
+      return toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/visual/compare`, {
+          method: 'POST',
+          body: args,
+          timeoutMs: 90_000,
+        }),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_comparisons',
+    {
+      title: '查询视觉比较结果',
+      description: '读取一次视觉比较详情，或按 key / 状态 / 分类分页查询历史比较；不内嵌图片。',
+      inputSchema: {
+        comparisonId: z.string().optional(),
+        key: z.string().max(160).optional(),
+        status: z.enum(['passed', 'different']).optional(),
+        classification: z.enum(['identical', 'noise', 'content', 'layout', 'mixed']).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ comparisonId, key, status, classification, limit, offset }) => {
+      if (comparisonId) {
+        return toolResult(
+          await apiRequest(
+            apiBase,
+            `${UI_AUTO_API}/visual/comparisons/${encodeURIComponent(comparisonId)}`,
+          ),
+        );
+      }
+      const query = new URLSearchParams();
+      if (key) query.set('key', key);
+      if (status) query.set('status', status);
+      if (classification) query.set('classification', classification);
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (offset !== undefined) query.set('offset', String(offset));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${UI_AUTO_API}/visual/comparisons${query.size ? `?${query.toString()}` : ''}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_image',
+    {
+      title: '按需读取视觉证据图片',
+      description:
+        '显式读取某次比较的 baseline / actual / diff，或指定 observationId 的图片。服务端复核哈希并限制模型读取为 8MB；读图不会修改基线。',
+      inputSchema: {
+        comparisonId: z.string().optional(),
+        observationId: z.string().optional(),
+        kind: z.enum(['baseline', 'actual', 'diff']).optional(),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    protectedTool(async (args) => {
+      if (!args.comparisonId && !args.observationId) {
+        throw new BridgeError('读取视觉图片需要 comparisonId 或 observationId', 400);
+      }
+      if (args.comparisonId && args.observationId) {
+        throw new BridgeError('comparisonId 与 observationId 不能同时提供', 400);
+      }
+      if (args.comparisonId && !args.kind) {
+        throw new BridgeError('按 comparisonId 读图时必须指定 kind', 400);
+      }
+      const image = await apiRequest(apiBase, `${UI_AUTO_API}/visual/image`, {
+        method: 'POST',
+        body: { ...args, forModel: true },
+        timeoutMs: 30_000,
+      });
+      const { data, ...meta } = image;
+      return {
+        content: [
+          { type: 'text', text: JSON.stringify(meta, null, 2) },
+          {
+            type: 'image',
+            mimeType: String(meta.mediaType || 'image/png'),
+            data,
+          },
+        ],
+        structuredContent: meta,
+      };
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_prune',
+    {
+      title: '清理过期视觉证据',
+      description:
+        '按保留天数删除过期比较及其不再被基线或保留比较引用的观察；基线图片永不自动删除。必须显式 confirm=true。',
+      inputSchema: {
+        retainDays: z.number().int().min(1).max(3650),
+        confirm: z.literal(true),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/visual/prune`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
     'lantern_uiauto_agent_observations',
     {
       title: '列出 UI 页面观测',

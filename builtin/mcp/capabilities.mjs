@@ -7,6 +7,7 @@ import {
   OBSERVATION_KIND,
   OBSERVATION_VERSION,
 } from '../../lh-plugins/uiauto-explorer/observations.mjs';
+import { visualContractSummary } from '../../lh-plugins/uiauto-explorer/visual.mjs';
 import {
   EVIDENCE_CONTRACT_VERSION,
   EVIDENCE_KINDS,
@@ -148,7 +149,7 @@ export function mcpCapabilityManifest(options = {}) {
       repairCandidates: true,
       reexploration: true,
       selfHealGovernance: true,
-      visualDiff: false,
+      visualDiff: true,
     },
     contracts: {
       automation: automationContractSummary(),
@@ -160,6 +161,7 @@ export function mcpCapabilityManifest(options = {}) {
         version: ARTIFACT_VERSION,
         kinds: [ARTIFACT_KIND_SCREENSHOT],
       },
+      visual: visualContractSummary(),
       job: jobContractSummary(),
       queue: queueContractSummary(),
       evidence: {

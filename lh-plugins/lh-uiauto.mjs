@@ -154,6 +154,20 @@ import {
   readObservation,
   saveObservation,
 } from './uiauto-explorer/observations.mjs';
+import {
+  createVisualComparison,
+  deleteVisualBaseline,
+  getVisualBaseline,
+  getVisualComparison,
+  listVisualBaselines,
+  listVisualComparisons,
+  listVisualObservations,
+  normalizeVisualCaptureOptions,
+  pruneVisualStore,
+  readVisualImageData,
+  saveVisualObservation,
+  setVisualBaseline,
+} from './uiauto-explorer/visual.mjs';
 
 function normalizeNetworkRules(value) {
   try {
@@ -4830,6 +4844,140 @@ export function lhUiautoPlugin() {
             return { record, project };
           };
 
+          const visualObservationView = (observation) =>
+            observation
+              ? {
+                  ...observation,
+                  imageUrl: `${PREFIX}/visual/observations/${encodeURIComponent(
+                    observation.id,
+                  )}/image`,
+                }
+              : null;
+
+          const visualBaselineView = (baseline) => ({
+            ...baseline,
+            observation: visualObservationView(baseline.observation),
+          });
+
+          const visualComparisonView = (comparison) => ({
+            ...comparison,
+            images: {
+              ...comparison.images,
+              baseline: {
+                ...comparison.images.baseline,
+                imageUrl: `${PREFIX}/visual/observations/${encodeURIComponent(
+                  comparison.baselineObservationId,
+                )}/image`,
+              },
+              actual: {
+                ...comparison.images.actual,
+                imageUrl: `${PREFIX}/visual/observations/${encodeURIComponent(
+                  comparison.actualObservationId,
+                )}/image`,
+              },
+              diff: {
+                ...comparison.images.diff,
+                imageUrl: `${PREFIX}/visual/comparisons/${encodeURIComponent(
+                  comparison.id,
+                )}/images/diff`,
+              },
+            },
+          });
+
+          const sendVisualError = (res, error) => {
+            const status = Number(error?.statusCode) || 400;
+            const payload = {
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            };
+            if (error?.code) payload.code = String(error.code);
+            if (error?.currentRevision !== undefined) {
+              payload.currentRevision = error.currentRevision;
+            }
+            if (error?.nextAction) payload.nextAction = String(error.nextAction);
+            return sendJson(res, status, payload);
+          };
+
+          const sendVisual = async (res, action) => {
+            try {
+              return sendJson(res, 200, { ok: true, ...(await action()) });
+            } catch (error) {
+              return sendVisualError(res, error);
+            }
+          };
+
+          const captureVisualObservation = async (body = {}) => {
+            const sessionId = text(body.sessionId, 64);
+            if (!sessionId) {
+              throw Object.assign(new Error('缺少 sessionId'), {
+                statusCode: 400,
+                code: 'VISUAL_SESSION_REQUIRED',
+              });
+            }
+            let record = readGeneratedSession(agentBaseDir, sessionId);
+            if (!record) {
+              throw Object.assign(new Error('生成会话不存在'), {
+                statusCode: 404,
+                code: 'VISUAL_SESSION_NOT_FOUND',
+              });
+            }
+            if (!hasExplorer(sessionId)) {
+              throw Object.assign(new Error('视觉捕获需要已打开的探索页面，请先 open 目标页面'), {
+                statusCode: 409,
+                code: 'VISUAL_BROWSER_NOT_OPEN',
+              });
+            }
+            if (!record.runId) {
+              record = saveGeneratedSession(agentBaseDir, {
+                id: sessionId,
+                runId: newExplorationRunId(),
+              });
+            }
+            const capture = normalizeVisualCaptureOptions(body);
+            const result = await callExplorer(
+              sessionId,
+              'screenshot',
+              {
+                label: text(body.label, 60) || 'visual',
+                fullPage: capture.fullPage,
+                clip: capture.clip || undefined,
+                animations: capture.animations,
+                caret: capture.caret,
+                scale: capture.scale,
+                stabilize: true,
+              },
+              60_000,
+            );
+            const shots = sessionShotsDir(agentBaseDir, sessionId);
+            const source = path.resolve(shots, result.file);
+            if (!isPathInside(shots, source)) {
+              throw Object.assign(new Error('视觉截图路径不合法'), {
+                statusCode: 400,
+                code: 'VISUAL_SOURCE_INVALID',
+              });
+            }
+            const observation = await saveVisualObservation(agentBaseDir, source, {
+              sessionId,
+              runId: record.runId,
+              stepId: text(body.stepId, 80),
+              key: text(body.key, 160),
+              url: result.url,
+              title: result.title,
+              viewport: result.viewport,
+              capture,
+            });
+            return {
+              observation: visualObservationView(observation),
+              source: {
+                file: result.file,
+                bytes: result.bytes,
+                url: `${PREFIX}/agent/shot/${encodeURIComponent(sessionId)}/${encodeURIComponent(
+                  result.file,
+                )}`,
+              },
+            };
+          };
+
           if ((method === 'GET' || method === 'DELETE') && tail.startsWith('/agent/shot/')) {
             const rest = tail.slice('/agent/shot/'.length);
             const slash = rest.indexOf('/');
@@ -5290,6 +5438,167 @@ export function lhUiautoPlugin() {
               ...payload,
               data: data.toString('base64'),
             });
+          }
+
+          if (method === 'POST' && tail === '/agent/visual/capture') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, () => captureVisualObservation(body));
+          }
+
+          if (method === 'POST' && tail === '/agent/visual/compare') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, async () => {
+              const actualVisualId = text(body.actualVisualId || body.actualObservationId, 96);
+              const captured = actualVisualId ? null : await captureVisualObservation(body);
+              const actualObservationId = actualVisualId || captured.observation.id;
+              const comparison = await createVisualComparison(agentBaseDir, {
+                ...body,
+                key: text(body.key, 160),
+                actualObservationId,
+              });
+              return {
+                comparison: visualComparisonView(comparison),
+                ...(captured ? { observation: captured.observation } : {}),
+              };
+            });
+          }
+
+          if (method === 'GET' && tail === '/visual/observations') {
+            return sendVisual(res, async () => {
+              const result = listVisualObservations(agentBaseDir, {
+                key: parsed.searchParams.get('key') || '',
+                sessionId: parsed.searchParams.get('sessionId') || '',
+                limit: parsed.searchParams.get('limit') || '',
+                offset: parsed.searchParams.get('offset') || '',
+              });
+              return {
+                ...result,
+                observations: result.observations.map(visualObservationView),
+              };
+            });
+          }
+
+          if (method === 'GET' && tail === '/visual/baselines') {
+            return sendVisual(res, async () => {
+              const result = listVisualBaselines(agentBaseDir);
+              return {
+                ...result,
+                baselines: result.baselines.map(visualBaselineView),
+              };
+            });
+          }
+
+          if (method === 'POST' && tail === '/visual/baselines') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, async () => {
+              const result = setVisualBaseline(agentBaseDir, body);
+              return {
+                ...result,
+                baseline: visualBaselineView(result.baseline),
+              };
+            });
+          }
+
+          if (method === 'GET' && tail.startsWith('/visual/baselines/')) {
+            return sendVisual(res, async () => {
+              const key = decodeURIComponent(tail.slice('/visual/baselines/'.length));
+              const result = getVisualBaseline(agentBaseDir, key);
+              return {
+                ...result,
+                baseline: visualBaselineView(result.baseline),
+              };
+            });
+          }
+
+          if (method === 'DELETE' && tail.startsWith('/visual/baselines/')) {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, async () => {
+              const key = decodeURIComponent(tail.slice('/visual/baselines/'.length));
+              return deleteVisualBaseline(agentBaseDir, key, body);
+            });
+          }
+
+          if (method === 'GET' && tail === '/visual/comparisons') {
+            return sendVisual(res, async () => {
+              const result = listVisualComparisons(agentBaseDir, {
+                key: parsed.searchParams.get('key') || '',
+                status: parsed.searchParams.get('status') || '',
+                classification: parsed.searchParams.get('classification') || '',
+                limit: parsed.searchParams.get('limit') || '',
+                offset: parsed.searchParams.get('offset') || '',
+              });
+              return {
+                ...result,
+                comparisons: result.comparisons.map(visualComparisonView),
+              };
+            });
+          }
+
+          if (method === 'GET' && tail.startsWith('/visual/comparisons/')) {
+            const imageMatch =
+              /^\/visual\/comparisons\/([^/]+)\/images\/(baseline|actual|diff)$/.exec(tail);
+            if (imageMatch) {
+              try {
+                const image = readVisualImageData(agentBaseDir, {
+                  comparisonId: decodeURIComponent(imageMatch[1]),
+                  kind: imageMatch[2],
+                });
+                res.statusCode = 200;
+                res.setHeader('Content-Type', image.mediaType);
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(image.data);
+                return;
+              } catch (error) {
+                return sendVisualError(res, error);
+              }
+            }
+            const id = decodeURIComponent(tail.slice('/visual/comparisons/'.length));
+            return sendVisual(res, async () => ({
+              comparison: visualComparisonView(getVisualComparison(agentBaseDir, id)),
+            }));
+          }
+
+          if (method === 'GET' && tail.startsWith('/visual/observations/')) {
+            if (tail.endsWith('/image')) {
+              const id = decodeURIComponent(
+                tail.slice('/visual/observations/'.length, -'/image'.length),
+              );
+              try {
+                const image = readVisualImageData(agentBaseDir, { observationId: id });
+                res.statusCode = 200;
+                res.setHeader('Content-Type', image.mediaType);
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(image.data);
+                return;
+              } catch (error) {
+                return sendVisualError(res, error);
+              }
+            }
+          }
+
+          if (method === 'POST' && tail === '/visual/image') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, async () => {
+              const image = readVisualImageData(agentBaseDir, body, {
+                forModel: body.forModel === true,
+              });
+              return {
+                kind: image.kind,
+                comparisonId: image.comparisonId,
+                observationId: image.observationId,
+                mediaType: image.mediaType,
+                bytes: image.bytes,
+                sha256: image.sha256,
+                width: image.width,
+                height: image.height,
+                data: image.data.toString('base64'),
+              };
+            });
+          }
+
+          if (method === 'POST' && tail === '/visual/prune') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, async () => pruneVisualStore(agentBaseDir, body));
           }
 
           if (method === 'POST' && tail === '/agent/close') {

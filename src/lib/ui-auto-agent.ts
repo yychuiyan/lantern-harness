@@ -190,6 +190,97 @@ export interface UiGenVerify {
   log: string;
 }
 
+export interface UiVisualObservation {
+  version: number;
+  id: string;
+  capturedAt: string;
+  sessionId: string;
+  runId: string;
+  stepId: string;
+  key: string;
+  url: string;
+  title: string;
+  width: number;
+  height: number;
+  bytes: number;
+  sha256: string;
+  mediaType: 'image/png';
+  viewport: { width: number; height: number } | null;
+  imageUrl: string;
+}
+
+export interface UiVisualBaseline {
+  version: number;
+  key: string;
+  observationId: string;
+  baselineVersion: number;
+  createdAt: string;
+  updatedAt: string;
+  updatedBy: string;
+  observation: UiVisualObservation | null;
+}
+
+export interface UiVisualComparison {
+  version: number;
+  id: string;
+  createdAt: string;
+  key: string;
+  baselineVersion: number;
+  baselineObservationId: string;
+  actualObservationId: string;
+  status: 'passed' | 'different';
+  classification: 'identical' | 'noise' | 'content' | 'layout' | 'mixed';
+  summary: string;
+  dimensionsChanged: boolean;
+  dimensions: {
+    baseline: { width: number; height: number };
+    actual: { width: number; height: number };
+    canvas: { width: number; height: number };
+  };
+  metrics: {
+    totalPixels: number;
+    comparedPixels: number;
+    ignoredPixels: number;
+    outsidePixels: number;
+    changedPixels: number;
+    minorPixels: number;
+    changedRatio: number;
+    minorRatio: number;
+    regionCount: number;
+    noiseRegions: number;
+    contentRegions: number;
+    layoutRegions: number;
+  };
+  regions: Array<{
+    id: string;
+    kind: 'noise' | 'content' | 'layout';
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    changedPixels: number;
+    minorPixels: number;
+    outsidePixels: number;
+    changedRatio: number;
+    structuralSimilarity: number;
+    severity: 'low' | 'medium' | 'high';
+  }>;
+  images: {
+    baseline: UiVisualObservation & { imageUrl: string };
+    actual: UiVisualObservation & { imageUrl: string };
+    diff: {
+      version: number;
+      kind: 'visual-diff';
+      width: number;
+      height: number;
+      bytes: number;
+      sha256: string;
+      mediaType: 'image/png';
+      imageUrl: string;
+    };
+  };
+}
+
 export interface UiGenSession {
   id: string;
   projectId: string;
@@ -640,6 +731,155 @@ export async function takeScreenshot(
   label: string,
 ): Promise<{ url: string; file: string; bytes: number }> {
   return request('/screenshot', { method: 'POST', body: JSON.stringify({ sessionId, label }) });
+}
+
+export async function captureVisualObservation(params: {
+  sessionId: string;
+  key?: string;
+  label?: string;
+  fullPage?: boolean;
+  clip?: { x: number; y: number; width: number; height: number };
+  stepId?: string;
+}): Promise<{
+  observation: UiVisualObservation;
+  source: { file: string; bytes: number; url: string };
+}> {
+  return request('/agent/visual/capture', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listVisualBaselines(): Promise<{
+  revision: number;
+  baselines: UiVisualBaseline[];
+  total: number;
+}> {
+  return request('/visual/baselines');
+}
+
+export async function getVisualBaseline(
+  key: string,
+): Promise<{ revision: number; baseline: UiVisualBaseline }> {
+  return request(`/visual/baselines/${encodeURIComponent(key)}`);
+}
+
+export async function setVisualBaseline(params: {
+  key: string;
+  observationId: string;
+  expectedRevision: number;
+  replaceExisting?: boolean;
+  actor?: string;
+}): Promise<{ revision: number; duplicate: boolean; baseline: UiVisualBaseline }> {
+  return request('/visual/baselines', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function deleteVisualBaseline(params: {
+  key: string;
+  expectedRevision: number;
+  actor?: string;
+}): Promise<{ revision: number; deleted: boolean; key: string }> {
+  const { key, ...body } = params;
+  return request(`/visual/baselines/${encodeURIComponent(key)}`, {
+    method: 'DELETE',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function compareVisual(params: {
+  key: string;
+  sessionId?: string;
+  actualVisualId?: string;
+  label?: string;
+  fullPage?: boolean;
+  clip?: { x: number; y: number; width: number; height: number };
+  stepId?: string;
+  ignoreRegions?: Array<{
+    x: number;
+    y: number;
+    width: number;
+    height: number;
+    label?: string;
+  }>;
+  pixelThreshold?: number;
+  minorThreshold?: number;
+  edgeThreshold?: number;
+  layoutEdgeSimilarity?: number;
+  layoutMinArea?: number;
+  minRegionPixels?: number;
+  maxNoisePixels?: number;
+  maxRegions?: number;
+}): Promise<{ comparison: UiVisualComparison; observation?: UiVisualObservation }> {
+  return request('/agent/visual/compare', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listVisualComparisons(
+  params: {
+    key?: string;
+    status?: UiVisualComparison['status'];
+    classification?: UiVisualComparison['classification'];
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  comparisons: UiVisualComparison[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.key) query.set('key', params.key);
+  if (params.status) query.set('status', params.status);
+  if (params.classification) query.set('classification', params.classification);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/visual/comparisons${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getVisualComparison(
+  comparisonId: string,
+): Promise<{ comparison: UiVisualComparison }> {
+  return request(`/visual/comparisons/${encodeURIComponent(comparisonId)}`);
+}
+
+export async function readVisualImage(params: {
+  comparisonId?: string;
+  observationId?: string;
+  kind?: 'baseline' | 'actual' | 'diff';
+  forModel?: boolean;
+}): Promise<{
+  kind: string;
+  mediaType: string;
+  bytes: number;
+  sha256: string;
+  width: number;
+  height: number;
+  data: string;
+}> {
+  return request('/visual/image', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function pruneVisualEvidence(params: { retainDays: number; confirm: true }): Promise<{
+  retainDays: number;
+  cutoff: string;
+  removedComparisons: number;
+  removedObservations: number;
+  retainedBaselines: number;
+}> {
+  return request('/visual/prune', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
 }
 
 /** 删掉会话 shots 目录里的一张截图（生成页「最近一步」上手动清缓存） */
