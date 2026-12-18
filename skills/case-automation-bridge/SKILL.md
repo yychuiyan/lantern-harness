@@ -51,6 +51,9 @@ description: 将功能测试用例分成自动执行与手动执行，拆解为�
 - `lantern_case_automation_flaky_list` / `flaky_get`：读取真实批次历史、Flaky 指标、耗时、定位器与隔离证据。
 - `lantern_case_automation_case_isolate` / `case_release`：按最新 revision 隔离或恢复用例。
 - `lantern_case_automation_review_*`：创建人工复核、受控证据重跑并提交结论。
+- `lantern_case_automation_governance_suggestions`：读取频繁自愈步骤的稳定 `data-testid`、role 与可访问名称建议。
+- `lantern_case_automation_reexplore_*`：从失败或隔离证据创建和读取重新探索请求，再继续现有探索与出码链路。
+- `lantern_case_automation_repair_*`：预览真实成功自愈生成的脚本修复候选、行级 diff 和文件哈希；用户明确确认后才能应用，也可记录拒绝原因。
 
 ## 禁止
 
@@ -58,3 +61,4 @@ description: 将功能测试用例分成自动执行与手动执行，拆解为�
 - 不自动开始浏览器探索、写项目或运行脚本。
 - 流程结果不能批量回写来源功能用例。
 - 复核重跑通过不能自动把原失败标为通过；必须保留原批次证据并等待人工结论。
+- 频繁自愈建议不能直接改脚本；重新探索请求只建立或绑定草稿会话。修复候选必须先展示来源、目标和 diff，得到明确确认后才能携带 `confirm=true` 与最新 revision 应用；应用后仍需单独复核、解除隔离和运行验证。

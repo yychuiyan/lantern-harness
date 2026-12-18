@@ -33,10 +33,21 @@ import {
   getStabilityReview,
   isolateAutomationCase,
   listAutomationStability,
+  listSelfHealSuggestions,
   listStabilityReviews,
   releaseAutomationCase,
   triggerStabilityReviewRerun,
 } from './case-automation/stability.mjs';
+import {
+  applyRepairCandidate,
+  createReexploreRequest,
+  createRepairCandidate,
+  getReexploreRequest,
+  getRepairCandidate,
+  listReexploreRequests,
+  listRepairCandidates,
+  rejectRepairCandidate,
+} from './case-automation/remediation.mjs';
 import { ensurePluginPrompt, isPluginOnInSpace } from './plugin-prompts.mjs';
 import { automationSummaryForFile } from './case-automation/store.mjs';
 import {
@@ -353,6 +364,92 @@ export function lhCaseAutomationPlugin(options = {}) {
             return sendJson(res, 200, {
               ok: true,
               ...decideStabilityReview(root, id, JSON.parse((await readBody(req)) || '{}')),
+            });
+          }
+          if (method === 'GET' && tail === '/stability/suggestions') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...listSelfHealSuggestions(root, {
+                automationCaseId: parsed.searchParams.get('automationCaseId') || '',
+                query: parsed.searchParams.get('query') || '',
+                threshold: parsed.searchParams.get('threshold') || '',
+                limit: parsed.searchParams.get('limit') || '',
+                offset: parsed.searchParams.get('offset') || '',
+              }),
+            });
+          }
+          if (method === 'GET' && tail === '/stability/reexplores') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...listReexploreRequests(root, {
+                automationCaseId: parsed.searchParams.get('automationCaseId') || '',
+                status: parsed.searchParams.get('status') || '',
+                limit: parsed.searchParams.get('limit') || '',
+                offset: parsed.searchParams.get('offset') || '',
+              }),
+            });
+          }
+          if (method === 'POST' && tail === '/stability/reexplores') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...createReexploreRequest(root, JSON.parse((await readBody(req)) || '{}')),
+            });
+          }
+          if (method === 'GET' && tail.startsWith('/stability/reexplores/')) {
+            return sendJson(res, 200, {
+              ok: true,
+              ...getReexploreRequest(root, decodeURIComponent(tail.split('/')[3] || '')),
+            });
+          }
+          if (method === 'GET' && tail === '/stability/repairs') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...listRepairCandidates(root, {
+                automationCaseId: parsed.searchParams.get('automationCaseId') || '',
+                status: parsed.searchParams.get('status') || '',
+                limit: parsed.searchParams.get('limit') || '',
+                offset: parsed.searchParams.get('offset') || '',
+              }),
+            });
+          }
+          if (method === 'POST' && tail === '/stability/repairs/preview') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...createRepairCandidate(root, JSON.parse((await readBody(req)) || '{}')),
+            });
+          }
+          if (method === 'GET' && tail.startsWith('/stability/repairs/')) {
+            return sendJson(res, 200, {
+              ok: true,
+              ...getRepairCandidate(root, decodeURIComponent(tail.split('/')[3] || '')),
+            });
+          }
+          if (
+            method === 'POST' &&
+            tail.startsWith('/stability/repairs/') &&
+            tail.endsWith('/apply')
+          ) {
+            return sendJson(res, 200, {
+              ok: true,
+              ...applyRepairCandidate(
+                root,
+                decodeURIComponent(tail.split('/')[3] || ''),
+                JSON.parse((await readBody(req)) || '{}'),
+              ),
+            });
+          }
+          if (
+            method === 'POST' &&
+            tail.startsWith('/stability/repairs/') &&
+            tail.endsWith('/reject')
+          ) {
+            return sendJson(res, 200, {
+              ok: true,
+              ...rejectRepairCandidate(
+                root,
+                decodeURIComponent(tail.split('/')[3] || ''),
+                JSON.parse((await readBody(req)) || '{}'),
+              ),
             });
           }
           if (method === 'GET' && tail === '/runs') {

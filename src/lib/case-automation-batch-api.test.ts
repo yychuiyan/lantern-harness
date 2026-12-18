@@ -18,6 +18,13 @@ import {
 import { getBatch } from '../../lh-plugins/case-automation/service.mjs';
 import { snapshotAutomationCase } from '../../lh-plugins/case-automation/batch-shards.mjs';
 import { getQueueTask } from '../../builtin/queue/client.mjs';
+import { emitFiles } from '../../lh-plugins/uiauto-explorer/emit-files.mjs';
+import { mergeAutomationSpecBlock } from '../../lh-plugins/uiauto-explorer/merge.mjs';
+import {
+  detectEmitLayout,
+  saveGeneratedSession,
+} from '../../lh-plugins/uiauto-explorer/sessions.mjs';
+import { uiautoCachePaths, uiautoStorePaths } from '../../lh-plugins/lh-uiauto.mjs';
 
 let root = '';
 let server: http.Server;
@@ -29,6 +36,330 @@ async function call(route: string, init?: RequestInit) {
     headers: { 'content-type': 'application/json', ...(init?.headers || {}) },
   });
   return { status: response.status, data: await response.json() };
+}
+
+function recordFailure(caseId: string) {
+  const id = crypto.randomUUID();
+  const snapshot = snapshotAutomationCase(
+    {
+      automationCaseId: caseId,
+      title: '保存登录',
+      projectId: 'project-repair',
+      iterationFile: 'tests/iteration/v1.spec.ts',
+      iteration: 'v1',
+      tag: '@save-login',
+    },
+    'qa',
+  );
+  writeBatch(root, {
+    version: 2,
+    id,
+    createdAt: '2026-12-18T01:00:00.000Z',
+    updatedAt: '2026-12-18T01:00:00.000Z',
+    status: 'completed',
+    env: 'qa',
+    automationCaseIds: [caseId],
+    caseSnapshots: [snapshot],
+    shardPolicy: { version: 1, dimensions: ['project'], maxShardSize: 20 },
+    shards: [
+      {
+        id: 'shard-0001',
+        index: 1,
+        key: 'project=project-repair',
+        part: 1,
+        filters: { project: 'project-repair' },
+        automationCaseIds: [caseId],
+        status: 'completed',
+        queueTaskId: '',
+      },
+    ],
+    items: [],
+    rootBatchId: id,
+    parentBatchId: '',
+    retryOfBatchId: '',
+    generation: 0,
+    runKind: 'standard',
+    retryBatchIds: [],
+  });
+  writeBatchShard(root, id, {
+    id: 'shard-0001',
+    batchId: id,
+    status: 'completed',
+    automationCaseIds: [caseId],
+    items: [
+      {
+        automationCaseId: caseId,
+        status: 'failed',
+        error: 'locator not found',
+        durationMs: 120,
+      },
+    ],
+    error: '',
+    usage: {},
+  });
+  getBatch(root, id);
+}
+
+function recordSuccess(caseId: string, runId: string) {
+  const id = crypto.randomUUID();
+  const snapshot = snapshotAutomationCase(
+    {
+      automationCaseId: caseId,
+      title: '保存登录',
+      projectId: 'project-repair',
+      iterationFile: 'tests/iteration/v1.spec.ts',
+      iteration: 'v1',
+      tag: '@save-login',
+    },
+    'qa',
+  );
+  writeBatch(root, {
+    version: 2,
+    id,
+    createdAt: '2026-12-18T02:00:00.000Z',
+    updatedAt: '2026-12-18T02:00:01.000Z',
+    status: 'completed',
+    env: 'qa',
+    automationCaseIds: [caseId],
+    caseSnapshots: [snapshot],
+    shardPolicy: { version: 1, dimensions: ['project'], maxShardSize: 20 },
+    shards: [
+      {
+        id: 'shard-0001',
+        index: 1,
+        key: 'project=project-repair',
+        part: 1,
+        filters: { project: 'project-repair' },
+        automationCaseIds: [caseId],
+        status: 'completed',
+        queueTaskId: '',
+      },
+    ],
+    items: [],
+    rootBatchId: id,
+    parentBatchId: '',
+    retryOfBatchId: '',
+    generation: 0,
+    runKind: 'standard',
+    retryBatchIds: [],
+  });
+  writeBatchShard(root, id, {
+    id: 'shard-0001',
+    batchId: id,
+    status: 'completed',
+    automationCaseIds: [caseId],
+    items: [
+      {
+        automationCaseId: caseId,
+        status: 'passed',
+        runId,
+        durationMs: 1000,
+        error: '',
+      },
+    ],
+    error: '',
+    usage: {},
+  });
+  getBatch(root, id);
+}
+
+function seedRepairProject() {
+  const projectDir = path.join(root, 'repair-project');
+  fs.mkdirSync(path.join(projectDir, 'tests', 'iteration'), { recursive: true });
+  fs.writeFileSync(
+    path.join(projectDir, 'playwright.config.ts'),
+    "export default { testDir: './tests' };\n",
+  );
+  fs.writeFileSync(path.join(projectDir, 'package.json'), '{"name":"repair-api-project"}');
+  const projectStore = uiautoStorePaths(root).projectsFile;
+  fs.mkdirSync(path.dirname(projectStore), { recursive: true });
+  fs.writeFileSync(
+    projectStore,
+    JSON.stringify({
+      version: 1,
+      projects: [
+        {
+          id: 'project-repair',
+          name: '修复 API 验证项目',
+          dir: projectDir,
+          framework: 'playwright',
+          baseURL: 'http://example.test',
+        },
+      ],
+    }),
+  );
+  upsertAutomationLinks(root, [
+    {
+      automationCaseId: 'API-REPAIR',
+      title: '保存登录',
+      status: 'connected',
+      projectId: 'project-repair',
+      iterationFile: 'tests/iteration/v1.spec.ts',
+      tag: '@save-login',
+    },
+  ]);
+  const primary = { kind: 'testid', value: 'legacy-save' };
+  const selected = { kind: 'role', role: 'button', name: '保存', exact: true };
+  const alternatives = [
+    {
+      locator: selected,
+      source: 'role + 精确名称',
+      stability: 'strong',
+      score: 90,
+    },
+    {
+      locator: { kind: 'text', value: '保存', exact: true },
+      source: 'text 精确',
+      stability: 'medium',
+      score: 60,
+    },
+  ];
+  const step = {
+    action: 'click',
+    locator: primary,
+    locatorAlternatives: alternatives,
+    locatorSemantic: {
+      tag: 'button',
+      role: 'button',
+      name: '保存',
+      testId: 'legacy-save',
+      strong: true,
+    },
+    selfHeal: { enabled: true },
+    planStepId: 'p1',
+    note: '保存',
+  };
+  const ir = {
+    title: '保存登录',
+    target: 'ts',
+    baseURL: 'http://example.test',
+    automationCaseId: 'API-REPAIR',
+    steps: [step],
+  };
+  const session = saveGeneratedSession(uiautoCachePaths(root).dir, {
+    id: 'gen_api_repair',
+    projectId: 'project-repair',
+    title: '保存登录',
+    target: 'ts',
+    baseURL: 'http://example.test',
+    plan: [
+      {
+        id: 'p1',
+        action: 'click',
+        target: '保存',
+        status: 'bound',
+        locator: primary,
+        locatorAlternatives: alternatives,
+        locatorSemantic: step.locatorSemantic,
+        selfHeal: { enabled: true },
+      },
+    ],
+    ir,
+    automationCaseId: 'API-REPAIR',
+    iterationFile: 'tests/iteration/v1.spec.ts',
+    savedPath: 'tests/iteration/v1.spec.ts',
+    keepAlive: true,
+    status: 'written',
+  });
+  const layout = detectEmitLayout(projectDir);
+  const emitted = emitFiles(ir, 'ts', {
+    testDir: layout.testDir,
+    specDir: 'tests/iteration',
+    pagesDir: layout.pagesDir,
+    fixturesDir: layout.fixturesDir,
+    helpersDir: layout.rootPages ? 'helpers' : `${layout.testDir}/helpers`,
+    fixture: false,
+    hasBaseURL: true,
+    testImport: '@playwright/test',
+  });
+  for (const file of emitted.files.filter((item: any) => item.role !== 'spec')) {
+    const abs = path.join(projectDir, file.path);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    fs.writeFileSync(abs, file.content);
+  }
+  const spec = emitted.files.find((file: any) => file.role === 'spec');
+  if (!spec) throw new Error('修复验证项目没有生成 spec');
+  const existingSpec =
+    "import { test, expect } from '@playwright/test';\n\n" +
+    "test('保留已有用例', async () => { expect(1).toBe(1); });\n";
+  const merged = mergeAutomationSpecBlock(existingSpec, spec.content, 'ts');
+  assert.ok(merged);
+  fs.writeFileSync(path.join(projectDir, 'tests/iteration/v1.spec.ts'), merged.content);
+  recordFailure('API-REPAIR');
+  const paths = uiautoStorePaths(root);
+  fs.mkdirSync(path.dirname(paths.runsFile), { recursive: true });
+  fs.writeFileSync(
+    paths.runsFile,
+    JSON.stringify({
+      version: 1,
+      runs: [
+        {
+          id: 'run-api-repair',
+          projectId: 'project-repair',
+          framework: 'playwright',
+          startedAt: '2026-12-18T02:00:00.000Z',
+          finishedAt: '2026-12-18T02:00:01.000Z',
+          status: 'passed',
+          exitCode: 0,
+          durationMs: 1000,
+          total: 1,
+          passed: 1,
+          failed: 0,
+          skipped: 0,
+          flaky: 0,
+          args: {},
+          tests: [
+            {
+              title: '保存登录',
+              automationCaseId: 'API-REPAIR',
+              status: 'passed',
+              durationMs: 1000,
+              errors: [],
+              steps: [],
+              tags: ['@save-login'],
+              annotations: [],
+            },
+          ],
+          selfHeal: {
+            count: 1,
+            logRel: 'log.jsonl',
+            events: [
+              {
+                at: '2026-12-18T02:00:00.500Z',
+                runId: 'run-api-repair',
+                stepId: 'p1',
+                action: 'click',
+                primary,
+                selected,
+                source: 'role + 精确名称',
+                stability: 'strong',
+                candidateIndex: 1,
+                attempts: [
+                  {
+                    index: 0,
+                    count: 0,
+                    sameSemantic: false,
+                    reason: 'not_unique',
+                  },
+                ],
+              },
+            ],
+          },
+          locator: {
+            measured: true,
+            resolvedHits: 1,
+            primaryHits: 0,
+            fallbackHits: 1,
+            unresolved: 0,
+            logRel: 'log.jsonl',
+          },
+          error: '',
+        },
+      ],
+    }),
+  );
+  recordSuccess('API-REPAIR', 'run-api-repair');
+  return { projectDir, pagePath: path.join(projectDir, 'pages/HomePage.ts'), session };
 }
 
 before(async () => {
@@ -342,5 +673,108 @@ describe('自动化批次分片、汇总与重跑 API', () => {
     assert.equal(decided.status, 200);
     assert.equal(decided.data.review.status, 'closed');
     assert.equal(decided.data.review.decision, 'defect');
+  });
+
+  it('治理建议、重新探索和修复候选 API 完成预览、拒绝与显式确认应用', async () => {
+    seedRepairProject();
+    const suggestions = await call(
+      '/stability/suggestions?automationCaseId=API-REPAIR&threshold=2',
+    );
+    assert.equal(suggestions.status, 200);
+    assert.equal(suggestions.data.total, 0);
+
+    const reexplore = await call('/stability/reexplores', {
+      method: 'POST',
+      body: JSON.stringify({
+        automationCaseId: 'API-REPAIR',
+        expectedRevision: suggestions.data.revision,
+        reason: '根据定位失败重新探索',
+        focusStepIds: ['p1'],
+      }),
+    });
+    assert.equal(reexplore.status, 200);
+    assert.equal(reexplore.data.request.evidence.focusStepIds[0], 'p1');
+    assert.equal(reexplore.data.request.session.id, 'gen_api_repair');
+
+    const fetched = await call(`/stability/reexplores/${reexplore.data.request.id}`);
+    assert.equal(fetched.status, 200);
+    assert.equal(fetched.data.request.sessionId, 'gen_api_repair');
+    const reexploreList = await call('/stability/reexplores?automationCaseId=API-REPAIR&limit=10');
+    assert.equal(reexploreList.status, 200);
+    assert.equal(reexploreList.data.total, 1);
+
+    const first = await call('/stability/repairs/preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        automationCaseId: 'API-REPAIR',
+        expectedRevision: reexplore.data.revision,
+        reason: '固化已验证备选',
+        stepId: 'p1',
+        runId: 'run-api-repair',
+      }),
+    });
+    assert.equal(first.status, 200);
+    assert.equal(first.data.repair.status, 'draft');
+    assert.ok(first.data.repair.files.length >= 2);
+    assert.ok(
+      first.data.repair.files.some(
+        (file: any) => file.path === 'pages/HomePage.ts' && file.diff.hunks.length > 0,
+      ),
+    );
+
+    const second = await call('/stability/repairs/preview', {
+      method: 'POST',
+      body: JSON.stringify({
+        automationCaseId: 'API-REPAIR',
+        expectedRevision: first.data.revision,
+        stepId: 'p1',
+        runId: 'run-api-repair',
+      }),
+    });
+    assert.equal(second.status, 200);
+    const listed = await call(
+      '/stability/repairs?automationCaseId=API-REPAIR&status=draft&limit=10',
+    );
+    assert.equal(listed.status, 200);
+    assert.equal(listed.data.total, 2);
+    const detail = await call(`/stability/repairs/${first.data.repair.id}`);
+    assert.equal(detail.status, 200);
+    assert.equal(detail.data.repair.id, first.data.repair.id);
+
+    const rejected = await call(`/stability/repairs/${second.data.repair.id}/reject`, {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedRevision: second.data.revision,
+        reason: '保留人工方案',
+      }),
+    });
+    assert.equal(rejected.status, 200);
+    assert.equal(rejected.data.repair.status, 'rejected');
+
+    const pageAbs = path.join(root, 'repair-project', 'pages', 'HomePage.ts');
+    const pageBefore = fs.readFileSync(pageAbs, 'utf8');
+    const unconfirmed = await call(`/stability/repairs/${first.data.repair.id}/apply`, {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedRevision: rejected.data.revision,
+        confirm: false,
+      }),
+    });
+    assert.equal(unconfirmed.status, 400);
+    assert.equal(fs.readFileSync(pageAbs, 'utf8'), pageBefore);
+
+    const applied = await call(`/stability/repairs/${first.data.repair.id}/apply`, {
+      method: 'POST',
+      body: JSON.stringify({
+        expectedRevision: rejected.data.revision,
+        confirm: true,
+      }),
+    });
+    assert.equal(applied.status, 200);
+    assert.equal(applied.data.repair.status, 'applied');
+    assert.ok(applied.data.appliedFiles.includes('pages/HomePage.ts'));
+    const pageAfter = fs.readFileSync(pageAbs, 'utf8');
+    assert.match(pageAfter, /"primary":\{"kind":"role","role":"button","name":"保存","exact":true/);
+    assert.doesNotMatch(pageAfter, /"primary":\{"kind":"testid","value":"legacy-save"/);
   });
 });

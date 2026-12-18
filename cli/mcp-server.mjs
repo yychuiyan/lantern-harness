@@ -4297,6 +4297,234 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_case_automation_governance_suggestions',
+    {
+      title: '查询频繁自愈治理建议',
+      description:
+        '汇总同一自动化用例步骤的频繁自愈证据，给出稳定 data-testid 与无障碍 role / 可访问名称建议；不修改脚本。',
+      inputSchema: {
+        automationCaseId: z.string().optional(),
+        query: z.string().optional(),
+        threshold: z.number().int().min(2).max(100).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ automationCaseId, query, threshold, limit, offset }) => {
+      const search = new URLSearchParams();
+      if (automationCaseId) search.set('automationCaseId', automationCaseId);
+      if (query) search.set('query', query);
+      if (threshold !== undefined) search.set('threshold', String(threshold));
+      if (limit !== undefined) search.set('limit', String(limit));
+      if (offset !== undefined) search.set('offset', String(offset));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/suggestions${
+            search.size ? `?${search.toString()}` : ''
+          }`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_reexplore_create',
+    {
+      title: '从失败或隔离证据重新探索',
+      description:
+        '创建或复用绑定 automationCaseId 的生成会话，固化失败、Flaky、隔离和自愈证据及建议聚焦步骤；不自动改脚本，返回 uiSessionId 供现有探索工具继续。',
+      inputSchema: {
+        automationCaseId: z.string(),
+        expectedRevision: z.number().int().min(0),
+        reason: z.string().optional(),
+        actor: z.string().optional(),
+        focusStepIds: z.array(z.string()).max(20).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${CASE_AUTOMATION_API}/stability/reexplores`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_reexplore_list',
+    {
+      title: '分页列出重新探索请求',
+      description: '读取重新探索请求、失败 / 隔离证据、聚焦步骤和绑定生成会话状态。',
+      inputSchema: {
+        automationCaseId: z.string().optional(),
+        status: z.string().optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ automationCaseId, status, limit, offset }) => {
+      const search = new URLSearchParams();
+      if (automationCaseId) search.set('automationCaseId', automationCaseId);
+      if (status) search.set('status', status);
+      if (limit !== undefined) search.set('limit', String(limit));
+      if (offset !== undefined) search.set('offset', String(offset));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/reexplores${
+            search.size ? `?${search.toString()}` : ''
+          }`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_reexplore_get',
+    {
+      title: '读取重新探索请求',
+      description: '读取请求证据、聚焦步骤和当前生成会话 / 脚本状态，继续探索前先核对。',
+      inputSchema: { requestId: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ requestId }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/reexplores/${encodeURIComponent(requestId)}`,
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_repair_preview',
+    {
+      title: '预览脚本修复候选',
+      description:
+        '根据最近一次自愈事件把已验证备选写成首选，返回真实文件前后哈希和可审阅 diff；只保存候选，不改项目脚本。',
+      inputSchema: {
+        automationCaseId: z.string(),
+        expectedRevision: z.number().int().min(0),
+        reason: z.string().optional(),
+        stepId: z.string().optional(),
+        batchId: z.string().optional(),
+        runId: z.string().optional(),
+        actor: z.string().optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${CASE_AUTOMATION_API}/stability/repairs/preview`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_repair_list',
+    {
+      title: '分页列出脚本修复候选',
+      description: '读取修复候选状态、来源运行、变更步骤和目标文件摘要。',
+      inputSchema: {
+        automationCaseId: z.string().optional(),
+        status: z.enum(['draft', 'applied', 'rejected']).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ automationCaseId, status, limit, offset }) => {
+      const search = new URLSearchParams();
+      if (automationCaseId) search.set('automationCaseId', automationCaseId);
+      if (status) search.set('status', status);
+      if (limit !== undefined) search.set('limit', String(limit));
+      if (offset !== undefined) search.set('offset', String(offset));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/repairs${search.size ? `?${search.toString()}` : ''}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_repair_get',
+    {
+      title: '读取脚本修复候选 diff',
+      description: '读取完整修复候选、逐文件 hash、行级 diff 与来源自愈证据，用于人工审阅。',
+      inputSchema: { repairId: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ repairId }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/repairs/${encodeURIComponent(repairId)}`,
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_repair_apply',
+    {
+      title: '应用已确认脚本修复候选',
+      description:
+        '仅在用户明确确认后应用候选；服务端复核最新 revision、文件哈希和生成会话哈希，任一变化拒绝整批写入，不自动解除隔离或运行测试。',
+      inputSchema: {
+        repairId: z.string(),
+        expectedRevision: z.number().int().min(0),
+        confirm: z.literal(true),
+        actor: z.string().optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ repairId, ...body }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/repairs/${encodeURIComponent(repairId)}/apply`,
+          { method: 'POST', body },
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_case_automation_repair_reject',
+    {
+      title: '拒绝脚本修复候选',
+      description: '记录拒绝原因并关闭候选，不修改项目脚本或生成会话。',
+      inputSchema: {
+        repairId: z.string(),
+        expectedRevision: z.number().int().min(0),
+        reason: z.string().min(1),
+        actor: z.string().optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ repairId, ...body }) =>
+      toolResult(
+        await apiRequest(
+          apiBase,
+          `${CASE_AUTOMATION_API}/stability/repairs/${encodeURIComponent(repairId)}/reject`,
+          { method: 'POST', body },
+        ),
+      ),
+    ),
+  );
+
+  server.registerTool(
     'lantern_case_automation_trigger_list',
     {
       title: '分页列出自动化触发器',

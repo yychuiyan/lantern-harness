@@ -59,6 +59,10 @@
 | `lantern_case_automation_case_isolate` / `case_release`                      | 隔离或恢复自动化用例并记录 revision 证据    | 是          |
 | `lantern_case_automation_review_create` / `review_list` / `review_get`       | 创建和读取人工复核任务                      | 创建是      |
 | `lantern_case_automation_review_rerun` / `review_decide`                     | 受控证据重跑并提交人工复核结论              | 是          |
+| `lantern_case_automation_governance_suggestions`                             | 查询频繁自愈步骤与稳定标识建议              | 否          |
+| `lantern_case_automation_reexplore_create` / `list` / `get`                  | 从失败或隔离证据创建和读取重新探索请求      | 创建是      |
+| `lantern_case_automation_repair_preview` / `list` / `get`                    | 预览脚本修复候选、哈希与行级 diff           | 本地草稿    |
+| `lantern_case_automation_repair_apply` / `reject`                            | 显式确认应用或拒绝脚本修复候选              | 是          |
 | `lantern_case_automation_trigger_list` / `runs`                              | 分页查看触发器和调用回执                    | 否          |
 | `lantern_case_automation_trigger_save` / `delete` / `run`                    | 管理触发器并本地手动执行                    | 是          |
 | `lantern_run_bundle_export` / `list` / `get`                                 | 导出、列出或读取离线 Run Bundle v2          | 导出为是    |
@@ -147,7 +151,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns=true`。`features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索与脚本修复候选；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance=true`。`features.visualDiff` 仍为 `false`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受四类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
@@ -203,6 +207,14 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 隔离状态保存在 `.lantern/local/case-automation/stability.json` 并携带整数 `revision`。`case_isolate` 必须填写原因并可以从真实执行历史选择 `evidenceBatchIds`；普通 `run`、失败重试和触发器遇到隔离项会返回 `409 AUTOMATION_CASES_ISOLATED`。只有显式 `includeIsolated=true`，或由复核任务创建的专用批次可以绕过；`case_release` 同样需要最新 `expectedRevision` 和原因。隔离只控制运行资格，不修改原批次、执行记录或来源用例。
 
 `review_create` 只接受存在失败历史的自动化用例，固化最新失败批次 / 运行与当时指标，并设置 1–5 次重跑上限（默认 2）。`review_rerun` 先占用一次额度，再创建一个 `runKind=review` 的证据专用子批次；相同 `idempotencyKey` 返回原批次，次数耗尽返回 `REVIEW_RERUN_LIMIT`。该批次即使通过也只把任务变为 `needs_manual_review`，不会更新自动化关联、流程检查点、自动化用例文件或来源功能用例。`review_decide` 必须由人工提交 `flaky / defect / environment / inconclusive` 和依据，关闭任务但不改写原始失败。HTTP 对应 `/stability/cases`、`/stability/cases/:id/isolate|release`、`/stability/reviews`、`/:id/rerun` 与 `/:id/decision`。
+
+## 频繁自愈、重新探索与修复候选
+
+`governance_suggestions` 按 `automationCaseId + stepId + 首选定位器` 聚合自愈事件，默认至少出现 2 次才提示，5 次以上标为高优先级，并返回稳定 `data-testid`、role、可访问名称与治理说明。建议只读，不修改项目脚本或业务用例。
+
+`reexplore_create` 只接受存在失败历史或隔离状态的自动化用例。它固化最新失败记录、Flaky 指标、隔离状态、频繁自愈建议和聚焦步骤，并创建或复用绑定 `automationCaseId` 的草稿生成会话；不会清空已有 IR，也不会自动写项目。`reexplore_list / get` 返回请求及当前会话状态，后续使用现有 `lantern_uiauto_agent_*` 工具重新探索和写盘。
+
+`repair_preview` 只接受真实成功自愈事件，要求当前生成会话首选定位器仍等于事件中的原首选，并把已验证备选切换为新首选。候选返回项目文件前后哈希、逐文件行级 diff、来源运行和生成会话 IR / Plan 快照；它只保存候选，不写入项目。`repair_apply` 必须显式传 `confirm=true` 和最新 `expectedRevision`，服务端再次校验候选状态、项目文件哈希及生成会话 IR 哈希；任一变化都拒绝整批写入，写入异常会回滚已改文件与会话。应用成功后不自动解除隔离，也不自动运行测试；调用方必须另行复核和运行。`repair_reject` 只更新拒绝状态与原因。完整候选内容保存在 `.lantern/local/case-automation/repairs/`，状态仍统一保存在 `stability.json` 的 revision 中。HTTP 对应 `/stability/suggestions`、`/stability/reexplores`、`/stability/reexplores/:id`、`/stability/repairs`、`/stability/repairs/preview` 与 `/:id/apply|reject`。
 
 ## 触发策略、CI 与定时入口
 

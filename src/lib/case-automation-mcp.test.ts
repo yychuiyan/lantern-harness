@@ -130,6 +130,15 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
       'lantern_case_automation_trigger_delete',
       'lantern_case_automation_trigger_run',
       'lantern_case_automation_trigger_runs',
+      'lantern_case_automation_governance_suggestions',
+      'lantern_case_automation_reexplore_create',
+      'lantern_case_automation_reexplore_list',
+      'lantern_case_automation_reexplore_get',
+      'lantern_case_automation_repair_preview',
+      'lantern_case_automation_repair_list',
+      'lantern_case_automation_repair_get',
+      'lantern_case_automation_repair_apply',
+      'lantern_case_automation_repair_reject',
       'lantern_uiauto_agent_session_get',
       'lantern_uiauto_agent_open',
       'lantern_uiauto_agent_snapshot',
@@ -246,6 +255,51 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
       expectedRevision: 4,
       decision: 'flaky',
       note: '通过 / 失败交替',
+    });
+    await call('lantern_case_automation_governance_suggestions', {
+      automationCaseId: 'AUTO-1',
+      query: '保存',
+      threshold: 2,
+      limit: 10,
+    });
+    await call('lantern_case_automation_reexplore_create', {
+      automationCaseId: 'AUTO-1',
+      expectedRevision: 5,
+      reason: '页面改版',
+      focusStepIds: ['p1'],
+    });
+    await call('lantern_case_automation_reexplore_list', {
+      automationCaseId: 'AUTO-1',
+      status: 'ready',
+      limit: 10,
+    });
+    await call('lantern_case_automation_reexplore_get', {
+      requestId: 'reexplore-1',
+    });
+    await call('lantern_case_automation_repair_preview', {
+      automationCaseId: 'AUTO-1',
+      expectedRevision: 6,
+      stepId: 'p1',
+      runId: 'run-1',
+      reason: '固化已验证备选',
+    });
+    await call('lantern_case_automation_repair_list', {
+      automationCaseId: 'AUTO-1',
+      status: 'draft',
+      limit: 10,
+    });
+    await call('lantern_case_automation_repair_get', {
+      repairId: 'repair-1',
+    });
+    await call('lantern_case_automation_repair_apply', {
+      repairId: 'repair-1',
+      expectedRevision: 7,
+      confirm: true,
+    });
+    await call('lantern_case_automation_repair_reject', {
+      repairId: 'repair-2',
+      expectedRevision: 8,
+      reason: '测试数据不适合',
     });
     await call('lantern_case_automation_trigger_list', { kind: 'ci', limit: 10 });
     await call('lantern_case_automation_trigger_save', {
@@ -382,6 +436,75 @@ test('MCP 暴露 UI 自动化项目、转换、探索、写盘和运行工具', 
           call.method === 'POST' &&
           call.path === '/__tb_case_automation/stability/reviews/review-1/decision' &&
           call.body?.decision === 'flaky',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.path ===
+            '/__tb_case_automation/stability/suggestions?automationCaseId=AUTO-1&query=%E4%BF%9D%E5%AD%98&threshold=2&limit=10',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_case_automation/stability/reexplores' &&
+          call.body?.focusStepIds?.[0] === 'p1',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.path ===
+            '/__tb_case_automation/stability/reexplores?automationCaseId=AUTO-1&status=ready&limit=10',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.path === '/__tb_case_automation/stability/reexplores/reexplore-1',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_case_automation/stability/repairs/preview' &&
+          call.body?.runId === 'run-1',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.path ===
+            '/__tb_case_automation/stability/repairs?automationCaseId=AUTO-1&status=draft&limit=10',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' && call.path === '/__tb_case_automation/stability/repairs/repair-1',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_case_automation/stability/repairs/repair-1/apply' &&
+          call.body?.confirm === true,
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_case_automation/stability/repairs/repair-2/reject' &&
+          call.body?.reason === '测试数据不适合',
       ),
     );
     assert.ok(

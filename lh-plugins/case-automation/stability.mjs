@@ -157,6 +157,9 @@ function recordFromBatch(root, batch, summary, caseSummary, run) {
     reportUrl: caseSummary.reportUrl || '',
     error: redactOperationalText(errors.join('\n')),
     selfHeal: { count: finiteInt(run?.selfHeal?.count) },
+    selfHealEvents: Array.isArray(run?.selfHeal?.events)
+      ? run.selfHeal.events.filter((event) => event && typeof event === 'object')
+      : [],
     locator: {
       measured: locator.measured === true,
       resolvedHits: finiteInt(locator.resolvedHits),
@@ -286,6 +289,116 @@ export function computeFlakyMetrics(records = [], options = {}) {
     failureCategories,
     firstRunAt: window[0]?.finishedAt || '',
     lastRunAt: window[window.length - 1]?.finishedAt || '',
+  };
+}
+
+function suggestedTestId(automationCaseId, stepId) {
+  const raw = `${automationCaseId}-${stepId}`
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `lantern-${raw || 'element'}`.slice(0, 64).replace(/-+$/g, '');
+}
+
+export function buildSelfHealSuggestions(records = [], options = {}) {
+  const threshold = Math.max(2, Math.min(100, finiteInt(options.threshold, 2)));
+  const groups = new Map();
+  for (const record of records) {
+    for (const event of Array.isArray(record.selfHealEvents) ? record.selfHealEvents : []) {
+      if (!event?.primary || !event?.selected) continue;
+      const stepId = clean(event.stepId, 80) || 'step';
+      const key = [record.automationCaseId, stepId, JSON.stringify(event.primary)].join('|');
+      const current = groups.get(key) || {
+        automationCaseId: record.automationCaseId,
+        title: record.title,
+        stepId,
+        action: clean(event.action, 40),
+        occurrences: 0,
+        lastAt: '',
+        primary: event.primary,
+        selected: event.selected,
+        source: clean(event.source, 120),
+        stability: clean(event.stability, 40),
+      };
+      current.occurrences += 1;
+      if (String(event.at || record.finishedAt) >= current.lastAt) {
+        current.lastAt = String(event.at || record.finishedAt);
+        current.primary = event.primary;
+        current.selected = event.selected;
+        current.source = clean(event.source, 120);
+        current.stability = clean(event.stability, 40);
+      }
+      groups.set(key, current);
+    }
+  }
+  return [...groups.values()]
+    .filter((item) => item.occurrences >= threshold)
+    .map((item) => {
+      const dataTestId = suggestedTestId(item.automationCaseId, item.stepId);
+      const accessibleName =
+        clean(item.selected?.name, 120) ||
+        clean(item.primary?.name, 120) ||
+        clean(item.selected?.value, 120) ||
+        clean(item.primary?.value, 120) ||
+        item.stepId;
+      const role = clean(item.selected?.role || item.primary?.role, 40);
+      const digest = crypto
+        .createHash('sha1')
+        .update(`${item.automationCaseId}|${item.stepId}|${JSON.stringify(item.primary)}`)
+        .digest('hex')
+        .slice(0, 12);
+      return {
+        id: `suggestion_${digest}`,
+        ...item,
+        priority: item.occurrences >= 5 ? 'high' : 'medium',
+        recommendation: {
+          dataTestId,
+          role,
+          accessibleName,
+          summary: `已自动回退 ${item.occurrences} 次；为元素补稳定标识 ${dataTestId}，避免继续依赖当前首选定位器。`,
+          accessibility:
+            role && accessibleName
+              ? `保留显式或隐式 role="${role}" 与可访问名称 "${accessibleName}"，并将 ${dataTestId} 作为优先定位器。`
+              : `补充 aria-label="${accessibleName}" 或可见 label，并为元素增加 data-testid="${dataTestId}"。`,
+        },
+      };
+    })
+    .sort(
+      (left, right) =>
+        right.occurrences - left.occurrences ||
+        String(right.lastAt).localeCompare(String(left.lastAt)),
+    );
+}
+
+export function listSelfHealSuggestions(root, raw = {}) {
+  const state = readStabilityState(root);
+  const records = loadAutomationExecutionRecords(root);
+  const automationCaseId = clean(raw.automationCaseId, 200);
+  const query = clean(raw.query, 200).toLowerCase();
+  const selectedRecords = automationCaseId
+    ? records.filter((record) => record.automationCaseId === automationCaseId)
+    : records;
+  let suggestions = buildSelfHealSuggestions(selectedRecords, {
+    threshold: raw.threshold,
+  });
+  if (query) {
+    suggestions = suggestions.filter(
+      (item) =>
+        item.automationCaseId.toLowerCase().includes(query) ||
+        item.stepId.toLowerCase().includes(query) ||
+        item.title.toLowerCase().includes(query),
+    );
+  }
+  const limit = Math.max(1, Math.min(100, finiteInt(raw.limit, 20) || 20));
+  const offset = finiteInt(raw.offset, 0);
+  const items = suggestions.slice(offset, offset + limit);
+  return {
+    revision: state.revision,
+    suggestions: items,
+    total: suggestions.length,
+    limit,
+    offset,
+    nextOffset: offset + items.length < suggestions.length ? offset + items.length : null,
   };
 }
 
@@ -499,6 +612,7 @@ function caseRows(root, records, state, options = {}) {
           : null,
       reviews: activeReviews,
       openReviewCount: activeReviews.filter((item) => item.status !== 'closed').length,
+      selfHealSuggestions: buildSelfHealSuggestions(allRecords),
       history: allRecords.slice(-50).reverse().map(compactRecord),
       trend: allRecords.slice(-50).map((record) => ({
         batchId: record.batchId,

@@ -291,6 +291,117 @@ export interface CaseAutomationStabilityCase {
   }>;
 }
 
+export interface CaseAutomationSelfHealSuggestion {
+  id: string;
+  automationCaseId: string;
+  title: string;
+  stepId: string;
+  action: string;
+  occurrences: number;
+  lastAt: string;
+  primary: Record<string, unknown>;
+  selected: Record<string, unknown>;
+  source: string;
+  stability: string;
+  priority: 'high' | 'medium';
+  recommendation: {
+    dataTestId: string;
+    role: string;
+    accessibleName: string;
+    summary: string;
+    accessibility: string;
+  };
+}
+
+export interface CaseAutomationReexploreRequest {
+  version: number;
+  id: string;
+  automationCaseId: string;
+  title: string;
+  reason: string;
+  status: string;
+  effectiveStatus: string;
+  createdAt: string;
+  createdBy: string;
+  projectId: string;
+  baseURL: string;
+  sessionId: string;
+  evidence: {
+    automationCaseId: string;
+    title: string;
+    classification: CaseAutomationFlakyClassification;
+    metrics: CaseAutomationFlakyMetrics;
+    isolation: CaseAutomationStabilityCase['isolation'];
+    latestFailure: Record<string, unknown> | null;
+    selfHealSuggestions: CaseAutomationSelfHealSuggestion[];
+    focusStepIds: string[];
+    generatedAt: string;
+  };
+  session: {
+    id: string;
+    projectId: string;
+    title: string;
+    status: string;
+    target: string;
+    baseURL: string;
+    planStepCount: number;
+    irStepCount: number;
+    savedPath: string;
+    iterationFile: string;
+  } | null;
+  nextTools: string[];
+}
+
+export interface CaseAutomationRepairCandidate {
+  version: number;
+  contractVersion: number;
+  id: string;
+  automationCaseId: string;
+  title: string;
+  status: 'draft' | 'applied' | 'rejected';
+  reason: string;
+  summary: string;
+  createdAt: string;
+  updatedAt: string;
+  createdBy: string;
+  changedSteps: Array<{
+    index: number;
+    stepId: string;
+    action: string;
+    before: Record<string, unknown>;
+    after: Record<string, unknown>;
+    source: string;
+    stability: string;
+  }>;
+  source: Record<string, unknown>;
+  filePaths: Array<{
+    path: string;
+    kind: 'create' | 'update';
+    beforeHash: string;
+    afterHash: string;
+  }>;
+  evidence: Record<string, unknown>;
+  files: Array<{
+    path: string;
+    kind?: 'create' | 'update';
+    beforeExists?: boolean;
+    beforeHash?: string;
+    afterHash?: string;
+    diff?: {
+      added: number;
+      removed: number;
+      hunks: Array<Record<string, unknown>>;
+    };
+  }>;
+  session: CaseAutomationReexploreRequest['session'];
+  nextAction: string;
+  appliedAt?: string;
+  appliedBy?: string;
+  rejectedAt?: string;
+  rejectedBy?: string;
+  rejectReason?: string;
+}
+
 export interface CaseAutomationBatchSummary {
   batchId: string;
   rootBatchId: string;
@@ -728,6 +839,152 @@ export async function decideCaseAutomationReview(params: {
 }): Promise<{ revision: number; review: CaseAutomationStabilityReview }> {
   const { reviewId, ...body } = params;
   return request(`/stability/reviews/${encodeURIComponent(reviewId)}/decision`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function listCaseAutomationSelfHealSuggestions(
+  params: {
+    automationCaseId?: string;
+    query?: string;
+    threshold?: number;
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  revision: number;
+  suggestions: CaseAutomationSelfHealSuggestion[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.automationCaseId) query.set('automationCaseId', params.automationCaseId);
+  if (params.query) query.set('query', params.query);
+  if (params.threshold !== undefined) query.set('threshold', String(params.threshold));
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/stability/suggestions${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function createCaseAutomationReexplore(params: {
+  automationCaseId: string;
+  expectedRevision: number;
+  reason?: string;
+  actor?: string;
+  focusStepIds?: string[];
+}): Promise<{
+  revision: number;
+  request: CaseAutomationReexploreRequest;
+  session: CaseAutomationReexploreRequest['session'];
+}> {
+  return request('/stability/reexplores', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listCaseAutomationReexplores(
+  params: {
+    automationCaseId?: string;
+    status?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  revision: number;
+  requests: CaseAutomationReexploreRequest[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.automationCaseId) query.set('automationCaseId', params.automationCaseId);
+  if (params.status) query.set('status', params.status);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/stability/reexplores${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getCaseAutomationReexplore(
+  requestId: string,
+): Promise<{ revision: number; request: CaseAutomationReexploreRequest }> {
+  return request(`/stability/reexplores/${encodeURIComponent(requestId)}`);
+}
+
+export async function previewCaseAutomationRepair(params: {
+  automationCaseId: string;
+  expectedRevision: number;
+  reason?: string;
+  stepId?: string;
+  batchId?: string;
+  runId?: string;
+  actor?: string;
+}): Promise<{ revision: number; repair: CaseAutomationRepairCandidate }> {
+  return request('/stability/repairs/preview', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listCaseAutomationRepairs(
+  params: {
+    automationCaseId?: string;
+    status?: CaseAutomationRepairCandidate['status'];
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  revision: number;
+  repairs: CaseAutomationRepairCandidate[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.automationCaseId) query.set('automationCaseId', params.automationCaseId);
+  if (params.status) query.set('status', params.status);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/stability/repairs${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getCaseAutomationRepair(
+  repairId: string,
+): Promise<{ revision: number; repair: CaseAutomationRepairCandidate }> {
+  return request(`/stability/repairs/${encodeURIComponent(repairId)}`);
+}
+
+export async function applyCaseAutomationRepair(params: {
+  repairId: string;
+  expectedRevision: number;
+  confirm: true;
+  actor?: string;
+}): Promise<{
+  revision: number;
+  repair: CaseAutomationRepairCandidate;
+  session: CaseAutomationReexploreRequest['session'];
+  appliedFiles: string[];
+}> {
+  const { repairId, ...body } = params;
+  return request(`/stability/repairs/${encodeURIComponent(repairId)}/apply`, {
+    method: 'POST',
+    body: JSON.stringify(body),
+  });
+}
+
+export async function rejectCaseAutomationRepair(params: {
+  repairId: string;
+  expectedRevision: number;
+  reason: string;
+  actor?: string;
+}): Promise<{ revision: number; repair: CaseAutomationRepairCandidate }> {
+  const { repairId, ...body } = params;
+  return request(`/stability/repairs/${encodeURIComponent(repairId)}/reject`, {
     method: 'POST',
     body: JSON.stringify(body),
   });

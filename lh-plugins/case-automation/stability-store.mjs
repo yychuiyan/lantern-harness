@@ -21,6 +21,8 @@ function emptyState() {
     revision: 0,
     cases: {},
     reviews: [],
+    repairs: [],
+    reexplores: [],
     updatedAt: '',
   };
 }
@@ -36,6 +38,8 @@ function normalizeState(raw) {
     revision: Math.max(0, Math.trunc(Number(source.revision) || 0)),
     cases,
     reviews: Array.isArray(source.reviews) ? source.reviews : [],
+    repairs: Array.isArray(source.repairs) ? source.repairs : [],
+    reexplores: Array.isArray(source.reexplores) ? source.reexplores : [],
     updatedAt: String(source.updatedAt || ''),
   };
 }

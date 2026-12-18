@@ -145,6 +145,9 @@ export function mcpCapabilityManifest(options = {}) {
       flakyMetrics: true,
       caseIsolation: true,
       reviewReruns: true,
+      repairCandidates: true,
+      reexploration: true,
+      selfHealGovernance: true,
       visualDiff: false,
     },
     contracts: {
