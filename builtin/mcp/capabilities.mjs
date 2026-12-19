@@ -2,6 +2,7 @@ import {
   ARTIFACT_KIND_SCREENSHOT,
   ARTIFACT_VERSION,
 } from '../../lh-plugins/uiauto-explorer/artifacts.mjs';
+import { accessibilityContractSummary } from '../../lh-plugins/uiauto-explorer/accessibility.mjs';
 import { automationContractSummary } from '../../lh-plugins/uiauto-explorer/contracts.mjs';
 import {
   OBSERVATION_KIND,
@@ -150,6 +151,7 @@ export function mcpCapabilityManifest(options = {}) {
       reexploration: true,
       selfHealGovernance: true,
       visualDiff: true,
+      accessibilityAudit: true,
     },
     contracts: {
       automation: automationContractSummary(),
@@ -162,6 +164,7 @@ export function mcpCapabilityManifest(options = {}) {
         kinds: [ARTIFACT_KIND_SCREENSHOT],
       },
       visual: visualContractSummary(),
+      accessibility: accessibilityContractSummary(),
       job: jobContractSummary(),
       queue: queueContractSummary(),
       evidence: {

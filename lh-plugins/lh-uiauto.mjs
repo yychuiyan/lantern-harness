@@ -148,6 +148,13 @@ import { appIcon, defaultOpenApp, listOpenApps, openWith } from './uiauto-explor
 import { bindPlanStep, mergePlanWithModel } from './uiauto-explorer/plan.mjs';
 import { readArtifact, saveScreenshotArtifact } from './uiauto-explorer/artifacts.mjs';
 import {
+  getAccessibilityAudit,
+  listAccessibilityAudits,
+  normalizeAccessibilityScanOptions,
+  pruneAccessibilityAudits,
+  saveAccessibilityAudit,
+} from './uiauto-explorer/accessibility.mjs';
+import {
   deleteObservations,
   diffObservations,
   listObservations,
@@ -4978,6 +4985,62 @@ export function lhUiautoPlugin() {
             };
           };
 
+          const sendAccessibilityError = (res, error) => {
+            const status = Number(error?.statusCode) || 400;
+            const payload = {
+              ok: false,
+              error: error instanceof Error ? error.message : String(error),
+            };
+            if (error?.code) payload.code = String(error.code);
+            return sendJson(res, status, payload);
+          };
+
+          const sendAccessibility = async (res, action) => {
+            try {
+              return sendJson(res, 200, { ok: true, ...(await action()) });
+            } catch (error) {
+              return sendAccessibilityError(res, error);
+            }
+          };
+
+          const scanAccessibility = async (body = {}) => {
+            const sessionId = text(body.sessionId, 64);
+            if (!sessionId) {
+              throw Object.assign(new Error('缺少 sessionId'), {
+                statusCode: 400,
+                code: 'ACCESSIBILITY_SESSION_REQUIRED',
+              });
+            }
+            let record = readGeneratedSession(agentBaseDir, sessionId);
+            if (!record) {
+              throw Object.assign(new Error('生成会话不存在'), {
+                statusCode: 404,
+                code: 'ACCESSIBILITY_SESSION_NOT_FOUND',
+              });
+            }
+            if (!hasExplorer(sessionId)) {
+              throw Object.assign(new Error('无障碍扫描需要已打开的探索页面，请先 open 目标页面'), {
+                statusCode: 409,
+                code: 'ACCESSIBILITY_BROWSER_NOT_OPEN',
+              });
+            }
+            if (!record.runId) {
+              record = saveGeneratedSession(agentBaseDir, {
+                id: sessionId,
+                runId: newExplorationRunId(),
+              });
+            }
+            const options = normalizeAccessibilityScanOptions(body);
+            const result = await callExplorer(sessionId, 'accessibility', options, 120_000);
+            return saveAccessibilityAudit(agentBaseDir, result, {
+              sessionId,
+              runId: record.runId,
+              stepId: text(body.stepId, 80),
+              url: result.url,
+              title: result.title,
+            });
+          };
+
           if ((method === 'GET' || method === 'DELETE') && tail.startsWith('/agent/shot/')) {
             const rest = tail.slice('/agent/shot/'.length);
             const slash = rest.indexOf('/');
@@ -5599,6 +5662,39 @@ export function lhUiautoPlugin() {
           if (method === 'POST' && tail === '/visual/prune') {
             const body = JSON.parse((await readBodyLimited(req)) || '{}');
             return sendVisual(res, async () => pruneVisualStore(agentBaseDir, body));
+          }
+
+          if (method === 'POST' && tail === '/agent/accessibility/scan') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendAccessibility(res, async () => {
+              const audit = await scanAccessibility(body);
+              return { audit };
+            });
+          }
+
+          if (method === 'GET' && tail === '/accessibility/audits') {
+            return sendAccessibility(res, async () =>
+              listAccessibilityAudits(agentBaseDir, {
+                status: parsed.searchParams.get('status') || '',
+                sessionId: parsed.searchParams.get('sessionId') || '',
+                limit: parsed.searchParams.get('limit') || '',
+                offset: parsed.searchParams.get('offset') || '',
+              }),
+            );
+          }
+
+          if (method === 'GET' && tail.startsWith('/accessibility/audits/')) {
+            return sendAccessibility(res, async () => ({
+              audit: getAccessibilityAudit(
+                agentBaseDir,
+                decodeURIComponent(tail.slice('/accessibility/audits/'.length)),
+              ),
+            }));
+          }
+
+          if (method === 'POST' && tail === '/accessibility/prune') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendAccessibility(res, async () => pruneAccessibilityAudits(agentBaseDir, body));
           }
 
           if (method === 'POST' && tail === '/agent/close') {

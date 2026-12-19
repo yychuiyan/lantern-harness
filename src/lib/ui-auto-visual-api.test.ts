@@ -37,6 +37,85 @@ async function request<T>(
 }
 
 function targetHtml(mode: string) {
+  if (mode === 'a11y-good') {
+    return `<!doctype html>
+      <html lang="zh-CN">
+        <head>
+          <meta charset="utf-8" />
+          <title>无障碍通过页面</title>
+          <style>
+            body { margin: 24px; font-family: sans-serif; background: #fff; color: #111; }
+            button:focus, input:focus { outline: 2px solid #0b57d0; outline-offset: 2px; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <h1>账户设置</h1>
+            <label for="name">显示名称</label>
+            <input id="name" />
+            <button type="button">保存</button>
+            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" alt="图标说明" />
+          </main>
+        </body>
+      </html>`;
+  }
+  if (mode === 'a11y-trap') {
+    return `<!doctype html>
+      <html lang="zh-CN">
+        <head><meta charset="utf-8" /><title>焦点陷阱页面</title></head>
+        <body>
+          <main>
+            <h1>焦点陷阱</h1>
+            <button id="first" type="button">第一个</button>
+            <button id="second" type="button">第二个</button>
+          </main>
+          <script>
+            document.getElementById('second').addEventListener('focus', () => {
+              document.getElementById('first').focus();
+            });
+          </script>
+        </body>
+      </html>`;
+  }
+  if (mode === 'a11y-bad') {
+    return `<!doctype html>
+      <html>
+        <head>
+          <meta charset="utf-8" />
+          <title>无障碍问题页面</title>
+          <style>
+            body { margin: 24px; font-family: sans-serif; background: #fff; color: #222; }
+            .low { color: #bbb; background: #fff; }
+            button {
+              appearance: none;
+              border: 0;
+              padding: 2px;
+              background: #fff;
+              color: #222;
+              font: inherit;
+            }
+            button:focus {
+              outline: none;
+              box-shadow: none;
+              background-color: #fff;
+              border-color: transparent;
+              color: #222;
+              text-decoration: none;
+            }
+            .custom { display: inline-block; padding: 2px; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <h1>问题页面</h1>
+            <img src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==" />
+            <p class="low">对比度不足的说明文字</p>
+            <button type="button">无焦点样式</button>
+            <div class="custom" role="button" tabindex="2">高优先级按钮</div>
+          </main>
+        </body>
+      </html>`;
+  }
   const color = mode === 'content' ? '#d9483b' : '#2878c8';
   const left = mode === 'layout' ? 72 : 20;
   return `<!doctype html>
@@ -74,6 +153,12 @@ before(async () => {
 
   targetServer = http.createServer((request, response) => {
     const url = new URL(request.url || '/', 'http://127.0.0.1');
+    if (url.searchParams.get('csp') === '1') {
+      response.setHeader(
+        'Content-Security-Policy',
+        "default-src 'self'; script-src 'self'; style-src 'unsafe-inline'; img-src data:",
+      );
+    }
     response.setHeader('Content-Type', 'text/html; charset=utf-8');
     response.end(targetHtml(url.searchParams.get('mode') || 'base'));
   });
@@ -263,5 +348,172 @@ describe('视觉观察与截图差异 API', () => {
       body: JSON.stringify({ expectedRevision: set.data.revision }),
     });
     assert.equal(removed.status, 200, JSON.stringify(removed.data));
+  });
+
+  it('用真实 Chromium 扫描 WCAG、对比度和 Tab 顺序，并持久化无障碍审计', async () => {
+    const a11yProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lantern-a11y-api-project-'));
+    try {
+      fs.writeFileSync(
+        path.join(a11yProjectDir, 'package.json'),
+        JSON.stringify({ name: 'a11y-project', devDependencies: { playwright: '*' } }),
+      );
+      fs.symlinkSync(
+        path.resolve('node_modules'),
+        path.join(a11yProjectDir, 'node_modules'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      const createdProject = await request<{ project: { id: string } }>('/projects', {
+        method: 'POST',
+        body: JSON.stringify({ dir: a11yProjectDir, name: '无障碍项目', framework: 'playwright' }),
+      });
+      assert.equal(createdProject.status, 200, JSON.stringify(createdProject.data));
+      const prepared = await request<{ session: { id: string } }>('/agent/prepare', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: createdProject.data.project.id,
+          title: '页面无障碍审计',
+          target: 'ts',
+          baseURL: targetBase,
+          source: '扫描 WCAG 与键盘焦点',
+        }),
+      });
+      assert.equal(prepared.status, 200, JSON.stringify(prepared.data));
+      const sessionId = prepared.data.session.id;
+
+      const notOpen = await request('/agent/accessibility/scan', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId }),
+      });
+      assert.equal(notOpen.status, 409);
+      assert.equal(notOpen.data.code, 'ACCESSIBILITY_BROWSER_NOT_OPEN');
+
+      await request('/agent/open', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, url: '/?mode=a11y-good&csp=1', settle: 50 }),
+      });
+      const good = await request<{
+        audit: {
+          id: string;
+          status: string;
+          summary: { contrast: { violations: number } };
+          keyboard: { missingFocusIndicators: number; tabbableCount: number };
+        };
+      }>('/agent/accessibility/scan', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId,
+          stepId: 'p1',
+          failOnImpact: 'serious',
+          keyboard: true,
+          maxTabs: 10,
+        }),
+      });
+      assert.equal(good.status, 200, JSON.stringify(good.data));
+      assert.equal(good.data.audit.status, 'passed');
+      assert.equal(good.data.audit.summary.contrast.violations, 0);
+      assert.equal(good.data.audit.keyboard.missingFocusIndicators, 0);
+      assert.equal(good.data.audit.keyboard.tabbableCount >= 2, true);
+
+      await request('/agent/open', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, url: '/?mode=a11y-bad', settle: 50 }),
+      });
+      const bad = await request<{
+        audit: {
+          id: string;
+          status: string;
+          violations: Array<{ id: string }>;
+          summary: { contrast: { violations: number } };
+          keyboard: {
+            positiveTabindexCount: number;
+            missingFocusIndicators: number;
+            order: Array<{ role: string; name: string }>;
+            issues: Array<{ id: string }>;
+          };
+        };
+      }>('/agent/accessibility/scan', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId,
+          stepId: 'p2',
+          failOnImpact: 'serious',
+          keyboard: true,
+          maxTabs: 8,
+        }),
+      });
+      assert.equal(bad.status, 200, JSON.stringify(bad.data));
+      assert.equal(bad.data.audit.status, 'issues');
+      const ids = bad.data.audit.violations.map((item) => item.id);
+      assert.ok(ids.includes('image-alt'));
+      assert.ok(ids.includes('color-contrast'));
+      assert.equal(bad.data.audit.summary.contrast.violations > 0, true);
+      assert.equal(bad.data.audit.keyboard.positiveTabindexCount, 1);
+      assert.equal(bad.data.audit.keyboard.missingFocusIndicators >= 1, true);
+      assert.equal(bad.data.audit.keyboard.order[0]?.name, '高优先级按钮');
+      assert.ok(bad.data.audit.keyboard.issues.some((issue) => issue.id === 'positive-tabindex'));
+      assert.ok(
+        bad.data.audit.keyboard.issues.some((issue) => issue.id === 'focus-indicator-missing'),
+      );
+
+      await request('/agent/open', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, url: '/?mode=a11y-trap', settle: 50 }),
+      });
+      const trapped = await request<{
+        audit: {
+          status: string;
+          keyboard: {
+            cycleDetected: boolean;
+            possibleTrap: boolean;
+            issues: Array<{ id: string }>;
+          };
+        };
+      }>('/agent/accessibility/scan', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId,
+          failOnImpact: 'serious',
+          keyboard: true,
+          maxTabs: 6,
+        }),
+      });
+      assert.equal(trapped.status, 200, JSON.stringify(trapped.data));
+      assert.equal(trapped.data.audit.status, 'issues');
+      assert.equal(trapped.data.audit.keyboard.cycleDetected, true);
+      assert.equal(trapped.data.audit.keyboard.possibleTrap, true);
+      assert.ok(
+        trapped.data.audit.keyboard.issues.some((issue) => issue.id === 'keyboard-focus-trap'),
+      );
+
+      const list = await request<{ total: number }>('/accessibility/audits?status=issues&limit=10');
+      assert.equal(list.status, 200);
+      assert.equal(list.data.total, 2);
+      const detail = await request(`/accessibility/audits/${bad.data.audit.id}`);
+      assert.equal(detail.status, 200);
+      const unconfirmed = await request('/accessibility/prune', {
+        method: 'POST',
+        body: JSON.stringify({ retainDays: 30 }),
+      });
+      assert.equal(unconfirmed.status, 400);
+      const pruned = await request<{ removed: number }>('/accessibility/prune', {
+        method: 'POST',
+        body: JSON.stringify({ retainDays: 30, confirm: true }),
+      });
+      assert.equal(pruned.status, 200);
+      assert.equal(pruned.data.removed, 0);
+
+      await request('/agent/close', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId }),
+      });
+      const closed = await request('/agent/accessibility/scan', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId }),
+      });
+      assert.equal(closed.status, 409);
+      assert.equal(closed.data.code, 'ACCESSIBILITY_BROWSER_NOT_OPEN');
+    } finally {
+      fs.rmSync(a11yProjectDir, { recursive: true, force: true });
+    }
   });
 });

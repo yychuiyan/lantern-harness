@@ -149,6 +149,9 @@
 | `lantern_uiauto_visual_baseline_set` / `baseline_delete`                     | 按 revision 设置、替换或删除视觉基线        | 是          |
 | `lantern_uiauto_visual_compare` / `comparisons`                              | 比较截图并读取内容 / 布局 / 噪声区域        | 本地证据    |
 | `lantern_uiauto_visual_image` / `lantern_uiauto_visual_prune`                | 按需读取视觉图片或清理过期无引用证据        | 清理是      |
+| `lantern_uiauto_accessibility_scan`                                          | 扫描 WCAG、对比度和键盘焦点                 | 本地证据    |
+| `lantern_uiauto_accessibility_audits`                                        | 读取审计详情或分页历史                      | 否          |
+| `lantern_uiauto_accessibility_prune`                                         | 确认清理过期无障碍审计                      | 是          |
 | `lantern_uiauto_agent_observations` / `observation` / `observation_diff`     | 按 ID、运行、步骤读取或比较落盘页面观测     | 否          |
 | `lantern_uiauto_agent_observation_delete`                                    | 删除明确点名的历史观测                      | 是          |
 | `lantern_uiauto_agent_probe` / `save` / `emit` / `verify` / `write`          | 绑定定位器、预览、试跑并写入项目            | 写为是      |
@@ -156,7 +159,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选和受控视觉差异；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff=true`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 无障碍 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异和 WCAG / 键盘无障碍审计；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / accessibilityAudit=true`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受四类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
@@ -232,6 +235,16 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 每次比较保存 `comparison.json` 与 `diff.png`，并引用不可变的 baseline / actual 观察图。结果中的图片地址只用于回查；MCP 不自动内嵌三张图片，需要调用 `lantern_uiauto_visual_image` 明确选择 `baseline / actual / diff`，服务端复核 SHA-256 并限制单张模型读取为 8MB。`visual_prune` 必须传 `confirm=true` 和保留天数，只删除过期比较及不再被基线和保留比较引用的观察；当前基线原图始终保留。
 
 HTTP 对应 `/agent/visual/capture`、`/agent/visual/compare`、`/visual/baselines*`、`/visual/comparisons*`、`/visual/observations/:id/image`、`/visual/image` 与 `/visual/prune`。视觉证据最大 16MB / 1200 万像素；模型可见读取上限 8MB。本阶段不提供坐标点击或视觉定位，定位仍必须通过唯一语义元素探测与校验。
+
+## 无障碍与键盘焦点审计
+
+`lantern_uiauto_accessibility_scan` 对已打开的探索页面执行 `axe-core 4.14.1`。默认扫描 `wcag2a / wcag2aa / wcag21a / wcag21aa / wcag22aa`，可显式加入 best-practice；`failOnImpact` 默认 `serious`，只决定审计状态 `passed / issues`，不会丢失低于门槛的违规证据。返回按 impact 排序的规则、帮助链接、DOM target、脱敏后的 HTML / failureSummary，以及对比度规则和 `incomplete` 数量。结果数量由 `maxViolations / maxNodesPerViolation` 限制并标记截断。
+
+严格 CSP 页面会拒绝普通 inline script；服务端在 `page.addScriptTag` 失败后通过 Playwright 页面上下文加载 axe，并在扫描结束后恢复页面原有 `window.axe`。`iframes=false` 只扫描主文档，结果明确记录 `totalFrames / scannedFrames=1 / skippedFrames`，不能把未扫描 frame 当成通过。
+
+键盘审计只按 Tab，不发送 Enter / Space，也不填写或提交表单。它记录可聚焦数量、实际 Tab 顺序、正 `tabindex`、循环检测、可能焦点陷阱、焦点丢失和缺少焦点指示。`cycleDetected=true` 且访问数量小于可 Tab 控件数时标记 `keyboard-focus-trap`；无法把焦点带到全部候选或浏览器焦点跳出页面时记录 `keyboard-focus-lost`；获得 `:focus-visible` 但没有有效 outline、阴影或可见样式变化时记录 `focus-indicator-missing`。这些是确定性可访问性检查点，不是业务通过结论。
+
+审计保存到 `.lantern/local/uiauto/accessibility/audits/`，不随 7 天会话清理。`accessibility_audits` 支持详情和按状态 / 会话分页；`accessibility_prune` 必须传 `confirm=true` 和保留天数。HTTP 对应 `/agent/accessibility/scan`、`/accessibility/audits`、`/accessibility/audits/:id` 与 `/accessibility/prune`。视觉差异通过不会覆盖独立无障碍结果，二者必须分别报告。
 
 ## 触发策略、CI 与定时入口
 
@@ -426,6 +439,7 @@ UI 自动化闭环分为项目、原子评估、探索写盘、流程编排和�
 9. `lantern_case_automation_run` 启动正式批次，使用 `run_wait` / `run_get` 读取逐 automationCaseId 结果。生成技能或流程编排技能变化会把旧关联标为过期。原子用例全部通过时才同步来源功能用例；流程只回写自身 `checkpointResults`，失败后的后续检查点标 `not_reached`，并返回 `environment / login / missing_role / role_permission_mismatch / role_session_expired / locator / test_data / assertion / dependency` 分类。正式运行会注入 `LANTERN_RUN_ID` 与专属 `LANTERN_SELF_HEAL_LOG`，运行记录用 `selfHeal.count / events / logRel` 保存自愈回执，不能把发生过自愈等同于业务缺陷已修复。
 10. 需要判断 Flaky 或隔离时调用 `flaky_list / flaky_get`，根据真实批次历史、耗时、失败分类和定位器证据决定。隔离与恢复必须带原因和最新 revision；需要进一步确认时创建复核任务，最多重跑 1–5 次。复核批次只产生证据，不更新原关联或来源用例；即使重跑通过也必须由人工调用 `review_decide` 给出结论。
 11. 需要视觉回归时，先 `visual_capture` 并核对观察元数据，再由用户明确选择观察并 `visual_baseline_set`（首次携带最新 revision；替换传 `replaceExisting=true`）。后续使用 `visual_compare` 比较当前页面或已有观察；动态时间、广告位等噪声用 `ignoreRegions` 排除。分类只作为证据分流：`layout` 或 `content` 不能自动判业务通过，`noise` 也要结合差异图确认。需要看图时调用 `visual_image`，不得把图片地址当成已读取内容；清理旧证据使用独立的 `visual_prune` 与显式确认。
+12. 需要无障碍断言时，在已打开的页面上调用 `accessibility_scan`，先按 `failOnImpact` 报告状态，再列出具体规则、impact、帮助链接、对比度与键盘问题；`issues` 不能仅凭视觉通过忽略。检查 `skippedFrames`，不要把未扫描 frame 当成通过。键盘审计只做 Tab，不触发提交；若 `possibleTrap` 或 `focus-indicator-missing` 为真，应展示顺序与元素摘要，必要时人工复核。历史通过 `accessibility_audits` 回查，清理只使用显式确认的 `accessibility_prune`。
 
 浏览器探索动作与边界：
 

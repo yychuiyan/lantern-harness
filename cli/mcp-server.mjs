@@ -5076,6 +5076,100 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_uiauto_accessibility_scan',
+    {
+      title: '扫描页面无障碍与键盘焦点',
+      description:
+        '对已打开的探索页面执行 axe-core WCAG 2.0/2.1/2.2 与对比度扫描，并可只按 Tab 审计键盘可达性、焦点顺序、焦点丢失、可能陷阱和焦点指示；不会触发 Enter / Space 或修改业务数据。',
+      inputSchema: {
+        sessionId: z.string(),
+        stepId: z.string().optional(),
+        tags: z
+          .array(z.enum(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa']))
+          .min(1)
+          .max(5)
+          .optional(),
+        includeBestPractices: z.boolean().optional(),
+        keyboard: z.boolean().optional(),
+        failOnImpact: z.enum(['minor', 'moderate', 'serious', 'critical']).optional(),
+        maxTabs: z.number().int().min(1).max(200).optional(),
+        maxViolations: z.number().int().min(1).max(500).optional(),
+        maxNodesPerViolation: z.number().int().min(1).max(100).optional(),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/accessibility/scan`, {
+          method: 'POST',
+          body: args,
+          timeoutMs: 120_000,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_accessibility_audits',
+    {
+      title: '查询无障碍与键盘审计记录',
+      description:
+        '读取一次无障碍审计详情，或按状态和会话分页查看历史；结果包含规则违规、对比度、键盘顺序与未扫描 frame 边界。',
+      inputSchema: {
+        auditId: z.string().optional(),
+        status: z.enum(['passed', 'issues']).optional(),
+        sessionId: z.string().optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ auditId, status, sessionId, limit, offset }) => {
+      if (auditId) {
+        return toolResult(
+          await apiRequest(
+            apiBase,
+            `${UI_AUTO_API}/accessibility/audits/${encodeURIComponent(auditId)}`,
+          ),
+        );
+      }
+      const query = new URLSearchParams();
+      if (status) query.set('status', status);
+      if (sessionId) query.set('sessionId', sessionId);
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (offset !== undefined) query.set('offset', String(offset));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${UI_AUTO_API}/accessibility/audits${query.size ? `?${query.toString()}` : ''}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_accessibility_prune',
+    {
+      title: '清理过期无障碍审计',
+      description:
+        '按保留天数删除已过期无障碍审计记录；必须显式 confirm=true，不修改原页面或项目脚本。',
+      inputSchema: {
+        retainDays: z.number().int().min(1).max(3650),
+        confirm: z.literal(true),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/accessibility/prune`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
     'lantern_uiauto_agent_observations',
     {
       title: '列出 UI 页面观测',

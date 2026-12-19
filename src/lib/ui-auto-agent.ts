@@ -281,6 +281,100 @@ export interface UiVisualComparison {
   };
 }
 
+export interface UiAccessibilityRule {
+  id: string;
+  impact: 'minor' | 'moderate' | 'serious' | 'critical' | null;
+  help: string;
+  description: string;
+  helpUrl: string;
+  tags: string[];
+  nodeCount: number;
+  nodes: Array<{
+    html: string;
+    target: string[];
+    failureSummary: string;
+    impact: 'minor' | 'moderate' | 'serious' | 'critical' | null;
+  }>;
+  truncatedNodes: number;
+}
+
+export interface UiAccessibilityAudit {
+  version: number;
+  contractVersion: number;
+  id: string;
+  createdAt: string;
+  sessionId: string;
+  runId: string;
+  stepId: string;
+  url: string;
+  title: string;
+  scope: {
+    mainDocument: boolean;
+    totalFrames: number;
+    scannedFrames: number;
+    skippedFrames: number;
+  };
+  status: 'passed' | 'issues';
+  failOnImpact: 'minor' | 'moderate' | 'serious' | 'critical';
+  tags: string[];
+  includeBestPractices: boolean;
+  engine: { name: string; version: string };
+  summary: {
+    violations: number;
+    violationNodes: number;
+    truncatedViolations: number;
+    incomplete: number;
+    incompleteNodes: number;
+    truncatedIncomplete: number;
+    blockingViolations: number;
+    blockingFindings: number;
+    keyboardIssues: number;
+    keyboardSeriousOrCritical: number;
+    byImpact: Record<string, { rules: number; nodes: number }>;
+    contrast: {
+      violations: number;
+      violationNodes: number;
+      incomplete: number;
+      incompleteNodes: number;
+    };
+  };
+  violations: UiAccessibilityRule[];
+  incomplete: UiAccessibilityRule[];
+  keyboard: {
+    enabled: boolean;
+    focusableCount: number;
+    tabbableCount: number;
+    positiveTabindexCount: number;
+    truncatedCandidates: boolean;
+    scannedTabs: number;
+    cycleDetected: boolean;
+    possibleTrap: boolean;
+    truncatedTabs: boolean;
+    focusLostCount: number;
+    missingFocusIndicators: number;
+    order: Array<{
+      index: number;
+      key: string;
+      tag: string;
+      role: string;
+      name: string;
+      id: string;
+      testId: string;
+      href: string;
+      tabIndex: number;
+      focusVisible: boolean | null;
+      focusIndicator: boolean;
+    }>;
+    issues: Array<{
+      id: string;
+      impact: 'minor' | 'moderate' | 'serious' | 'critical';
+      message: string;
+      count: number;
+      elements: Array<Record<string, string>>;
+    }>;
+  };
+}
+
 export interface UiGenSession {
   id: string;
   projectId: string;
@@ -877,6 +971,65 @@ export async function pruneVisualEvidence(params: { retainDays: number; confirm:
   retainedBaselines: number;
 }> {
   return request('/visual/prune', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function scanAccessibility(params: {
+  sessionId: string;
+  stepId?: string;
+  tags?: Array<'wcag2a' | 'wcag2aa' | 'wcag21a' | 'wcag21aa' | 'wcag22aa'>;
+  includeBestPractices?: boolean;
+  keyboard?: boolean;
+  failOnImpact?: 'minor' | 'moderate' | 'serious' | 'critical';
+  maxTabs?: number;
+  maxViolations?: number;
+  maxNodesPerViolation?: number;
+}): Promise<{ audit: UiAccessibilityAudit }> {
+  return request('/agent/accessibility/scan', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listAccessibilityAudits(
+  params: {
+    status?: UiAccessibilityAudit['status'];
+    sessionId?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  audits: UiAccessibilityAudit[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.status) query.set('status', params.status);
+  if (params.sessionId) query.set('sessionId', params.sessionId);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/accessibility/audits${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getAccessibilityAudit(
+  auditId: string,
+): Promise<{ audit: UiAccessibilityAudit }> {
+  return request(`/accessibility/audits/${encodeURIComponent(auditId)}`);
+}
+
+export async function pruneAccessibilityAudits(params: {
+  retainDays: number;
+  confirm: true;
+}): Promise<{
+  retainDays: number;
+  cutoff: string;
+  removed: number;
+}> {
+  return request('/accessibility/prune', {
     method: 'POST',
     body: JSON.stringify(params),
   });

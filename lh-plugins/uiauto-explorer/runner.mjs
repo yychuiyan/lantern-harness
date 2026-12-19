@@ -15,6 +15,12 @@ import path from 'node:path';
 import readline from 'node:readline';
 import { createRequire } from 'node:module';
 
+import axe from 'axe-core';
+
+import {
+  normalizeAccessibilityScanOptions,
+  summarizeAccessibilityResults,
+} from './accessibility.mjs';
 import {
   takeSnapshot,
   describeElement,
@@ -699,6 +705,428 @@ const handlers = {
       url: page.url(),
       title: await page.title(),
       viewport: page.viewportSize(),
+    };
+  },
+
+  async accessibility(args) {
+    await ensurePage();
+    const options = normalizeAccessibilityScanOptions(args);
+    const existingVersion = await page.evaluate(() => window.axe?.version || '');
+    let injectedAxe = false;
+    if (existingVersion !== axe.version) {
+      await page.evaluate(() => {
+        window.__lanternAxePrevious = window.axe;
+      });
+      try {
+        await page.addScriptTag({ content: axe.source });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!/content security policy|unsafe-inline|unsafe-eval/i.test(message)) throw error;
+        await page.evaluate((source) => {
+          (0, eval)(source);
+        }, axe.source);
+      }
+      injectedAxe = true;
+    }
+    let rawAxe;
+    try {
+      const tags = options.includeBestPractices ? [...options.tags, 'best-practice'] : options.tags;
+      rawAxe = await page.evaluate(
+        async ({ runTags }) => {
+          return await window.axe.run(document, {
+            runOnly: { type: 'tag', values: runTags },
+            resultTypes: ['violations', 'incomplete'],
+            iframes: false,
+          });
+        },
+        { runTags: tags },
+      );
+    } finally {
+      if (injectedAxe) {
+        await page
+          .evaluate(() => {
+            try {
+              if (window.__lanternAxePrevious) {
+                window.axe = window.__lanternAxePrevious;
+              } else {
+                delete window.axe;
+              }
+            } catch {
+              window.axe = window.__lanternAxePrevious;
+            }
+            delete window.__lanternAxePrevious;
+          })
+          .catch(() => {});
+      }
+    }
+    const axeSummary = summarizeAccessibilityResults(rawAxe, options);
+
+    let keyboard = { enabled: false };
+    if (options.keyboard) {
+      const prepared = await page.evaluate(
+        ({ maxCandidates }) => {
+          const SELECTOR = [
+            'a[href]',
+            'button',
+            'input:not([type="hidden"])',
+            'select',
+            'textarea',
+            'summary',
+            '[tabindex]',
+            '[contenteditable="true"]',
+            '[role="button"]',
+            '[role="link"]',
+            '[role="checkbox"]',
+            '[role="radio"]',
+            '[role="switch"]',
+            '[role="tab"]',
+            '[role="menuitem"]',
+            '[role="option"]',
+            '[role="slider"]',
+            '[role="spinbutton"]',
+            '[role="combobox"]',
+            '[role="textbox"]',
+          ].join(',');
+          const clean = (value, max = 300) =>
+            String(value ?? '')
+              .replace(/\s+/g, ' ')
+              .trim()
+              .slice(0, max);
+          const roleOf = (element) => {
+            const explicit = element.getAttribute('role');
+            if (explicit) return explicit.split(/\s+/)[0].toLowerCase();
+            const tag = element.tagName.toLowerCase();
+            if (tag === 'button' || tag === 'summary') return 'button';
+            if (tag === 'a' && element.hasAttribute('href')) return 'link';
+            if (tag === 'input') {
+              const type = (element.getAttribute('type') || 'text').toLowerCase();
+              if (['button', 'submit', 'reset'].includes(type)) return 'button';
+              if (type === 'checkbox') return 'checkbox';
+              if (type === 'radio') return 'radio';
+              if (type === 'range') return 'slider';
+              return 'textbox';
+            }
+            if (tag === 'select') return 'combobox';
+            if (tag === 'textarea') return 'textbox';
+            return '';
+          };
+          const nameOf = (element) => {
+            const labelledBy = element.getAttribute('aria-labelledby');
+            if (labelledBy) {
+              const value = labelledBy
+                .split(/\s+/)
+                .map((id) => document.getElementById(id)?.textContent || '')
+                .join(' ');
+              if (clean(value)) return clean(value);
+            }
+            const aria = element.getAttribute('aria-label');
+            if (clean(aria)) return clean(aria);
+            if (element.labels && element.labels.length) {
+              const label = [...element.labels].map((item) => item.textContent || '').join(' ');
+              if (clean(label)) return clean(label);
+            }
+            const alt = element.getAttribute('alt');
+            if (clean(alt)) return clean(alt);
+            const placeholder = element.getAttribute('placeholder');
+            if (clean(placeholder)) return clean(placeholder);
+            const tag = element.tagName.toLowerCase();
+            const type = (element.getAttribute('type') || '').toLowerCase();
+            if (tag === 'input' && ['button', 'submit', 'reset'].includes(type)) {
+              if (clean(element.value)) return clean(element.value);
+            }
+            const title = element.getAttribute('title');
+            if (clean(title)) return clean(title);
+            return clean(element.innerText || element.textContent || '');
+          };
+          const describe = (element) => ({
+            tag: element.tagName.toLowerCase(),
+            role: roleOf(element),
+            name: nameOf(element),
+            id: clean(element.id, 120),
+            testId: clean(element.getAttribute('data-testid'), 120),
+            href: element.getAttribute('href') || '',
+            tabIndex: Number.isFinite(Number(element.tabIndex)) ? Number(element.tabIndex) : 0,
+          });
+          const styleOf = (element) => {
+            const style = getComputedStyle(element);
+            return {
+              outlineStyle: style.outlineStyle,
+              outlineWidth: style.outlineWidth,
+              boxShadow: style.boxShadow,
+              backgroundColor: style.backgroundColor,
+              borderStyle: style.borderStyle,
+              borderWidth: style.borderWidth,
+              borderColor: style.borderColor,
+              color: style.color,
+              textDecorationLine: style.textDecorationLine,
+              transform: style.transform,
+              opacity: style.opacity,
+              filter: style.filter,
+            };
+          };
+          const visible = [...document.querySelectorAll(SELECTOR)].filter((element) => {
+            if (
+              element.disabled ||
+              element.getAttribute('aria-disabled') === 'true' ||
+              element.closest('[inert]')
+            ) {
+              return false;
+            }
+            const style = getComputedStyle(element);
+            const rect = element.getBoundingClientRect();
+            return (
+              style.display !== 'none' &&
+              style.visibility !== 'hidden' &&
+              style.visibility !== 'collapse' &&
+              rect.width > 0 &&
+              rect.height > 0
+            );
+          });
+          const truncatedCandidates = visible.length > maxCandidates;
+          const candidates = visible.slice(0, maxCandidates);
+          const scan = {
+            entries: new WeakMap(),
+            ids: new WeakMap(),
+            next: 1,
+            initial: document.activeElement,
+            describe,
+            styleOf,
+            initialKey: '',
+          };
+          let tabbableCount = 0;
+          let positiveTabindexCount = 0;
+          const positiveElements = [];
+          for (const element of candidates) {
+            const tabIndex = Number(element.tabIndex);
+            if (!Number.isFinite(tabIndex) || tabIndex < 0) continue;
+            tabbableCount += 1;
+            const key = `f${scan.next++}`;
+            const descriptor = describe(element);
+            scan.ids.set(element, key);
+            scan.entries.set(element, {
+              descriptor,
+              before: styleOf(element),
+            });
+            if (element === scan.initial) scan.initialKey = key;
+            if (tabIndex > 0) {
+              positiveTabindexCount += 1;
+              positiveElements.push(descriptor);
+            }
+          }
+          window.__lanternA11yFocus = scan;
+          return {
+            focusableCount: candidates.length,
+            tabbableCount,
+            positiveTabindexCount,
+            positiveElements: positiveElements.slice(0, 20),
+            truncatedCandidates,
+          };
+        },
+        { maxCandidates: 500 },
+      );
+
+      const order = [];
+      const seen = new Set();
+      let cycleDetected = false;
+      let bodyBoundary = false;
+      let focusLostCount = 0;
+      let bodyEvents = 0;
+      let missingFocusIndicators = 0;
+      for (let index = 1; index <= options.maxTabs; index += 1) {
+        await page.keyboard.press('Tab');
+        await page
+          .evaluate(
+            () =>
+              new Promise((resolve) => {
+                requestAnimationFrame(() => resolve());
+              }),
+          )
+          .catch(() => {});
+        const current = await page.evaluate(() => {
+          const scan = window.__lanternA11yFocus;
+          if (!scan) return { kind: 'missing' };
+          const element = document.activeElement;
+          if (!element || element === document.body || element === document.documentElement) {
+            return { kind: 'body' };
+          }
+          let entry = scan.entries.get(element);
+          let key = scan.ids.get(element);
+          if (!entry) {
+            key ||= `d${scan.next++}`;
+            scan.ids.set(element, key);
+            entry = {
+              descriptor: scan.describe(element),
+              before: null,
+            };
+            scan.entries.set(element, entry);
+          }
+          const after = scan.styleOf(element);
+          const before = entry.before;
+          const outline =
+            after.outlineStyle !== 'none' && Number.parseFloat(after.outlineWidth) > 0;
+          const boxShadow =
+            after.boxShadow !== 'none' && (!before || after.boxShadow !== before.boxShadow);
+          const visualChanged =
+            Boolean(before) &&
+            (after.backgroundColor !== before.backgroundColor ||
+              (Number.parseFloat(after.borderWidth) > 0 &&
+                after.borderStyle !== 'none' &&
+                after.borderStyle !== 'hidden' &&
+                after.borderColor !== before.borderColor) ||
+              after.color !== before.color ||
+              after.textDecorationLine !== before.textDecorationLine ||
+              after.transform !== before.transform ||
+              after.opacity !== before.opacity ||
+              after.filter !== before.filter);
+          const focusVisible = element.matches(':focus-visible');
+          const focusIndicator = before
+            ? focusVisible && (outline || boxShadow || visualChanged)
+            : null;
+          return {
+            kind: 'element',
+            key,
+            descriptor: entry.descriptor,
+            focusVisible,
+            focusIndicator,
+            initial: key === scan.initialKey,
+          };
+        });
+        if (current.kind === 'body') {
+          bodyEvents += 1;
+          if (seen.size < prepared.tabbableCount) focusLostCount += 1;
+          if (bodyEvents >= 2 || seen.size >= prepared.tabbableCount) {
+            bodyBoundary = true;
+            break;
+          }
+          continue;
+        }
+        if (current.kind !== 'element') break;
+        bodyEvents = 0;
+        if (seen.has(current.key)) {
+          cycleDetected = true;
+          break;
+        }
+        seen.add(current.key);
+        const item = {
+          key: current.key,
+          ...current.descriptor,
+          focusVisible: current.focusVisible,
+          focusIndicator: current.focusIndicator,
+        };
+        order.push(item);
+        if (current.focusVisible && current.focusIndicator === false && !current.initial) {
+          missingFocusIndicators += 1;
+        }
+      }
+      await page
+        .evaluate(() => {
+          const scan = window.__lanternA11yFocus;
+          if (scan?.initial && typeof scan.initial.focus === 'function') {
+            try {
+              scan.initial.focus({ preventScroll: true });
+            } catch {
+              // ignore
+            }
+          }
+          delete window.__lanternA11yFocus;
+        })
+        .catch(() => {});
+
+      const visitedCount = new Set(order.map((item) => item.key)).size;
+      const possibleTrap = cycleDetected && visitedCount < prepared.tabbableCount;
+      const truncatedTabs = !cycleDetected && !bodyBoundary && order.length >= options.maxTabs;
+      const issues = [];
+      if (prepared.positiveTabindexCount > 0) {
+        issues.push({
+          id: 'positive-tabindex',
+          impact: 'moderate',
+          message: '页面使用正 tabindex，可能破坏自然阅读与键盘顺序。',
+          count: prepared.positiveTabindexCount,
+          elements: prepared.positiveElements,
+        });
+      }
+      if (possibleTrap) {
+        issues.push({
+          id: 'keyboard-focus-trap',
+          impact: 'critical',
+          message: 'Tab 在访问全部可聚焦控件前回到已访问元素，可能存在键盘焦点陷阱。',
+          count: 1,
+          elements: order
+            .filter((item) => seen.has(item.key))
+            .slice(-5)
+            .map((item) => ({
+              tag: item.tag,
+              role: item.role,
+              name: item.name,
+              id: item.id,
+              testId: item.testId,
+            })),
+        });
+      }
+      if (focusLostCount > 0) {
+        issues.push({
+          id: 'keyboard-focus-lost',
+          impact: 'serious',
+          message: 'Tab 导航在仍有未访问控件时跳到页面主体，焦点路径可能中断。',
+          count: focusLostCount,
+          elements: [],
+        });
+      }
+      if (missingFocusIndicators > 0) {
+        issues.push({
+          id: 'focus-indicator-missing',
+          impact: 'serious',
+          message: '部分控件获得键盘焦点时没有可检测的 outline、阴影或样式变化。',
+          count: missingFocusIndicators,
+          elements: order
+            .filter((item) => item.focusVisible === true && item.focusIndicator === false)
+            .slice(0, 20)
+            .map((item) => ({
+              tag: item.tag,
+              role: item.role,
+              name: item.name,
+              id: item.id,
+              testId: item.testId,
+            })),
+        });
+      }
+      if (truncatedTabs) {
+        issues.push({
+          id: 'keyboard-order-truncated',
+          impact: 'minor',
+          message: `Tab 顺序达到 ${options.maxTabs} 个控件上限，结果可能不完整。`,
+          count: order.length,
+          elements: [],
+        });
+      }
+      keyboard = {
+        enabled: true,
+        focusableCount: prepared.focusableCount,
+        tabbableCount: prepared.tabbableCount,
+        positiveTabindexCount: prepared.positiveTabindexCount,
+        truncatedCandidates: prepared.truncatedCandidates,
+        scannedTabs: order.length,
+        cycleDetected,
+        possibleTrap,
+        truncatedTabs,
+        focusLostCount,
+        missingFocusIndicators,
+        order,
+        issues,
+      };
+    }
+
+    const frames = page.frames().length;
+    return {
+      url: page.url(),
+      title: await page.title().catch(() => ''),
+      options,
+      axeSummary,
+      keyboard,
+      frames: {
+        totalFrames: Math.max(1, frames),
+        skippedFrames: Math.max(0, frames - 1),
+      },
     };
   },
 
