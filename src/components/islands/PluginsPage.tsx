@@ -31,6 +31,7 @@ import { fetchTestStatsHealth } from '../../lib/test-stats';
 import { fetchCaseExecHealth } from '../../lib/case-exec';
 import { fetchApiTestingHealth } from '../../lib/api-runner';
 import { fetchPerfTestingHealth } from '../../lib/perf-runner';
+import { fetchQualityGatesAvailable } from '../../lib/quality-gates';
 import { fetchBusinessMapHealth, syncBusinessMapPrompt } from '../../lib/business-map';
 import { ensureCasePromptSkills } from '../../lib/case-prompt';
 import { ensureTestReportPromptSkills } from '../../lib/test-reports';
@@ -66,6 +67,7 @@ type BoardPluginId =
   | 'caseExec'
   | 'apiTesting'
   | 'perfTesting'
+  | 'qualityGates'
   | 'businessMap'
   | 'dashboard';
 
@@ -80,6 +82,7 @@ const BOARD_DETAIL: Record<BoardPluginId, string> = {
   caseExec: '侧栏「用例执行统计」按项目记录用例执行情况',
   apiTesting: '侧栏「接口测试执行」运行 HTTP API 场景并查看脱敏断言证据',
   perfTesting: '侧栏「性能测试执行」运行固定并发 HTTP 负载并查看吞吐、延迟分位和阈值判定',
+  qualityGates: '侧栏「质量门禁」汇总真实执行结果，完成手工核对、确定性判断、发布签核和质量趋势',
   businessMap: '侧栏「业务地图」维护系统功能与业务流程，并审核 AI 识别提案',
   dashboard: '侧栏「仪表盘」聚合待办 / 任务 / 测试统计；卡片可拖动排序、拖角改宽高，右上角编辑组件',
 };
@@ -95,6 +98,7 @@ const BOARD_PROBES: Record<BoardPluginId, () => Promise<boolean>> = {
   caseExec: fetchCaseExecHealth,
   apiTesting: fetchApiTestingHealth,
   perfTesting: fetchPerfTestingHealth,
+  qualityGates: fetchQualityGatesAvailable,
   businessMap: fetchBusinessMapHealth,
   dashboard: fetchTodosHealth,
 };
@@ -171,6 +175,7 @@ export default function PluginsPage({ embedded = false }: Props) {
         caseExec,
         apiTesting,
         perfTesting,
+        qualityGates,
         businessMap,
         dashboard,
       ] = await Promise.all([
@@ -186,6 +191,7 @@ export default function PluginsPage({ embedded = false }: Props) {
         BOARD_PROBES.caseExec(),
         BOARD_PROBES.apiTesting(),
         BOARD_PROBES.perfTesting(),
+        BOARD_PROBES.qualityGates(),
         BOARD_PROBES.businessMap(),
         BOARD_PROBES.dashboard(),
       ]);
@@ -202,6 +208,7 @@ export default function PluginsPage({ embedded = false }: Props) {
         caseExec,
         apiTesting,
         perfTesting,
+        qualityGates,
         businessMap,
         dashboard,
       });
@@ -277,6 +284,7 @@ export default function PluginsPage({ embedded = false }: Props) {
       id === 'caseExec' ||
       id === 'apiTesting' ||
       id === 'perfTesting' ||
+      id === 'qualityGates' ||
       id === 'dashboard'
     ) {
       const ok = boards?.[id];

@@ -182,6 +182,8 @@ const navItem = (active: boolean) =>
               document.documentElement.dataset.pluginOffApiTesting = '1';
             if (plugins.perfTesting !== true)
               document.documentElement.dataset.pluginOffPerfTesting = '1';
+            if (plugins.qualityGates !== true)
+              document.documentElement.dataset.pluginOffQualityGates = '1';
             if (plugins.dashboard !== true)
               document.documentElement.dataset.pluginOffDashboard = '1';
             if (plugins.knowledgeLib === false)
@@ -915,6 +917,7 @@ const navItem = (active: boolean) =>
               'nav.uiAuto': 'Automation Runs',
               'nav.apiTesting': 'API Runs',
               'nav.perfTesting': 'Performance Runs',
+              'nav.qualityGates': 'Quality Gates',
               'nav.reqAnalysis': 'Requirement Analysis',
               'nav.reqBreakdowns': 'Requirement Breakdowns',
               'nav.caseManage': 'Test Cases',

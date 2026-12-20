@@ -45,6 +45,7 @@ const SKILL_API = `${API_PREFIX}fs/skill-store`;
 const CONFIG_API = `/${API_PREFIX.slice(1)}config`;
 const API_RUN_API = '/__tb_api_runner';
 const PERF_RUN_API = '/__tb_perf_runner';
+const QUALITY_GATES_API = '/__tb_quality_gates';
 const BUSINESS_MAP_API = `/${API_PREFIX.slice(1)}business_map`;
 const REQ_BREAKDOWN_API = `/${API_PREFIX.slice(1)}req_breakdowns`;
 const CASE_EXECUTION_API = `/${API_PREFIX.slice(1)}case_run`;
@@ -1856,6 +1857,229 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         { method: 'POST', body: {}, timeoutMs: 30_000 },
       );
       return toolResult({ ok: true, run: data.run });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_quality_plan_preview',
+    {
+      title: '预览质量门禁计划',
+      description:
+        '校验质量门禁计划和确定性策略，不保存、不读取执行结果、也不生成发布结论。适用于个人使用，不包含团队角色或多人审批。',
+      inputSchema: {
+        plan: z.record(z.string(), z.unknown()),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ plan }) => {
+      const data = await apiRequest(apiBase, `${QUALITY_GATES_API}/preview`, {
+        method: 'POST',
+        body: plan,
+        timeoutMs: 30_000,
+      });
+      return toolResult({ ok: true, plan: data.plan });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_quality_plan_create',
+    {
+      title: '创建质量门禁计划',
+      description:
+        '保存质量门禁测试计划，质量项引用当前空间的接口、性能、用例计划、自动化批次、单条执行记录或手工核对。使用幂等键避免重复创建。',
+      inputSchema: {
+        plan: z.record(z.string(), z.unknown()),
+        idempotencyKey: z.string().min(1).max(120),
+      },
+      annotations: { destructiveHint: false },
+    },
+    protectedTool(async ({ plan, idempotencyKey }) => {
+      const data = await apiRequest(apiBase, `${QUALITY_GATES_API}/plans`, {
+        method: 'POST',
+        body: { ...plan, idempotencyKey },
+        timeoutMs: 30_000,
+      });
+      return toolResult({ ok: true, plan: data.plan, duplicate: data.duplicate === true });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_quality_plan_update',
+    {
+      title: '更新质量门禁计划',
+      description:
+        '按 expectedRevision 更新计划名称、目标、质量项和门禁策略；旧版本拒绝覆盖。计划变化后，旧发布签核会因评估摘要变化而失效。',
+      inputSchema: {
+        planId: z.string().min(1).max(80),
+        expectedRevision: z.number().int().min(1),
+        plan: z.record(z.string(), z.unknown()),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ planId, expectedRevision, plan }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${QUALITY_GATES_API}/plans/${encodeURIComponent(planId)}`,
+        {
+          method: 'PUT',
+          body: { ...plan, expectedRevision },
+          timeoutMs: 30_000,
+        },
+      );
+      return toolResult({ ok: true, plan: data.plan });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_quality_plan_list',
+    {
+      title: '查看质量门禁计划',
+      description: '按项目读取当前空间质量门禁计划、实时状态、通过率和发布建议。',
+      inputSchema: {
+        project: z.string().max(160).optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ project, limit }) => {
+      const query = new URLSearchParams();
+      if (project) query.set('project', project);
+      if (limit) query.set('limit', String(limit));
+      const suffix = query.toString() ? `?${query}` : '';
+      const data = await apiRequest(apiBase, `${QUALITY_GATES_API}/plans${suffix}`);
+      return toolResult({ ok: true, plans: data.plans || [] });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_quality_plan_get',
+    {
+      title: '读取质量门禁计划详情',
+      description:
+        '读取计划 revision、真实结果源逐项状态、确定性规则、通过率、发布签核是否仍有效、归档评估和历史。',
+      inputSchema: { planId: z.string().min(1).max(80) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ planId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${QUALITY_GATES_API}/plans/${encodeURIComponent(planId)}`,
+      );
+      return toolResult({ ok: true, plan: data.plan });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_quality_manual_check',
+    {
+      title: '更新手工核对项',
+      description:
+        '只更新 manual_check 类型质量项并增加计划 revision。失败或阻塞必须填写说明；该项会重新参与确定性门禁计算。',
+      inputSchema: {
+        planId: z.string().min(1).max(80),
+        itemId: z.string().min(1).max(120),
+        expectedRevision: z.number().int().min(1),
+        manualState: z.enum(['pending', 'passed', 'failed', 'blocked']),
+        note: z.string().max(2000).optional(),
+      },
+      annotations: { destructiveHint: false },
+    },
+    protectedTool(async ({ planId, itemId, expectedRevision, manualState, note }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${QUALITY_GATES_API}/plans/${encodeURIComponent(planId)}/manual-check`,
+        {
+          method: 'POST',
+          body: { itemId, expectedRevision, manualState, note },
+          timeoutMs: 30_000,
+        },
+      );
+      return toolResult({ ok: true, plan: data.plan });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_quality_evaluate',
+    {
+      title: '评估并归档质量门禁',
+      description:
+        '重新读取引用运行和手工项，确定性计算 passed / failed / blocked / pending 与 go / no_go / hold，并把评估快照写入趋势历史。',
+      inputSchema: { planId: z.string().min(1).max(80) },
+      annotations: { destructiveHint: false },
+    },
+    protectedTool(async ({ planId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${QUALITY_GATES_API}/plans/${encodeURIComponent(planId)}/evaluate`,
+        { method: 'POST', body: {}, timeoutMs: 30_000 },
+      );
+      return toolResult({ ok: true, plan: data.plan });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_quality_signoff',
+    {
+      title: '提交发布签核',
+      description:
+        '仅在用户明确要求时提交本机单人发布结论。confirmRelease 必须独立传入 true，expectedEvaluationDigest 必须匹配当前评估；approved 只允许确定性门禁 passed，rejected 可用于不发布决定。',
+      inputSchema: {
+        planId: z.string().min(1).max(80),
+        expectedRevision: z.number().int().min(1),
+        expectedEvaluationDigest: z.string().min(1).max(128),
+        decision: z.enum(['approved', 'rejected']),
+        comment: z.string().max(2000).optional(),
+        confirmRelease: z.literal(true),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(
+      async ({
+        planId,
+        expectedRevision,
+        expectedEvaluationDigest,
+        decision,
+        comment,
+        confirmRelease,
+      }) => {
+        const data = await apiRequest(
+          apiBase,
+          `${QUALITY_GATES_API}/plans/${encodeURIComponent(planId)}/signoff`,
+          {
+            method: 'POST',
+            body: {
+              expectedRevision,
+              expectedEvaluationDigest,
+              decision,
+              comment,
+              confirmRelease,
+            },
+            timeoutMs: 30_000,
+          },
+        );
+        return toolResult({ ok: true, plan: data.plan });
+      },
+    ),
+  );
+
+  server.registerTool(
+    'lantern_quality_trend',
+    {
+      title: '查看质量趋势',
+      description: '读取已归档评估快照的通过率、门禁状态分布和发布建议趋势，可按项目筛选。',
+      inputSchema: {
+        project: z.string().max(160).optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ project, limit }) => {
+      const query = new URLSearchParams();
+      if (project) query.set('project', project);
+      if (limit) query.set('limit', String(limit));
+      const suffix = query.toString() ? `?${query}` : '';
+      const data = await apiRequest(apiBase, `${QUALITY_GATES_API}/trends${suffix}`);
+      return toolResult({ ok: true, project: data.project || '', trend: data.trend });
     }),
   );
 

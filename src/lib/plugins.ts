@@ -35,6 +35,7 @@ export type PluginId =
   | 'uiAuto'
   | 'apiTesting'
   | 'perfTesting'
+  | 'qualityGates'
   | 'reqAnalysis'
   | 'reqBreakdowns'
   | 'businessMap'
@@ -317,6 +318,16 @@ export const PLUGIN_CATALOG: PluginMeta[] = [
     name: '性能测试执行',
     description:
       '侧栏进入「性能测试执行」：对单个 HTTP 请求执行受控固定并发负载，支持 ramp-up、持续时长、请求上限、取消、吞吐、延迟分位、状态码 / 错误分布和确定性阈值判定，并接入统一 Job、证据与 Codex MCP。',
+    version: '0.1.0',
+    requiresDev: true,
+    defaultEnabled: false,
+  },
+  {
+    id: 'qualityGates',
+    category: '测试技能',
+    name: '质量门禁',
+    description:
+      '侧栏进入质量门禁：把接口、性能、用例执行计划、自动化批次和单条执行结果汇总为测试计划，按确定性规则判断通过 / 失败 / 阻塞 / 待确认，支持单人发布签核、评估失效与质量趋势。适用于个人使用，不包含团队角色或多人审批。',
     version: '0.1.0',
     requiresDev: true,
     defaultEnabled: false,

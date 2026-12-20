@@ -77,6 +77,7 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.features.localModels, true);
     assert.equal(manifest.features.apiTesting, true);
     assert.equal(manifest.features.performanceTesting, true);
+    assert.equal(manifest.features.qualityGates, true);
     assert.equal(manifest.contracts.automation.version, 1);
     assert.equal(manifest.contracts.observation.version, 1);
     assert.equal(manifest.contracts.artifact.version, 1);
@@ -109,6 +110,9 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.contracts.performance.version, 1);
     assert.equal(manifest.contracts.performance.loadModel, 'fixed-concurrency');
     assert.equal(manifest.contracts.performance.security.explicitLoadConfirmationRequired, true);
+    assert.equal(manifest.contracts.qualityGates.version, 1);
+    assert.equal(manifest.contracts.qualityGates.mode, 'personal-single-user');
+    assert.equal(manifest.contracts.qualityGates.teamMode, false);
     assert.equal(manifest.contracts.job.version, 1);
     assert.equal(manifest.contracts.queue.version, 1);
     assert.ok(manifest.contracts.queue.states.includes('cancelling'));
@@ -130,10 +134,11 @@ describe('MCP 能力清单', () => {
     assert.ok(manifest.contracts.job.states.includes('waiting_user'));
     assert.ok(manifest.contracts.job.kinds.includes('queue_batch'));
     assert.ok(manifest.contracts.job.kinds.includes('queue_task'));
-    assert.equal(manifest.domains.length, 12);
+    assert.equal(manifest.domains.length, 13);
     assert.ok(manifest.domains.some((domain) => domain.id === 'ui-automation'));
     assert.ok(manifest.domains.some((domain) => domain.id === 'api-testing'));
     assert.ok(manifest.domains.some((domain) => domain.id === 'performance-testing'));
+    assert.ok(manifest.domains.some((domain) => domain.id === 'quality-gates'));
     assert.ok(
       manifest.domains.some((domain) => domain.id === 'data-oracle' && domain.status === 'beta'),
     );

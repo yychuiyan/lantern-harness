@@ -37,6 +37,7 @@
     "uiAuto": false,
     "apiTesting": false,
     "perfTesting": false,
+    "qualityGates": false,
     "reqAnalysis": false,
     "reqBreakdowns": false,
     "businessMap": false,

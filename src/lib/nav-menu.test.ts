@@ -133,6 +133,7 @@ describe('upsertNavGroup / removeNavGroup', () => {
         'uiAuto',
         'apiTesting',
         'perfTesting',
+        'qualityGates',
         'reqAnalysis',
         'reqBreakdowns',
         'businessMap',
@@ -191,6 +192,7 @@ describe('buildNavRenderList', () => {
         'uiAuto',
         'apiTesting',
         'perfTesting',
+        'qualityGates',
         'reqAnalysis',
         'reqBreakdowns',
         'businessMap',
@@ -244,6 +246,7 @@ describe('nav order helpers', () => {
       'item:uiAuto',
       'item:apiTesting',
       'item:perfTesting',
+      'item:qualityGates',
       'item:reqAnalysis',
       'item:reqBreakdowns',
       'item:businessMap',
@@ -307,6 +310,7 @@ describe('nav order helpers', () => {
         'uiAuto',
         'apiTesting',
         'perfTesting',
+        'qualityGates',
         'reqAnalysis',
         'reqBreakdowns',
         'businessMap',
@@ -365,6 +369,7 @@ describe('nav order helpers', () => {
         'uiAuto',
         'apiTesting',
         'perfTesting',
+        'qualityGates',
         'reqAnalysis',
         'reqBreakdowns',
         'businessMap',
@@ -419,6 +424,7 @@ describe('nav order helpers', () => {
       'item:uiAuto',
       'item:apiTesting',
       'item:perfTesting',
+      'item:qualityGates',
       'item:reqAnalysis',
       'item:reqBreakdowns',
       'item:businessMap',
@@ -479,6 +485,7 @@ describe('nav order helpers', () => {
         'uiAuto',
         'apiTesting',
         'perfTesting',
+        'qualityGates',
         'reqAnalysis',
         'reqBreakdowns',
         'businessMap',
@@ -530,6 +537,7 @@ describe('路径命中的菜单项', () => {
     assert.equal(navEntryForPath('/test-automation/')?.id, 'uiAuto');
     assert.equal(navEntryForPath('/api-testing/')?.id, 'apiTesting');
     assert.equal(navEntryForPath('/perf-testing/')?.id, 'perfTesting');
+    assert.equal(navEntryForPath('/quality-gates/')?.id, 'qualityGates');
     assert.equal(navEntryForPath('/test-automation/projects/')?.id, 'uiAutoProjects');
     assert.equal(navEntryForPath('/test-automation/projects')?.id, 'uiAutoProjects');
   });

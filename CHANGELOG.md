@@ -1,5 +1,28 @@
 # 版本日志
 
+## [0.2.45] - 2026-12-20
+
+为测试工作流增加原生质量门禁：把真实接口、性能、用例计划、自动化批次和单条执行结果汇总为测试计划，确定性计算门禁状态，并支持单人发布签核和质量趋势；该版本适用于个人使用，不引入团队成员、角色权限或多人审批。
+
+### 新增
+
+- **质量门禁插件**：新增默认关闭的 `qualityGates` 插件与 `/quality-gates/` 页面，可创建和维护测试计划、查看真实结果源、完成手工核对、执行确定性门禁、归档评估、发布签核和查看质量趋势。
+- **五类真实结果源**：支持引用 `api_run / perf_run / case_execution_plan / automation_batch / case_execution_run`，并增加 `manual_check` 手工核对项；模型产生但未经使用者确认的单条结果保持 `pending`，不会直接成为门禁通过。
+- **确定性门禁规则**：策略支持最低必选通过率、最大失败 / 阻塞 / 待确认 / 跳过数量及证据要求；阻塞和缺失合并计算，证据不足的通过项会改为阻塞。结果固定为 `passed / failed / blocked / pending`，发布建议固定为 `go / no_go / hold`。
+- **revision 与发布签核**：计划更新、手工核对与签核使用版本 / 评估摘要保护；发布签核必须显式确认，绑定当前 revision 和评估摘要，门禁未通过不能签署通过。计划、手工项或真实源变化后旧签核自动失效。
+- **HTTP 与 Codex MCP**：新增 `/__tb_quality_gates` 与 `lantern_quality_plan_preview / create / update / list / get`、`lantern_quality_manual_check / evaluate / signoff / trend`，能力清单报告 `features.qualityGates=true` 和版本化 `contracts.qualityGates`。
+
+### 优化
+
+- **单用户使用模式**：页面、HTTP 与 MCP 使用 `personal-single-user`，适用于个人使用，不创建成员、角色、团队权限、多人审批或组织看板；手工核对与显式签核形成可追溯闭环。
+- **质量趋势口径**：只有显式“评估并归档”或签核时写入快照，读取计划不会暗中修改趋势；趋势展示通过率、门禁状态和发布建议分布。
+- **证据引用而非复制**：计划保存在 `.lantern/local/quality-gates/`，只保留结果源 ID、聚合摘要、评估历史与发布结论，不复制完整运行证据正文。
+
+### 边界
+
+- 当前能力适用于本机单人发布判断，不提供团队成员、角色授权、多人串行审批、组织看板、远程评论或企业身份目录。
+- 质量计划需要引用现有真实运行 ID；完整离线证据仍由对应 Run Bundle 提供。
+
 ## [0.2.44] - 2026-12-20
 
 为 Lantern 增加原生 HTTP 性能测试执行器，把固定并发负载、ramp-up、吞吐与延迟分位、确定性阈值、显式负载确认、统一 Job 和 Codex MCP 接入同一空间记录。

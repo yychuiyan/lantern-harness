@@ -24,6 +24,7 @@ export type NavEntryId =
   | 'uiAuto'
   | 'apiTesting'
   | 'perfTesting'
+  | 'qualityGates'
   | 'reqAnalysis'
   | 'reqBreakdowns'
   | 'businessMap'
@@ -67,6 +68,7 @@ export interface NavEntryDef {
     | 'nav.uiAuto'
     | 'nav.apiTesting'
     | 'nav.perfTesting'
+    | 'nav.qualityGates'
     | 'nav.reqAnalysis'
     | 'nav.reqBreakdowns'
     | 'nav.businessMap'
@@ -101,6 +103,7 @@ export interface NavEntryDef {
     | 'uiAuto'
     | 'apiTesting'
     | 'perfTesting'
+    | 'qualityGates'
     | 'reqAnalysis'
     | 'reqBreakdowns'
     | 'businessMap'
@@ -268,6 +271,13 @@ export const NAV_ENTRIES: readonly NavEntryDef[] = [
     i18n: 'nav.perfTesting',
     plugin: 'perfTesting',
     match: 'perf-testing',
+  },
+  {
+    id: 'qualityGates',
+    href: 'quality-gates/',
+    i18n: 'nav.qualityGates',
+    plugin: 'qualityGates',
+    match: 'quality-gates',
   },
   {
     id: 'reqAnalysis',
@@ -587,6 +597,7 @@ export const DEFAULT_NAV_ICONS: Record<NavEntryId, NavIconId> = {
   uiAuto: 'terminal',
   apiTesting: 'link',
   perfTesting: 'activity',
+  qualityGates: 'shield',
   reqAnalysis: 'fileText',
   reqBreakdowns: 'layers',
   businessMap: 'map',
@@ -884,6 +895,7 @@ const LATE_ADDED_NAV_IDS = new Set<NavEntryId>([
   'testReportPerformance',
   'apiTesting',
   'perfTesting',
+  'qualityGates',
 ]);
 
 export function normalizeNavOrder(raw: unknown, groups: NavMenuGroup[]): NavOrderKey[] {
