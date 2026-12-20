@@ -148,6 +148,7 @@ export default function PluginsPage({ embedded = false }: Props) {
   const [probing, setProbing] = useState(true);
   const [query, setQuery] = useState('');
   const [stateFilter, setStateFilter] = useState<StateFilter>('all');
+  const [animateCards, setAnimateCards] = useState(true);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [collapsedCats, setCollapsedCats] = useState<Record<string, boolean>>({});
   const [mcpCount, setMcpCount] = useState<number | null>(null);
@@ -556,7 +557,10 @@ export default function PluginsPage({ embedded = false }: Props) {
                   </svg>
                   <input
                     value={query}
-                    onChange={(e) => setQuery(e.target.value)}
+                    onChange={(e) => {
+                      setAnimateCards(false);
+                      setQuery(e.target.value);
+                    }}
                     placeholder="搜索插件名 / 作用"
                     className="h-9 w-full rounded-lg border border-stone-200 bg-white pl-8 pr-3 text-[13px] text-stone-800 outline-none transition-colors placeholder:text-stone-400 focus:border-[#4176e6]"
                   />
@@ -567,7 +571,10 @@ export default function PluginsPage({ embedded = false }: Props) {
                       key={f.id}
                       type="button"
                       aria-pressed={stateFilter === f.id}
-                      onClick={() => setStateFilter(f.id)}
+                      onClick={() => {
+                        setAnimateCards(false);
+                        setStateFilter(f.id);
+                      }}
                     >
                       {f.label}
                     </button>
@@ -584,9 +591,10 @@ export default function PluginsPage({ embedded = false }: Props) {
                       <button
                         type="button"
                         aria-expanded={!collapsed}
-                        onClick={() =>
-                          setCollapsedCats((prev) => ({ ...prev, [g.category]: !collapsed }))
-                        }
+                        onClick={() => {
+                          setAnimateCards(false);
+                          setCollapsedCats((prev) => ({ ...prev, [g.category]: !collapsed }));
+                        }}
                         className="mb-2.5 flex w-full items-center gap-2 text-left"
                       >
                         <Chevron
@@ -603,7 +611,7 @@ export default function PluginsPage({ embedded = false }: Props) {
                         <span className="ml-1 h-px flex-1 bg-stone-200/70" aria-hidden="true" />
                       </button>
                       {collapsed ? null : (
-                        <ul className="tw-anim-list tw-plugin-grid">
+                        <ul className={`tw-plugin-grid${animateCards ? ' tw-anim-list' : ''}`}>
                           {g.items.map((p) => {
                             const on = enabled[p.id];
                             const rt = runtimeFor(p.id);
