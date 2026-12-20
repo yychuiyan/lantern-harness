@@ -16,7 +16,7 @@ import os from 'node:os';
 import path from 'node:path';
 import tls from 'node:tls';
 import { spawnSync } from 'node:child_process';
-import { runPackageManagerSync } from './package-manager-process.mjs';
+import { inferGlobalPackageInstall, runPackageManagerSync } from './package-manager-process.mjs';
 
 import { getUserConfigDir } from '../../cli/user-config.mjs';
 
@@ -73,25 +73,36 @@ export function hasUpdate(latest, current) {
 /* ------------------------- 安装方式与包管理器 ------------------------- */
 
 /** 进程内缓存：pnpm / npm 的检测要 spawn 子进程，没必要每次请求都跑 */
-let packageManagerCache = '';
+const packageManagerCache = new Map();
 
 /**
  * pnpm 是否「可用于全局安装」：既要有 pnpm，也要它的全局 bin 目录已在 PATH 上。
  * 没执行过 pnpm setup 时 `pnpm add -g` 会直接报 ERR_PNPM_GLOBAL_BIN_DIR_NOT_IN_PATH，
  * 此时退避到 npm，否则用户会装不上（npm 随 Node 一起安装，必然可用）。
  */
-export function isPnpmGlobalReady() {
-  const probe = runPackageManagerSync('pnpm', ['bin', '-g'], { stdio: 'ignore' });
-  return !probe.error && probe.status === 0;
+export function isPnpmGlobalReady(probeResult) {
+  const probe =
+    probeResult ||
+    runPackageManagerSync('pnpm', ['bin', '-g'], {
+      encoding: 'utf8',
+      windowsHide: true,
+    });
+  // 某些未执行 pnpm setup 的环境会「退出码 0 + 空输出」；空目录不能算可用。
+  return !probe.error && probe.status === 0 && Boolean(String(probe.stdout || '').trim());
 }
 
-/** 优先 pnpm（可直接用于全局安装时）；否则回退 npm */
-export function resolvePackageManager() {
+/**
+ * 优先识别当前包真实所在的安装前缀；源码 / npx 才回退到 pnpm / npm 可用性探测。
+ * @param {string} [pkgRoot]
+ */
+export function resolvePackageManager(pkgRoot) {
+  const key = pkgRoot ? path.resolve(pkgRoot) : '';
   // 每个页面加载都会问一次；缓存住，省掉重复 spawn pnpm 的开销
-  if (!packageManagerCache) {
-    packageManagerCache = isPnpmGlobalReady() ? 'pnpm' : 'npm';
+  if (!packageManagerCache.has(key)) {
+    const inferred = key ? inferGlobalPackageInstall(key) : null;
+    packageManagerCache.set(key, inferred?.pm || (isPnpmGlobalReady() ? 'pnpm' : 'npm'));
   }
-  return packageManagerCache;
+  return packageManagerCache.get(key) || 'npm';
 }
 
 function runCapture(cmd, args) {
@@ -154,6 +165,10 @@ export function detectInstallMode(pkgRoot, pm, globalRootOverride) {
   const abs = path.resolve(pkgRoot || '');
   if (!abs) return 'dev';
   if (abs.split(path.sep).includes('_npx')) return 'npx';
+  if (globalRootOverride === undefined) {
+    const inferred = inferGlobalPackageInstall(abs);
+    if (inferred) return 'global';
+  }
   const root =
     globalRootOverride === undefined
       ? resolveGlobalRoot(pm || resolvePackageManager())
@@ -412,7 +427,7 @@ export async function fetchLatestVersion(opts = {}) {
 /** 测试用：清掉版本缓存 */
 export function __resetUpdateCheckCache() {
   latestCache = null;
-  packageManagerCache = '';
+  packageManagerCache.clear();
   globalRootCache.clear();
   proxyCache.resolved = false;
   proxyCache.url = '';

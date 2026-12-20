@@ -111,7 +111,7 @@ export function lhUpdatePlugin() {
         if (method === 'GET') {
           const q = new URLSearchParams(req.url.split('?')[1] ?? '');
           const force = q.get('refresh') === '1';
-          const pm = resolvePackageManager();
+          const pm = resolvePackageManager(PKG_ROOT);
           const mode = detectInstallMode(PKG_ROOT, pm);
           const latest = await fetchLatestVersion({ force });
           return sendJson(res, 200, {
@@ -139,7 +139,7 @@ export function lhUpdatePlugin() {
             });
           }
 
-          const pm = resolvePackageManager();
+          const pm = resolvePackageManager(PKG_ROOT);
           const mode = detectInstallMode(PKG_ROOT, pm);
           if (mode === 'dev') {
             return sendJson(res, 409, {

@@ -18,13 +18,19 @@ import {
   detectInstallMode,
   getUpdateStatusPath,
   hasUpdate,
+  isPnpmGlobalReady,
   parseHttpJson,
   proxyEnv,
   readUpdateStatus,
+  resolvePackageManager,
   resolveProxyUrl,
   STATUS_STALE_MS,
   writeUpdateStatus,
 } from '../../builtin/session/update-check.mjs';
+import {
+  inferGlobalPackageInstall,
+  packageManagerCommand,
+} from '../../builtin/session/package-manager-process.mjs';
 
 const ORIGINAL_XDG = process.env.XDG_CONFIG_HOME;
 const tempHome = fs.mkdtempSync(path.join(os.tmpdir(), 'lantern-update-test-'));
@@ -112,6 +118,69 @@ describe('detectInstallMode', () => {
 
   it('解析不到全局根时按源码处理', () => {
     assert.equal(detectInstallMode('/project/node_modules/lantern-harness', 'npm', ''), 'dev');
+  });
+});
+
+describe('全局安装前缀识别', () => {
+  it('npm 位于独立 Node 前缀时不再依赖 PATH 里另一套 npm / pnpm', () => {
+    const prefix = path.join(tempHome, 'nvm-node');
+    const globalRoot = path.join(prefix, 'lib', 'node_modules');
+    const pkgRoot = path.join(globalRoot, 'lantern-harness');
+    const nodeCommand = path.join(
+      prefix,
+      'bin',
+      process.platform === 'win32' ? 'node.exe' : 'node',
+    );
+    const npmCli = path.join(prefix, 'lib', 'node_modules', 'npm', 'bin', 'npm-cli.js');
+    fs.mkdirSync(path.join(globalRoot, 'npm', 'bin'), { recursive: true });
+    fs.mkdirSync(path.dirname(nodeCommand), { recursive: true });
+    fs.writeFileSync(nodeCommand, '');
+    fs.writeFileSync(npmCli, '');
+    __resetUpdateCheckCache();
+
+    assert.deepEqual(inferGlobalPackageInstall(pkgRoot), {
+      pm: 'npm',
+      globalRoot,
+      prefix,
+    });
+    assert.equal(resolvePackageManager(pkgRoot), 'npm');
+    assert.equal(detectInstallMode(pkgRoot, 'npm'), 'global');
+    assert.deepEqual(
+      packageManagerCommand('npm', ['install', '-g', 'lantern-harness@0.2.52'], {
+        pkgRoot,
+      }),
+      {
+        command: nodeCommand,
+        args: [npmCli, 'install', '-g', 'lantern-harness@0.2.52'],
+        shell: false,
+      },
+    );
+  });
+
+  it('pnpm 全局目录按目录布局识别为 pnpm', () => {
+    const globalRoot = path.join(tempHome, 'Library', 'pnpm', 'global', '5', 'node_modules');
+    const pkgRoot = path.join(globalRoot, 'lantern-harness');
+    assert.deepEqual(inferGlobalPackageInstall(pkgRoot), {
+      pm: 'pnpm',
+      globalRoot,
+      prefix: '',
+    });
+    assert.equal(resolvePackageManager(pkgRoot), 'pnpm');
+    assert.equal(detectInstallMode(pkgRoot, 'pnpm'), 'global');
+  });
+
+  it('pnpm bin 空输出不能算全局安装可用', () => {
+    assert.equal(isPnpmGlobalReady({ status: 0, stdout: '   ', stderr: '' }), false);
+    assert.equal(
+      isPnpmGlobalReady({ status: 0, stdout: '/Users/me/Library/pnpm', stderr: '' }),
+      true,
+    );
+  });
+
+  it('普通项目的本地 node_modules 仍按源码 / 本地安装处理', () => {
+    const pkgRoot = path.join(tempHome, 'project', 'node_modules', 'lantern-harness');
+    assert.equal(inferGlobalPackageInstall(pkgRoot), null);
+    assert.equal(detectInstallMode(pkgRoot, 'npm'), 'dev');
   });
 });
 

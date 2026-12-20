@@ -93,7 +93,7 @@ function isNpxRun() {
 
 /** 优先 pnpm（可直接用于全局安装时）；否则回退 npm */
 function getPackageManager() {
-  return resolvePackageManager();
+  return resolvePackageManager(PKG_ROOT);
 }
 
 /** 全局安装 / 卸载 / 查询版本列表的 argv（pnpm 与 npm 子命令不同） */
@@ -118,6 +118,7 @@ function installGlobalCli() {
   console.log('正在安装全局命令 lantern');
   const r = runPackageManagerSync(pm, pmGlobalArgs(pm, 'install', PKG_NAME), {
     stdio: 'inherit',
+    pkgRoot: PKG_ROOT,
   });
   if (r.status !== 0) {
     console.error('');
@@ -655,6 +656,7 @@ function cmdList() {
   const pm = getPackageManager();
   const r = runPackageManagerSync(pm, pmGlobalArgs(pm, 'list', PKG_NAME), {
     encoding: 'utf8',
+    pkgRoot: PKG_ROOT,
   });
   if (r.status !== 0) {
     console.error(r.stderr || r.stdout || '无法查询版本列表');
@@ -706,6 +708,7 @@ function cmdUpdate(version) {
       // Windows 上 cwd 在包目录里会锁住要被替换的文件。
       cwd: detachedCwd(),
       env: { ...process.env, ...proxyEnv() },
+      pkgRoot: PKG_ROOT,
     });
   } finally {
     if (out !== null) fs.closeSync(out);
@@ -1084,6 +1087,7 @@ function cmdUninstall() {
   console.log(`正在卸载全局包 ${PKG_NAME}（数据空间与配置保留）…`);
   const r = runPackageManagerSync(pm, pmGlobalArgs(pm, 'uninstall', PKG_NAME), {
     stdio: 'inherit',
+    pkgRoot: PKG_ROOT,
   });
   process.exit(r.status === null ? 1 : r.status);
 }
