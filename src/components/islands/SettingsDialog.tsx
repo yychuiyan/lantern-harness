@@ -13,6 +13,7 @@ import { fetchUpdateInfo, startUpdate, type UpdateInfo } from '../../lib/update'
 import BuiltinPluginsSection from './BuiltinPluginsSection';
 import { showToast } from './Toast';
 import { fetchModels } from '../../lib/llm';
+import { discoverOllama, testOllamaConnection, type OllamaConnectionTest } from '../../lib/ollama';
 import { getCachedAppConfig } from '../../lib/app-config';
 import ConfirmDialog from './ConfirmDialog';
 import OverflowHint from './OverflowHint';
@@ -43,11 +44,13 @@ import {
   type BusySendBehavior,
   type GeneralPrefs,
   type ModelProvider,
+  type ModelProviderType,
   type SettingsTab,
   type ToolStepDetail,
 } from '../../lib/settings';
 
 type ModelsStatus = 'idle' | 'loading' | 'ok' | 'fail';
+type OllamaTestStatus = 'idle' | 'testing' | 'ok' | 'fail';
 
 function hostOf(url: string): string {
   try {
@@ -222,11 +225,15 @@ export default function SettingsDialog() {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [name, setName] = useState('');
   const [preset, setPreset] = useState('DeepSeek');
+  const [providerType, setProviderType] = useState<ModelProviderType>('openai-compatible');
   const [baseURL, setBaseURL] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [model, setModel] = useState('');
   const [modelOptions, setModelOptions] = useState<string[]>([]);
   const [modelsStatus, setModelsStatus] = useState<ModelsStatus>('idle');
+  const [ollamaTestStatus, setOllamaTestStatus] = useState<OllamaTestStatus>('idle');
+  const [ollamaTestResult, setOllamaTestResult] = useState<OllamaConnectionTest | null>(null);
+  const [ollamaTestError, setOllamaTestError] = useState('');
   const [contextWindowDraft, setContextWindowDraft] = useState('');
   const [supportsTools, setSupportsTools] = useState(true);
   const [supportsVision, setSupportsVision] = useState(false);
@@ -428,11 +435,15 @@ export default function SettingsDialog() {
       setEditingId(id);
       setName('DeepSeek');
       setPreset('DeepSeek');
+      setProviderType('openai-compatible');
       setBaseURL('https://api.deepseek.com/v1');
       setApiKey('');
       setModel('');
       setModelOptions([]);
       setModelsStatus('idle');
+      setOllamaTestStatus('idle');
+      setOllamaTestResult(null);
+      setOllamaTestError('');
       setContextWindowDraft('');
       setSupportsTools(true);
       setSupportsVision(false);
@@ -441,6 +452,8 @@ export default function SettingsDialog() {
     }
     setEditingId(p.id);
     setName(p.name);
+    const openedType = p.providerType === 'ollama' ? 'ollama' : 'openai-compatible';
+    setProviderType(openedType);
     setBaseURL(p.baseURL);
     const cachedKey =
       p.apiKey?.trim() || (p.id === getActiveProviderId() ? getCachedApiKey().trim() : '') || '';
@@ -448,12 +461,21 @@ export default function SettingsDialog() {
     setModel(p.model);
     setModelOptions(p.availableModels ?? []);
     setModelsStatus(p.availableModels?.length ? 'ok' : 'idle');
+    setOllamaTestStatus('idle');
+    setOllamaTestResult(null);
+    setOllamaTestError('');
     setContextWindowDraft(
       typeof p.contextWindow === 'number' && p.contextWindow > 0 ? String(p.contextWindow) : '',
     );
     setSupportsTools(p.supportsTools !== false);
     setSupportsVision(p.supportsVision === true);
-    setPreset(PROVIDER_PRESETS.find((x) => x.baseURL === p.baseURL)?.label ?? '自定义');
+    setPreset(
+      openedType === 'ollama'
+        ? 'Ollama（本地）'
+        : (PROVIDER_PRESETS.find(
+            (x) => x.providerType === 'openai-compatible' && x.baseURL === p.baseURL,
+          )?.label ?? '自定义'),
+    );
     setShowKey(false);
   }
 
@@ -501,18 +523,25 @@ export default function SettingsDialog() {
     if (!open || tab !== 'model' || !isEditing) return;
     const url = baseURL.trim();
     const key = apiKey.trim();
-    if (!url || !key) {
+    if (!url || (providerType !== 'ollama' && !key)) {
       setModelsStatus((prev) => (prev === 'ok' ? 'ok' : 'idle'));
       return;
     }
     setModelsStatus('loading');
     const seq = ++fetchSeq.current;
     const timer = setTimeout(() => {
-      fetchModels(url, key)
+      const discover =
+        providerType === 'ollama'
+          ? discoverOllama(url).then((result) => result.models.map((item) => item.name))
+          : fetchModels(url, key);
+      discover
         .then((ids) => {
           if (seq !== fetchSeq.current) return;
           setModelOptions(ids);
           setModelsStatus('ok');
+          if (providerType === 'ollama' && ids.length === 1) {
+            setModel((current) => current || ids[0]);
+          }
         })
         .catch(() => {
           if (seq !== fetchSeq.current) return;
@@ -520,16 +549,26 @@ export default function SettingsDialog() {
         });
     }, 800);
     return () => clearTimeout(timer);
-  }, [open, tab, isEditing, baseURL, apiKey]);
+  }, [open, tab, isEditing, baseURL, apiKey, providerType]);
 
   function applyPreset(label: string) {
     setPreset(label);
     const p = PROVIDER_PRESETS.find((x) => x.label === label);
     if (p) {
+      setProviderType(p.providerType);
       if (p.baseURL) setBaseURL(p.baseURL);
       if (!name.trim() || PROVIDER_PRESETS.some((x) => x.label === name)) setName(p.label);
+      if (p.providerType === 'ollama') {
+        setApiKey('');
+        setShowKey(false);
+      }
     }
     setModel('');
+    setModelOptions([]);
+    setModelsStatus('idle');
+    setOllamaTestStatus('idle');
+    setOllamaTestResult(null);
+    setOllamaTestError('');
   }
 
   function patchPrefs(patch: Partial<GeneralPrefs>) {
@@ -553,7 +592,41 @@ export default function SettingsDialog() {
     setFontSizeDraft(String(next.sessionFontSize));
   }
 
-  const canSave = Boolean(name.trim() && baseURL.trim() && apiKey.trim() && model.trim());
+  async function runOllamaTest() {
+    if (!baseURL.trim() || !model.trim() || ollamaTestStatus === 'testing') return;
+    setOllamaTestStatus('testing');
+    setOllamaTestResult(null);
+    setOllamaTestError('');
+    try {
+      const result = await testOllamaConnection({
+        baseURL: baseURL.trim(),
+        model: model.trim(),
+        timeoutMs: 30_000,
+      });
+      setOllamaTestResult(result);
+      setOllamaTestStatus('ok');
+      setSupportsTools(result.capabilities.tools);
+      setSupportsVision(result.capabilities.vision);
+      if (result.contextWindow && !contextWindowDraft.trim()) {
+        setContextWindowDraft(String(result.contextWindow));
+      }
+      showToast(
+        lang === 'en'
+          ? `Ollama ${result.version} connected (${result.generation.latencyMs ?? 0}ms)`
+          : `Ollama ${result.version} 连接成功（${result.generation.latencyMs ?? 0}ms）`,
+        'success',
+      );
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      setOllamaTestError(message);
+      setOllamaTestStatus('fail');
+      showToast(message, 'error');
+    }
+  }
+
+  const canSave = Boolean(
+    name.trim() && baseURL.trim() && model.trim() && (providerType === 'ollama' || apiKey.trim()),
+  );
   const hasModelOptions = modelOptions.length > 0;
 
   function onSaveProvider() {
@@ -568,8 +641,9 @@ export default function SettingsDialog() {
       {
         id: editingId,
         name: name.trim(),
+        providerType,
         baseURL: baseURL.trim(),
-        apiKey: apiKey.trim(),
+        apiKey: providerType === 'ollama' ? undefined : apiKey.trim(),
         model: model.trim(),
         availableModels: hasModelOptions ? modelOptions : undefined,
         contextWindow,
@@ -1091,42 +1165,54 @@ export default function SettingsDialog() {
                             type="text"
                             value={baseURL}
                             onChange={(e) => setBaseURL(e.target.value)}
-                            placeholder="https://api.deepseek.com/v1"
+                            placeholder={
+                              providerType === 'ollama'
+                                ? 'http://127.0.0.1:11434'
+                                : 'https://api.deepseek.com/v1'
+                            }
                             className={inputCls}
                           />
                         </div>
-                        <div>
-                          <label className="block text-xs font-medium text-stone-500 mb-1.5">
-                            {t('settings.apiKey', undefined, lang)}
-                          </label>
-                          <div className="relative">
-                            <input
-                              type={showKey ? 'text' : 'password'}
-                              value={apiKey}
-                              onChange={(e) => setApiKey(e.target.value)}
-                              placeholder="sk-..."
-                              className={`${inputCls} pr-14`}
-                            />
-                            <button
-                              type="button"
-                              onClick={() => setShowKey((v) => !v)}
-                              className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-stone-400 hover:text-stone-600 px-1.5 py-1"
-                            >
-                              {showKey
-                                ? lang === 'en'
-                                  ? 'Hide'
-                                  : '隐藏'
-                                : lang === 'en'
-                                  ? 'Show'
-                                  : '显示'}
-                            </button>
+                        {providerType === 'ollama' ? (
+                          <div className="rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2.5 text-xs leading-5 text-emerald-800">
+                            {lang === 'en'
+                              ? 'Native Ollama runs locally without an API Key. Only loopback hosts are allowed for discovery and connection testing.'
+                              : '原生 Ollama 在本机运行，无需 API Key。模型发现和连接测试只允许 localhost / 127.0.0.0/8 / ::1。'}
                           </div>
-                          {fileMode ? (
-                            <p className="mt-1.5 text-[11px] text-stone-400 leading-5">
-                              {t('settings.keyHint', undefined, lang)}
-                            </p>
-                          ) : null}
-                        </div>
+                        ) : (
+                          <div>
+                            <label className="block text-xs font-medium text-stone-500 mb-1.5">
+                              {t('settings.apiKey', undefined, lang)}
+                            </label>
+                            <div className="relative">
+                              <input
+                                type={showKey ? 'text' : 'password'}
+                                value={apiKey}
+                                onChange={(e) => setApiKey(e.target.value)}
+                                placeholder="sk-..."
+                                className={`${inputCls} pr-14`}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setShowKey((v) => !v)}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-[11px] text-stone-400 hover:text-stone-600 px-1.5 py-1"
+                              >
+                                {showKey
+                                  ? lang === 'en'
+                                    ? 'Hide'
+                                    : '隐藏'
+                                  : lang === 'en'
+                                    ? 'Show'
+                                    : '显示'}
+                              </button>
+                            </div>
+                            {fileMode ? (
+                              <p className="mt-1.5 text-[11px] text-stone-400 leading-5">
+                                {t('settings.keyHint', undefined, lang)}
+                              </p>
+                            ) : null}
+                          </div>
+                        )}
                         <div>
                           <div className="flex items-center justify-between mb-1.5">
                             <label className="text-xs font-medium text-stone-500">
@@ -1189,6 +1275,48 @@ export default function SettingsDialog() {
                             />
                           )}
                         </div>
+                        {providerType === 'ollama' ? (
+                          <div className="rounded-lg border border-stone-200 bg-stone-50 px-3 py-2.5">
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="min-w-0">
+                                <div className="text-xs font-medium text-stone-700">
+                                  {lang === 'en' ? 'Connection test' : '连接测试'}
+                                </div>
+                                <div className="mt-0.5 text-[11px] text-stone-400">
+                                  {lang === 'en'
+                                    ? 'Checks /api/version, /api/tags, /api/show and one short chat.'
+                                    : '检查版本、模型列表、模型能力，并执行一次最小生成。'}
+                                </div>
+                              </div>
+                              <button
+                                type="button"
+                                disabled={
+                                  !baseURL.trim() || !model.trim() || ollamaTestStatus === 'testing'
+                                }
+                                onClick={() => void runOllamaTest()}
+                                className="h-8 px-3 shrink-0 text-xs font-medium text-[#3565c7] bg-white border border-[#b9cdf7] rounded-lg hover:bg-[#edf3fe] disabled:opacity-40 disabled:cursor-not-allowed"
+                              >
+                                {ollamaTestStatus === 'testing'
+                                  ? lang === 'en'
+                                    ? 'Testing…'
+                                    : '测试中…'
+                                  : lang === 'en'
+                                    ? 'Test connection'
+                                    : '测试连接'}
+                              </button>
+                            </div>
+                            {ollamaTestStatus === 'ok' && ollamaTestResult ? (
+                              <p className="mt-2 text-[11px] text-emerald-700">
+                                {lang === 'en'
+                                  ? `Ollama ${ollamaTestResult.version} · ${ollamaTestResult.model} · ${ollamaTestResult.generation.latencyMs ?? 0}ms · tools ${ollamaTestResult.capabilities.tools ? 'yes' : 'no'}`
+                                  : `Ollama ${ollamaTestResult.version} · ${ollamaTestResult.model} · ${ollamaTestResult.generation.latencyMs ?? 0}ms · 工具调用${ollamaTestResult.capabilities.tools ? '支持' : '不支持'}`}
+                              </p>
+                            ) : null}
+                            {ollamaTestStatus === 'fail' ? (
+                              <p className="mt-2 text-[11px] text-red-600">{ollamaTestError}</p>
+                            ) : null}
+                          </div>
+                        ) : null}
                         <div>
                           <label className="block text-xs font-medium text-stone-500 mb-1.5">
                             {t('settings.contextWindow', undefined, lang)}
@@ -1274,7 +1402,9 @@ export default function SettingsDialog() {
                       <div className="mt-5 space-y-2.5">
                         {providers.map((p) => {
                           const ready = Boolean(
-                            p.apiKey?.trim() && p.baseURL.trim() && p.model.trim(),
+                            p.baseURL.trim() &&
+                            p.model.trim() &&
+                            (p.providerType === 'ollama' || p.apiKey?.trim()),
                           );
                           const isActive = p.id === activeId;
                           return (
@@ -1299,6 +1429,11 @@ export default function SettingsDialog() {
                                 <span className="text-sm font-medium text-stone-800 truncate">
                                   {p.name}
                                 </span>
+                                {p.providerType === 'ollama' ? (
+                                  <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700">
+                                    {lang === 'en' ? 'Local · no key' : '本地 · 无 Key'}
+                                  </span>
+                                ) : null}
                                 {ready ? (
                                   <span className="w-1.5 h-1.5 rounded-full shrink-0 bg-emerald-500" />
                                 ) : null}

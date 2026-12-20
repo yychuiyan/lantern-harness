@@ -32,6 +32,11 @@ import { queueTaskJobEvents, queueTaskToJob } from '../builtin/jobs/queue-task-a
 import { buildJobRunBundle, jobEvidenceResources } from '../builtin/jobs/evidence-resources.mjs';
 import { INTERACTIVE_ACTION_NAMES } from '../lh-plugins/uiauto-explorer/actions.mjs';
 import { startLocalServer } from './server.mjs';
+import {
+  normalizeModelProviderType,
+  ollamaOpenAIBaseURL,
+  OLLAMA_PROVIDER_TYPE,
+} from '../builtin/model/ollama.mjs';
 
 const API_PREFIX = '/__tb_';
 const DOC_API = `${API_PREFIX}requirements`;
@@ -424,16 +429,29 @@ async function loadBusinessModelSettings(apiBase) {
   const providers = Array.isArray(modelConfig.providers) ? modelConfig.providers : [];
   const provider =
     providers.find((item) => item.id === modelConfig.activeId) || providers[0] || modelConfig;
+  const providerType = normalizeModelProviderType(provider.providerType);
+  const rawBaseURL = String(provider.baseURL || '').trim();
   const settings = {
-    baseURL: String(provider.baseURL || '').trim(),
+    baseURL:
+      providerType === OLLAMA_PROVIDER_TYPE
+        ? ollamaOpenAIBaseURL(rawBaseURL || undefined)
+        : rawBaseURL,
     model: String(provider.model || '').trim(),
-    apiKey: String(data.apiKey || provider.apiKey || '').trim(),
+    apiKey:
+      providerType === OLLAMA_PROVIDER_TYPE
+        ? ''
+        : String(data.apiKey || provider.apiKey || '').trim(),
+    providerType,
     ...(modelConfig.reasoningEffort
       ? { reasoningEffort: String(modelConfig.reasoningEffort) }
       : {}),
   };
-  if (!settings.baseURL || !settings.model || !settings.apiKey) {
-    throw new BridgeError('请先在 Lantern 设置中配置可用的模型与 API Key', 400);
+  if (
+    !settings.baseURL ||
+    !settings.model ||
+    (settings.providerType !== OLLAMA_PROVIDER_TYPE && !settings.apiKey)
+  ) {
+    throw new BridgeError('请先在 Lantern 设置中配置可用的模型提供商', 400);
   }
   return settings;
 }
@@ -999,6 +1017,23 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
       annotations: { readOnlyHint: true },
     },
     protectedTool(async () => toolResult(mcpCapabilityManifest({ version }))),
+  );
+
+  server.registerTool(
+    'lantern_model_status',
+    {
+      title: '读取模型能力与本地健康状态',
+      description:
+        '返回当前全局模型提供商的脱敏能力、提供商类型、主机、配置状态和健康检查；Ollama 会只读探测版本与已安装模型，不返回 API Key、Cookie、密码或原始私有配置。',
+      inputSchema: {
+        probe: z.boolean().optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ probe }) => {
+      const query = probe === false ? '?probe=0' : '';
+      return toolResult(await apiRequest(apiBase, `${CONFIG_API}/model-status${query}`));
+    }),
   );
 
   server.registerTool(

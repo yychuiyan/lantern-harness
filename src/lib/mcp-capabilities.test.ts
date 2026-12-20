@@ -74,6 +74,7 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.features.accessibilityAudit, true);
     assert.equal(manifest.features.browserMatrix, true);
     assert.equal(manifest.features.platformAdapters, true);
+    assert.equal(manifest.features.localModels, true);
     assert.equal(manifest.contracts.automation.version, 1);
     assert.equal(manifest.contracts.observation.version, 1);
     assert.equal(manifest.contracts.artifact.version, 1);
@@ -97,6 +98,9 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.contracts.platform.version, 1);
     assert.ok(manifest.contracts.platform.families.includes('native-app'));
     assert.equal(manifest.contracts.platform.executionWriteEnabled, false);
+    assert.equal(manifest.contracts.model.version, 1);
+    assert.ok(manifest.contracts.model.providerTypes.includes('ollama'));
+    assert.equal(manifest.contracts.model.loopbackOnly, true);
     assert.equal(manifest.contracts.job.version, 1);
     assert.equal(manifest.contracts.queue.version, 1);
     assert.ok(manifest.contracts.queue.states.includes('cancelling'));

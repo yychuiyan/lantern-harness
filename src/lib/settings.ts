@@ -18,11 +18,13 @@ import {
 
 /** 思考强度（DeepSeek reasoning_effort；缺省与 API 默认一致为 high） */
 export type ReasoningEffort = 'low' | 'high' | 'max';
+export type ModelProviderType = 'openai-compatible' | 'ollama';
 
 export interface LLMSettings {
   baseURL: string;
   apiKey: string;
   model: string;
+  providerType?: ModelProviderType;
   reasoningEffort?: ReasoningEffort;
   availableModels?: string[];
 }
@@ -31,6 +33,7 @@ export interface LLMSettings {
 export interface ModelProvider {
   id: string;
   name: string;
+  providerType?: ModelProviderType;
   baseURL: string;
   apiKey?: string;
   model: string;
@@ -65,19 +68,37 @@ export function getActiveModelCaps(): ModelCaps {
 
 export interface ProviderPreset {
   label: string;
+  providerType: ModelProviderType;
   baseURL: string;
   model: string;
 }
 
 export const PROVIDER_PRESETS: ProviderPreset[] = [
-  { label: 'DeepSeek', baseURL: 'https://api.deepseek.com/v1', model: '' },
+  {
+    label: 'DeepSeek',
+    providerType: 'openai-compatible',
+    baseURL: 'https://api.deepseek.com/v1',
+    model: '',
+  },
   {
     label: '通义千问',
+    providerType: 'openai-compatible',
     baseURL: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
     model: 'qwen-plus',
   },
-  { label: 'OpenAI', baseURL: 'https://api.openai.com/v1', model: 'gpt-4o-mini' },
-  { label: '自定义', baseURL: '', model: '' },
+  {
+    label: 'OpenAI',
+    providerType: 'openai-compatible',
+    baseURL: 'https://api.openai.com/v1',
+    model: 'gpt-4o-mini',
+  },
+  {
+    label: 'Ollama（本地）',
+    providerType: 'ollama',
+    baseURL: 'http://127.0.0.1:11434',
+    model: '',
+  },
+  { label: '自定义', providerType: 'openai-compatible', baseURL: '', model: '' },
 ];
 
 const CHANGED_EVENT = 'tw-settings-changed';
@@ -106,6 +127,7 @@ export function saveSettings(s: LLMSettings): void {
     providers.push({
       id,
       name: '默认',
+      providerType: s.providerType || 'openai-compatible',
       baseURL: s.baseURL.trim(),
       apiKey: s.apiKey.trim() || undefined,
       model: s.model.trim(),
@@ -115,6 +137,7 @@ export function saveSettings(s: LLMSettings): void {
   } else {
     providers[idx] = {
       ...providers[idx],
+      providerType: s.providerType || providers[idx].providerType || 'openai-compatible',
       baseURL: s.baseURL.trim(),
       apiKey: s.apiKey.trim() || undefined,
       model: s.model.trim(),

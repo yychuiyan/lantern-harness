@@ -42,6 +42,10 @@ export interface ToolDef {
   };
 }
 
+function bearerHeaders(apiKey: string): Record<string, string> {
+  return apiKey.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : {};
+}
+
 async function friendlyError(res: Response): Promise<Error> {
   const body = (await res.text().catch(() => '')).slice(0, 400);
   if (res.status === 401) return new Error('API Key 无效或已过期（401），请检查模型设置');
@@ -63,7 +67,7 @@ export async function fetchModels(baseURL: string, apiKey: string): Promise<stri
   const url = `${baseURL.replace(/\/+$/, '')}/models`;
   // 10 秒超时：防止网络挂起导致界面永远停在「识别中」
   const res = await fetch(url, {
-    headers: { Authorization: `Bearer ${apiKey}` },
+    headers: bearerHeaders(apiKey),
     signal: AbortSignal.timeout(10_000),
   });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
@@ -178,7 +182,7 @@ export async function* streamChat(
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${settings.apiKey}`,
+            ...bearerHeaders(settings.apiKey),
           },
           body: JSON.stringify(body),
           signal,
@@ -599,7 +603,7 @@ async function completeOnce(
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${settings.apiKey}`,
+            ...bearerHeaders(settings.apiKey),
           },
           body: JSON.stringify(body),
           signal,

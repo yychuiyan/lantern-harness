@@ -1434,6 +1434,7 @@ test('业务地图 MCP 支持读取、CRUD 与 AI 会话控制', async () => {
     baseURL: 'https://model.example/v1',
     model: 'test-model',
     apiKey: 'test-secret-key',
+    providerType: 'openai-compatible',
     reasoningEffort: 'high',
   });
   assert.doesNotMatch(JSON.stringify(sent.content), /test-secret-key/);

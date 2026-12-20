@@ -670,7 +670,7 @@ async function callModel(settings, messages, signal) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${settings.apiKey}`,
+      ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}` } : {}),
     },
     body: JSON.stringify({
       model: settings.model,
@@ -1586,7 +1586,11 @@ function startRunInternal(root, raw, executionPolicy = {}) {
         statusCode: 409,
       });
     const settings = resolveModelForSpace(root);
-    if (!settings.baseURL || !settings.apiKey || !settings.model) {
+    if (
+      !settings.baseURL ||
+      !settings.model ||
+      (settings.providerType !== 'ollama' && !settings.apiKey)
+    ) {
       throw Object.assign(new Error('请先在模型设置中配置可用模型'), { statusCode: 400 });
     }
     const skill = skillText(root);
@@ -1655,7 +1659,11 @@ export function startGoalRun(root, raw) {
     throw Object.assign(new Error('登录态文件不存在'), { statusCode: 400 });
   }
   const settings = resolveModelForSpace(root);
-  if (!settings.baseURL || !settings.apiKey || !settings.model) {
+  if (
+    !settings.baseURL ||
+    !settings.model ||
+    (settings.providerType !== 'ollama' && !settings.apiKey)
+  ) {
     throw Object.assign(new Error('请先在模型设置中配置可用模型'), { statusCode: 400 });
   }
   const acceptanceCriteria = (
@@ -1858,7 +1866,11 @@ export function resumeRun(root, runId, raw = {}) {
     throw Object.assign(new Error('该任务没有可用检查点，请重新执行'), { statusCode: 409 });
   }
   const settings = resolveModelForSpace(root);
-  if (!settings.baseURL || !settings.apiKey || !settings.model) {
+  if (
+    !settings.baseURL ||
+    !settings.model ||
+    (settings.providerType !== 'ollama' && !settings.apiKey)
+  ) {
     throw Object.assign(new Error('请先在模型设置中配置可用模型'), { statusCode: 400 });
   }
   const controller = new AbortController();

@@ -519,7 +519,7 @@ async function callModel(settings, messages, signal) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${settings.apiKey}`,
+      ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}` } : {}),
     },
     body: JSON.stringify({
       model: settings.model,
@@ -1454,7 +1454,11 @@ export function createBusinessAssistantService({
         { statusCode: 400 },
       );
     }
-    if (!settings?.baseURL || !settings?.apiKey || !settings?.model)
+    if (
+      !settings?.baseURL ||
+      !settings?.model ||
+      (settings.providerType !== 'ollama' && !settings?.apiKey)
+    )
       throw Object.assign(new Error('请先在模型设置中配置可用模型'), { statusCode: 400 });
     const session = load(root, system);
     if (phase === 'flow' && !session.directoryApplied && !system.functions.length)

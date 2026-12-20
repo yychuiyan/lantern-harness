@@ -49,7 +49,9 @@ export default function TestReportReviewDrawer({
   const [notice, setNotice] = useState('');
   const abortRef = useRef<AbortController | null>(null);
 
-  const modelReady = Boolean(settings?.baseURL && settings.apiKey && settings.model);
+  const modelReady = Boolean(
+    settings?.baseURL && settings.model && (settings.providerType === 'ollama' || settings.apiKey),
+  );
 
   useEffect(() => {
     void hydrateAppConfig()

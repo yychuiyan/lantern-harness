@@ -5,6 +5,7 @@ import {
 import { accessibilityContractSummary } from '../../lh-plugins/uiauto-explorer/accessibility.mjs';
 import { matrixContractSummary } from '../../lh-plugins/uiauto-explorer/matrix.mjs';
 import { platformAdapterContractSummary } from '../../lh-plugins/uiauto-explorer/platform-adapters.mjs';
+import { ollamaContractSummary } from '../model/ollama.mjs';
 import { automationContractSummary } from '../../lh-plugins/uiauto-explorer/contracts.mjs';
 import {
   OBSERVATION_KIND,
@@ -158,6 +159,7 @@ export function mcpCapabilityManifest(options = {}) {
       accessibilityAudit: true,
       browserMatrix: true,
       platformAdapters: true,
+      localModels: true,
     },
     contracts: {
       automation: automationContractSummary(),
@@ -173,6 +175,7 @@ export function mcpCapabilityManifest(options = {}) {
       accessibility: accessibilityContractSummary(),
       matrix: matrixContractSummary(),
       platform: platformAdapterContractSummary(),
+      model: ollamaContractSummary(),
       job: jobContractSummary(),
       queue: queueContractSummary(),
       evidence: {

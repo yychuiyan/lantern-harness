@@ -263,7 +263,7 @@ const ZH = {
   'settings.step.standard': '标准',
   'settings.step.detailed': '详细',
   'settings.step.full': '完全展开',
-  'settings.modelIntro': '填入各提供商的 API 密钥即可使用其模型。',
+  'settings.modelIntro': '远程提供商填写 API 密钥；本机 Ollama 无需密钥，可发现并测试本地模型。',
   'settings.edit': '编辑',
   'settings.delete': '删除',
   'settings.addProvider': '+ 添加模型提供商',
@@ -577,7 +577,8 @@ const EN: Record<MsgKey, string> = {
   'settings.step.standard': 'Standard',
   'settings.step.detailed': 'Detailed',
   'settings.step.full': 'Full',
-  'settings.modelIntro': 'Add each provider’s API key to use its models.',
+  'settings.modelIntro':
+    'Remote providers use an API key; local Ollama needs no key and can discover and test local models.',
   'settings.edit': 'Edit',
   'settings.delete': 'Delete',
   'settings.addProvider': '+ Add model provider',

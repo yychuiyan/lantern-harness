@@ -1,5 +1,22 @@
 # 版本日志
 
+## [0.2.42] - 2026-12-20
+
+为 Lantern 增加原生 Ollama 本地模型能力：本机服务无需 API Key，即可发现模型、检查版本与健康状态并执行最小连接测试，同时通过 MCP 向 Codex 等客户端提供脱敏后的模型能力摘要。
+
+### 新增
+
+- **原生 Ollama 提供商**：模型设置新增「Ollama（本地）」预设，默认连接 `http://127.0.0.1:11434` 且无需 API Key；聊天继续复用 OpenAI-compatible `/v1/chat/completions`。
+- **服务端模型发现与测试**：新增 `GET /__tb_config/ollama/discover`、`POST /__tb_config/ollama/test` 和 `GET /__tb_config/model-status`；连接测试检查版本、模型列表、模型能力，并执行一条最小生成。
+- **脱敏模型状态 MCP**：新增 `lantern_model_status`，返回提供商类型、模型、脱敏主机、配置状态、能力与 Ollama 健康摘要，不返回 API Key、Cookie、密码或原始私有配置。
+- **能力发现契约**：`lantern_capabilities` 报告 `features.localModels=true` 和版本化 `contracts.model`，客户端可读取 loopback 边界、原生端点与聊天协议。
+
+### 优化
+
+- **设置页本地模型体验**：Ollama 提供商显示「本地 · 无 Key」；自动发现已安装模型，连接测试展示版本、模型、延迟与工具 / 视觉能力，并可在缺失时填回上下文窗口和模型能力。
+- **全链路空 Key 支持**：工作台对话、Headless、服务端会话、业务地图、用例自动化评估、用例执行和空间规则生成均接受 Ollama 空 Key，并统一使用 `/v1` 地址且不发送 `Authorization`。
+- **本地探测安全边界**：原生 Ollama 探测只允许 `localhost`、`127.0.0.0/8` 和 `::1`，禁止 URL 凭据与重定向；远程 Ollama 或设备云继续使用 OpenAI-compatible 配置。
+
 ## [0.2.41] - 2026-12-20
 
 为跨平台 UI 自动化冻结版本化适配器 Manifest 与真实能力矩阵，明确区分浏览器、移动 Web 模拟、原生 App 和小程序，避免未实现平台被误报为可用或被包装成浏览器能力。

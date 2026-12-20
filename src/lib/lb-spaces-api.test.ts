@@ -5,6 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -392,6 +393,127 @@ describe('GET/PUT /__tb_config 模型全局', () => {
     assert.equal(stale.status, 409);
     assert.match(String(stale.data.error), /数据空间已切换/);
     assert.equal(fs.readFileSync(targetPath, 'utf8'), before, '目标空间配置不应被旧请求改写');
+  });
+
+  it('保存无 Key Ollama，并提供发现、连接测试和脱敏模型状态', async () => {
+    const original = await getJson('/__tb_config');
+    const fake = http.createServer((request, response) => {
+      response.setHeader('Content-Type', 'application/json; charset=utf-8');
+      if (request.url === '/api/version') {
+        response.end(JSON.stringify({ version: '0.12.3' }));
+        return;
+      }
+      if (request.url === '/api/tags') {
+        response.end(
+          JSON.stringify({
+            models: [
+              {
+                name: 'qwen3:8b',
+                digest: 'abcdef1234567890',
+                size: 5_000_000_000,
+                modified_at: '2026-12-20T00:00:00Z',
+                details: { family: 'qwen3', parameter_size: '8B' },
+              },
+            ],
+          }),
+        );
+        return;
+      }
+      if (request.url === '/api/show') {
+        response.end(
+          JSON.stringify({
+            capabilities: ['completion', 'tools', 'vision'],
+            model_info: { 'qwen3.context_length': 32768 },
+          }),
+        );
+        return;
+      }
+      if (request.url === '/api/chat') {
+        response.end(JSON.stringify({ message: { content: 'OK' } }));
+        return;
+      }
+      response.statusCode = 404;
+      response.end(JSON.stringify({ error: 'not found' }));
+    });
+    await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', resolve));
+    const address = fake.address();
+    if (!address || typeof address === 'string') throw new Error('Ollama mock 没有端口');
+    const ollamaBase = `http://127.0.0.1:${address.port}`;
+    try {
+      const cfg = original.config as Record<string, unknown>;
+      const saved = await putJson('/__tb_config', {
+        configTarget: original.configTarget,
+        config: {
+          ...cfg,
+          model: {
+            activeId: 'p_ollama',
+            reasoningEffort: 'high',
+            providers: [
+              {
+                id: 'p_ollama',
+                name: 'Ollama 本地',
+                providerType: 'ollama',
+                baseURL: ollamaBase,
+                model: 'qwen3:8b',
+                contextWindow: 32768,
+                supportsTools: true,
+                supportsVision: false,
+              },
+            ],
+          },
+        },
+      });
+      assert.equal(saved.status, 200, JSON.stringify(saved.data));
+      assert.equal(saved.data.apiKey, '');
+      const provider = (
+        saved.data.config as {
+          model: { providers: Array<{ providerType: string; baseURL: string }> };
+        }
+      ).model.providers[0];
+      assert.equal(provider.providerType, 'ollama');
+      assert.equal(provider.baseURL, ollamaBase);
+
+      const discovered = await getJson(
+        `/__tb_config/ollama/discover?baseURL=${encodeURIComponent(ollamaBase)}`,
+      );
+      assert.equal(discovered.ok, true);
+      assert.equal(discovered.status, 'ready');
+      assert.equal((discovered.models as Array<{ name: string }>)[0].name, 'qwen3:8b');
+
+      const tested = await postJson('/__tb_config/ollama/test', {
+        baseURL: ollamaBase,
+        model: 'qwen3:8b',
+        timeoutMs: 10000,
+      });
+      assert.equal(tested.status, 200, JSON.stringify(tested.data));
+      assert.equal(tested.data.ok, true);
+      assert.equal((tested.data.capabilities as { tools: boolean }).tools, true);
+      assert.equal(tested.data.contextWindow, 32768);
+      assert.equal((tested.data.generation as { response: string }).response, 'OK');
+
+      const status = await getJson('/__tb_config/model-status?probe=1');
+      assert.equal(status.secretsReturned, false);
+      assert.equal((status.active as { providerType: string }).providerType, 'ollama');
+      assert.equal((status.health as { status: string }).status, 'ready');
+      assert.equal((status.health as { version: string }).version, '0.12.3');
+      const serialized = JSON.stringify(status);
+      assert.equal(serialized.includes('apiKey'), false);
+      assert.equal(serialized.includes('password'), false);
+
+      const blocked = await postJson('/__tb_config/ollama/test', {
+        baseURL: 'https://remote.example:11434',
+        model: 'qwen3:8b',
+      });
+      assert.equal(blocked.status, 400);
+      assert.equal(blocked.data.code, 'OLLAMA_LOOPBACK_REQUIRED');
+    } finally {
+      await new Promise<void>((resolve) => fake.close(() => resolve()));
+      const latest = await getJson('/__tb_config');
+      await putJson('/__tb_config', {
+        configTarget: latest.configTarget,
+        config: original.config,
+      });
+    }
   });
 });
 

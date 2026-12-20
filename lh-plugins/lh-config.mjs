@@ -28,6 +28,15 @@ import {
 import { getGlobalModelsPath } from '../cli/user-config.mjs';
 import { ensureContentDirs } from '../cli/data-root.mjs';
 import { listStorageDomains } from './storage-domain.mjs';
+import {
+  discoverOllama,
+  normalizeModelProviderType,
+  OLLAMA_CONTRACT_VERSION,
+  OLLAMA_PROVIDER_TYPE,
+  ollamaOpenAIBaseURL,
+  redactedBaseURL,
+  testOllamaConnection,
+} from '../builtin/model/ollama.mjs';
 
 const PREFIX = '/__tb_config';
 const SESS_PREFIX = '/__tb_sessions';
@@ -246,16 +255,112 @@ function readApiKey(root, localConfig) {
   return '';
 }
 
+function activeModelProvider(model) {
+  const providers = Array.isArray(model?.providers) ? model.providers : [];
+  return providers.find((item) => item?.id === model?.activeId) || providers[0] || null;
+}
+
+function providerType(provider) {
+  return normalizeModelProviderType(provider?.providerType);
+}
+
 export function resolveModelForSpace(root) {
   const model = resolveGlobalModel(root);
   const config = { ...ensureLocalConfig(root), model };
   const providers = Array.isArray(model.providers) ? model.providers : [];
   const provider = providers.find((item) => item.id === model.activeId) || providers[0] || model;
+  const type = providerType(provider);
+  const rawBaseURL = String(provider?.baseURL || '').trim();
   return {
-    baseURL: String(provider?.baseURL || '').trim(),
+    baseURL:
+      type === OLLAMA_PROVIDER_TYPE ? ollamaOpenAIBaseURL(rawBaseURL || undefined) : rawBaseURL,
     model: String(provider?.model || '').trim(),
-    apiKey: readApiKey(root, config),
+    apiKey: type === OLLAMA_PROVIDER_TYPE ? '' : readApiKey(root, config),
     reasoningEffort: String(model.reasoningEffort || '').trim(),
+    providerType: type,
+  };
+}
+
+function configResponseApiKey(root, config) {
+  const active = activeModelProvider(config?.model);
+  return providerType(active) === OLLAMA_PROVIDER_TYPE ? '' : readApiKey(root, config);
+}
+
+async function buildModelStatus(root, options = {}) {
+  const model = resolveGlobalModel(root);
+  const active = activeModelProvider(model);
+  const envKey = String(loadDotEnv(root).TW_API_KEY ?? process.env.TW_API_KEY ?? '').trim();
+  const providers = (Array.isArray(model.providers) ? model.providers : []).map((provider) => {
+    const type = providerType(provider);
+    return {
+      id: String(provider.id || ''),
+      name: String(provider.name || ''),
+      providerType: type,
+      model: String(provider.model || ''),
+      host: redactedBaseURL(provider.baseURL),
+      configured:
+        Boolean(String(provider.baseURL || '').trim() && String(provider.model || '').trim()) &&
+        (type === OLLAMA_PROVIDER_TYPE || Boolean(provider.apiKey || envKey)),
+      credentialRequired: type !== OLLAMA_PROVIDER_TYPE,
+      credentialConfigured: Boolean(provider.apiKey || envKey),
+      capabilities: {
+        contextWindow:
+          Number.isFinite(Number(provider.contextWindow)) && Number(provider.contextWindow) > 0
+            ? Math.trunc(Number(provider.contextWindow))
+            : null,
+        supportsTools: provider.supportsTools !== false,
+        supportsVision: provider.supportsVision === true,
+        source: 'declared',
+      },
+    };
+  });
+  const activeView = active
+    ? providers.find((item) => item.id === active.id) || providers[0] || null
+    : null;
+  let health = {
+    status: active ? 'configured' : 'not_configured',
+    checked: false,
+    detail: active ? '非 Ollama 提供商未发起模型请求' : '尚未配置模型提供商',
+  };
+  if (active && providerType(active) === OLLAMA_PROVIDER_TYPE && options.probe !== false) {
+    try {
+      const discovered = await discoverOllama(active.baseURL, { timeoutMs: 4000 });
+      const selectedAvailable = discovered.models.some((item) => item.name === active.model);
+      health = {
+        status: selectedAvailable
+          ? 'ready'
+          : discovered.models.length
+            ? 'model_unavailable'
+            : 'no_models',
+        checked: true,
+        version: discovered.version,
+        modelCount: discovered.modelCount,
+        selectedAvailable,
+        models: discovered.models.map((item) => item.name).slice(0, 100),
+        detail: selectedAvailable
+          ? 'Ollama 服务与所选模型可用'
+          : discovered.models.length
+            ? 'Ollama 服务可用，但所选模型未安装'
+            : 'Ollama 服务可用，但没有已安装模型',
+      };
+    } catch (error) {
+      health = {
+        status: 'unavailable',
+        checked: true,
+        code: error?.code || 'OLLAMA_UNAVAILABLE',
+        detail: error instanceof Error ? error.message : String(error),
+      };
+    }
+  }
+  return {
+    contractVersion: OLLAMA_CONTRACT_VERSION,
+    checkedAt: new Date().toISOString(),
+    activeProviderId: String(model.activeId || activeView?.id || ''),
+    active: activeView,
+    providers,
+    providerCount: providers.length,
+    health,
+    secretsReturned: false,
   };
 }
 
@@ -295,6 +400,47 @@ export function lhConfigPlugin() {
             return sendJson(res, 200, { ok: true, mode: 'file' });
           }
 
+          if (url === `${PREFIX}/ollama/discover` && req.method === 'GET') {
+            const requestUrl = new URL(req.url || '', 'http://local');
+            try {
+              const result = await discoverOllama(
+                requestUrl.searchParams.get('baseURL') || undefined,
+              );
+              return sendJson(res, 200, { ok: true, ...result });
+            } catch (error) {
+              return sendJson(res, Number(error?.statusCode) || 400, {
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+                code: error?.code || 'OLLAMA_DISCOVER_FAILED',
+              });
+            }
+          }
+
+          if (url === `${PREFIX}/ollama/test` && req.method === 'POST') {
+            const body = JSON.parse((await readBody(req)) || '{}');
+            try {
+              const result = await testOllamaConnection(body);
+              return sendJson(res, 200, { ok: true, ...result });
+            } catch (error) {
+              return sendJson(res, Number(error?.statusCode) || 400, {
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+                code: error?.code || 'OLLAMA_TEST_FAILED',
+              });
+            }
+          }
+
+          if (url === `${PREFIX}/model-status` && req.method === 'GET') {
+            const requestUrl = new URL(req.url || '', 'http://local');
+            return sendJson(
+              res,
+              200,
+              await buildModelStatus(root, {
+                probe: requestUrl.searchParams.get('probe') !== '0',
+              }),
+            );
+          }
+
           if (url === `${PREFIX}/storage-domains` && req.method === 'GET') {
             return sendJson(res, 200, {
               ok: true,
@@ -321,7 +467,7 @@ export function lhConfigPlugin() {
               ok: true,
               config,
               configTarget: root,
-              apiKey: readApiKey(root, config),
+              apiKey: configResponseApiKey(root, config),
               paths: {
                 defaults: defaultsPath(root),
                 local: localConfigPath(root),
@@ -362,7 +508,7 @@ export function lhConfigPlugin() {
             return sendJson(res, 200, {
               ok: true,
               config,
-              apiKey: readApiKey(root, config),
+              apiKey: configResponseApiKey(root, config),
             });
           }
 

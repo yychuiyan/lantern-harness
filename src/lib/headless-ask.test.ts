@@ -52,4 +52,28 @@ describe('headless settings', () => {
     assert.equal(s.baseURL, 'https://api.example.com/v1');
     assert.equal(s.apiKey, 'sk-test');
   });
+
+  it('loadHeadlessSettings accepts Ollama without a key and uses the /v1 chat base', () => {
+    const modelsDir = path.join(home, 'lantern-harness');
+    fs.writeFileSync(
+      path.join(modelsDir, 'models.json'),
+      JSON.stringify({
+        activeId: 'p_ollama',
+        providers: [
+          {
+            id: 'p_ollama',
+            name: 'Ollama',
+            providerType: 'ollama',
+            baseURL: 'http://127.0.0.1:11434',
+            model: 'qwen3:8b',
+          },
+        ],
+      }),
+    );
+    const s = loadHeadlessSettings(tmp);
+    assert.equal(s.model, 'qwen3:8b');
+    assert.equal(s.providerType, 'ollama');
+    assert.equal(s.baseURL, 'http://127.0.0.1:11434/v1');
+    assert.equal(s.apiKey, '');
+  });
 });

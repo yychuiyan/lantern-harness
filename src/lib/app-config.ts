@@ -33,6 +33,7 @@ import {
   type NavEntryId,
 } from './nav-menu';
 import { spaceScopedKey } from './space-scope';
+import { ollamaChatBaseURL } from './ollama';
 
 export interface ModelConfigBlock {
   activeId: string;
@@ -106,6 +107,7 @@ function normalizeProvider(raw: Partial<ModelProvider> | null | undefined): Mode
   return {
     id,
     name,
+    providerType: raw.providerType === 'ollama' ? 'ollama' : 'openai-compatible',
     baseURL,
     model,
     apiKey: typeof raw.apiKey === 'string' && raw.apiKey.trim() ? raw.apiKey.trim() : undefined,
@@ -126,6 +128,7 @@ function migrateFlatModel(model: Record<string, unknown>): ModelProvider[] {
     {
       id: uid(),
       name: '默认',
+      providerType: 'openai-compatible',
       baseURL: baseURL || 'https://api.deepseek.com/v1',
       model: mid,
       apiKey:
@@ -528,9 +531,21 @@ export function settingsFromCache(): LLMSettings | null {
   if (!cfg) return null;
   const p = activeProvider(cfg);
   if (!p?.baseURL?.trim() || !p.model?.trim()) return null;
+  const providerType = p.providerType === 'ollama' ? 'ollama' : 'openai-compatible';
+  if (providerType === 'ollama') {
+    return {
+      providerType,
+      baseURL: ollamaChatBaseURL(p.baseURL),
+      apiKey: '',
+      model: p.model.trim(),
+      reasoningEffort: cfg.model.reasoningEffort,
+      availableModels: p.availableModels,
+    };
+  }
   const key = (p.apiKey || apiKeyCache).trim();
   if (!key) return null;
   return {
+    providerType,
     baseURL: p.baseURL.trim(),
     apiKey: key,
     model: p.model.trim(),

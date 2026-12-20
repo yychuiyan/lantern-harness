@@ -185,7 +185,10 @@ export async function modelExtract(settings, messages, signal) {
   if (!['http:', 'https:'].includes(url.protocol)) throw new Error('模型地址必须为 HTTP(S)');
   const response = await fetch(url, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${settings.apiKey}` },
+    headers: {
+      'Content-Type': 'application/json',
+      ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}` } : {}),
+    },
     body: JSON.stringify({
       model: settings.model,
       messages,
@@ -644,7 +647,9 @@ export function createAnalysisService({
   function launch(root, job, settings) {
     if (
       job.config.discoveryOnly !== true &&
-      (!settings?.baseURL || !settings?.apiKey || !settings?.model)
+      (!settings?.baseURL ||
+        !settings?.model ||
+        (settings.providerType !== 'ollama' && !settings?.apiKey))
     )
       throw Object.assign(new Error('请先在模型设置中配置可用模型'), { statusCode: 400 });
     const active = listAnalyses(root, job.systemId).some(

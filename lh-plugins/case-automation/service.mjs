@@ -264,7 +264,7 @@ function modelCall(settings, messages, signal) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${settings.apiKey}`,
+      ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}` } : {}),
     },
     body: JSON.stringify({
       model: settings.model,
@@ -469,7 +469,11 @@ export async function assessCases(root, raw) {
   if (!skill) fail('功能用例转 UI 自动化技能尚未就绪', 422);
   const skillHash = caseAutomationSkillHash(root);
   const settings = resolveModelForSpace(root);
-  if (!settings.baseURL || !settings.apiKey || !settings.model)
+  if (
+    !settings.baseURL ||
+    !settings.model ||
+    (settings.providerType !== 'ollama' && !settings.apiKey)
+  )
     fail('请先在设置中配置可用模型', 400);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error('模型评估超时')), 90_000);

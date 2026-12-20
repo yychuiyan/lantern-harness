@@ -1377,7 +1377,9 @@ export default function ReqAnalysisBoard() {
 
   /* ------------------------------ 模型 ------------------------------ */
 
-  const modelReady = Boolean(settings?.baseURL && settings.apiKey && settings.model);
+  const modelReady = Boolean(
+    settings?.baseURL && settings.model && (settings.providerType === 'ollama' || settings.apiKey),
+  );
 
   const requireModel = useCallback((): LLMSettings | null => {
     if (!modelReady || !settings) {

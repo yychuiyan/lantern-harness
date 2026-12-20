@@ -42,6 +42,7 @@ import {
   type ToolDef,
   type UsageInfo,
 } from '../../lib/llm';
+import { discoverOllama } from '../../lib/ollama';
 import {
   getSessionRun,
   listSessionRuns,
@@ -2257,7 +2258,11 @@ function ModelEffortMenu({ settings }: { settings: LLMSettings | null }) {
     setModels(cached);
     setModelsStatus(settings.availableModels?.length ? 'ok' : 'loading');
     const seq = ++fetchSeq.current;
-    fetchModels(settings.baseURL, settings.apiKey)
+    const discover =
+      settings.providerType === 'ollama'
+        ? discoverOllama(settings.baseURL).then((result) => result.models.map((item) => item.name))
+        : fetchModels(settings.baseURL, settings.apiKey);
+    discover
       .then((ids) => {
         if (seq !== fetchSeq.current) return;
         const list = ids.length ? ids : [settings.model];

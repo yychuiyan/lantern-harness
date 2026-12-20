@@ -235,7 +235,9 @@ export default function CaseReviewDrawer({
   const [reqId, setReqId] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
-  const modelReady = Boolean(settings?.baseURL && settings.apiKey && settings.model);
+  const modelReady = Boolean(
+    settings?.baseURL && settings.model && (settings.providerType === 'ollama' || settings.apiKey),
+  );
 
   /** 把当前 UI 快照推进模块会话（关抽屉 / 切页后还能接上） */
   const pullSession = useCallback((s: CaseReviewSession) => {

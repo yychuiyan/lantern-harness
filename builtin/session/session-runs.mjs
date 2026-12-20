@@ -316,7 +316,7 @@ async function completeOnce(settings, messages, signal, tools, thinking) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${settings.apiKey}`,
+            ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}` } : {}),
           },
           body: JSON.stringify(body),
           signal,
@@ -381,7 +381,7 @@ async function* streamChat(settings, messages, signal, thinking, tools) {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
-            Authorization: `Bearer ${settings.apiKey}`,
+            ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}` } : {}),
           },
           body: JSON.stringify(body),
           signal,
@@ -1407,7 +1407,11 @@ export function tbSessionRunsPlugin() {
               return sendJson(res, 409, { error: 'session already running', sessionId });
             }
             const settings = body.settings || {};
-            if (!settings.baseURL || !settings.apiKey || !settings.model) {
+            if (
+              !settings.baseURL ||
+              !settings.model ||
+              (settings.providerType !== 'ollama' && !settings.apiKey)
+            ) {
               return sendJson(res, 400, { error: 'settings.baseURL/apiKey/model required' });
             }
             const messages = Array.isArray(body.messages) ? body.messages : [];

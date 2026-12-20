@@ -13,6 +13,11 @@ import {
 import { prepareSpacesRoot } from './server.mjs';
 import { getGlobalModelsPath } from './user-config.mjs';
 import { readSpaceAccess, resolveAgentPolicy } from './agent-policy.mjs';
+import {
+  normalizeModelProviderType,
+  ollamaOpenAIBaseURL,
+  OPENAI_COMPATIBLE_PROVIDER_TYPE,
+} from '../builtin/model/ollama.mjs';
 
 function readJson(fp, fallback) {
   try {
@@ -51,7 +56,7 @@ function loadDotEnv(root) {
 
 /**
  * @param {string} dataRoot 池根（公共空间位于其下）
- * @returns {{ baseURL: string, apiKey: string, model: string, dataRoot: string, access: string }}
+ * @returns {{ baseURL: string, apiKey: string, model: string, providerType: string, dataRoot: string, access: string }}
  */
 export function loadHeadlessSettings(dataRoot) {
   const root = publicSpacePath(prepareSpacesRoot(dataRoot));
@@ -68,18 +73,24 @@ export function loadHeadlessSettings(dataRoot) {
         : [];
   const activeId = global?.activeId || local.model?.activeId || defaults.model?.activeId || '';
   const active = providers.find((p) => p && p.id === activeId) || providers[0] || null;
+  const providerType = normalizeModelProviderType(active?.providerType);
   const env = loadDotEnv(root);
-  const apiKey = String(
-    env.TW_API_KEY || process.env.TW_API_KEY || active?.apiKey || model.apiKey || '',
-  ).trim();
-  const baseURL = String(active?.baseURL || model.baseURL || '').trim();
+  const apiKey =
+    providerType === OPENAI_COMPATIBLE_PROVIDER_TYPE
+      ? String(
+          env.TW_API_KEY || process.env.TW_API_KEY || active?.apiKey || model.apiKey || '',
+        ).trim()
+      : '';
+  const rawBaseURL = String(active?.baseURL || model.baseURL || '').trim();
+  const baseURL =
+    providerType === 'ollama' ? ollamaOpenAIBaseURL(rawBaseURL || undefined) : rawBaseURL;
   const modelId = String(active?.model || model.model || '').trim();
   if (!baseURL || !modelId) {
     throw new Error(
       '未配置模型：请在设置页填写提供商，或写入 ~/.config/lantern-harness/models.json',
     );
   }
-  if (!apiKey) {
+  if (providerType !== 'ollama' && !apiKey) {
     throw new Error('未配置 API Key：请设置 TW_API_KEY 或写入提供商 apiKey');
   }
   const access = resolveAgentPolicy({
@@ -87,7 +98,7 @@ export function loadHeadlessSettings(dataRoot) {
     defaultAccess: 'readonly',
     defaultToolProfile: 'none',
   }).access;
-  return { baseURL, apiKey, model: modelId, dataRoot: root, access };
+  return { baseURL, apiKey, model: modelId, providerType, dataRoot: root, access };
 }
 
 const HEADLESS_FS_TOOLS = [
@@ -233,7 +244,7 @@ async function completeOnce(settings, messages, tools) {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${settings.apiKey}`,
+      ...(settings.apiKey ? { Authorization: `Bearer ${settings.apiKey}` } : {}),
     },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(120_000),

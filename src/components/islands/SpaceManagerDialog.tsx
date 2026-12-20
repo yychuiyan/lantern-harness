@@ -262,7 +262,12 @@ export default function SpaceManagerDialog({ open, onClose, onListChanged }: Pro
     try {
       await hydrateAppConfig();
       const settings = loadSettings();
-      if (!settings?.apiKey?.trim() || !settings.model?.trim() || !settings.baseURL?.trim()) {
+      if (
+        !settings ||
+        !settings.model?.trim() ||
+        !settings.baseURL?.trim() ||
+        (settings.providerType !== 'ollama' && !settings.apiKey?.trim())
+      ) {
         setError(t('space.ruleNeedModel'));
         return;
       }
