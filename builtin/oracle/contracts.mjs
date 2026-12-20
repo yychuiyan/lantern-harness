@@ -218,6 +218,7 @@ export function publicProviderDescriptor(provider) {
           rootConfigured: Boolean(provider.connection.root),
           format: provider.connection.format || 'text',
           maxBytes: provider.connection.maxBytes || null,
+          allowWriteFiles: [...(provider.connection.allowWriteFiles || [])],
         }
       : provider.kind === 'database'
         ? {
@@ -234,6 +235,13 @@ export function publicProviderDescriptor(provider) {
               timeoutMs: provider.connection.timeoutMs || null,
               maxBytes: provider.connection.maxBytes || null,
               authConfigured: Boolean(provider.connection.auth),
+              allowWriteRequests: (provider.connection.allowWriteRequests || []).map((item) => ({
+                method: item.method,
+                path: item.path,
+                cleanupMethod: item.cleanupMethod,
+                cleanupPath: item.cleanupPath,
+                resourceIdPath: item.resourceIdPath,
+              })),
             }
           : provider.kind === 'environment'
             ? { allowKeys: [...(provider.connection.allowKeys || [])] }

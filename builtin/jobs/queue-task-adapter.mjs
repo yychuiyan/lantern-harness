@@ -28,6 +28,7 @@ const TASK_KIND_LABELS = Object.freeze({
   automation_batch: '自动化批次',
   api_run: 'API 场景运行',
   perf_run: '性能场景运行',
+  platform_run: '原生平台运行',
   case_item: '单条用例',
   case_execution_plan: '用例执行计划',
   custom: '自定义任务',
@@ -104,6 +105,9 @@ export function queueTaskToJob(task, options = {}) {
         ? { runId: String(task.payload.runId).slice(0, 80) }
         : {}),
       ...(task.kind === 'perf_run' && task.payload?.runId
+        ? { runId: String(task.payload.runId).slice(0, 80) }
+        : {}),
+      ...(task.kind === 'platform_run' && task.payload?.runId
         ? { runId: String(task.payload.runId).slice(0, 80) }
         : {}),
     },

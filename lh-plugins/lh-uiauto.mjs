@@ -181,6 +181,19 @@ import {
   platformSessionSnapshot,
 } from './uiauto-explorer/platform-runtime.mjs';
 import {
+  cancelPlatformBatch,
+  cancelPlatformRun,
+  getPlatformBatch,
+  getPlatformRun,
+  listPlatformBatches,
+  listPlatformRuns,
+  previewPlatformBatch,
+  previewPlatformRun,
+  readPlatformRunEvidence,
+  submitPlatformBatch,
+  submitPlatformRun,
+} from './uiauto-explorer/platform-runs.mjs';
+import {
   deleteObservations,
   diffObservations,
   listObservations,
@@ -6203,6 +6216,107 @@ export function lhUiautoPlugin() {
               script: emitPlatformScript(body),
               executed: false,
               secretsReturned: false,
+            }));
+          }
+
+          if (method === 'GET' && /^\/platform-runs\/[^/]+\/evidence\/[^/]+$/.test(tail)) {
+            try {
+              const parts = tail.split('/');
+              const evidence = readPlatformRunEvidence(
+                root,
+                decodeURIComponent(parts[2] || ''),
+                decodeURIComponent(parts[4] || ''),
+              );
+              res.statusCode = 200;
+              res.setHeader('Content-Type', evidence.mediaType);
+              res.setHeader('Cache-Control', 'no-store');
+              res.end(evidence.data);
+              return;
+            } catch (error) {
+              return sendJson(res, Number(error?.statusCode) || 400, {
+                ok: false,
+                error: String(error?.message || error).slice(0, 1000),
+                ...(error?.code ? { code: String(error.code) } : {}),
+              });
+            }
+          }
+
+          if (method === 'POST' && tail === '/platform-runs/preview') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendPlatform(res, async () => previewPlatformRun(body));
+          }
+
+          if (method === 'POST' && tail === '/platform-runs') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendPlatform(res, async () => {
+              const queued = submitPlatformRun(root, body);
+              return {
+                run: {
+                  ...queued.run,
+                  jobId: queued.run.queueTaskId ? `job_task_${queued.run.queueTaskId}` : '',
+                },
+                task: queued.task,
+                duplicate: queued.duplicate,
+              };
+            });
+          }
+
+          if (method === 'GET' && tail === '/platform-runs') {
+            return sendPlatform(res, async () =>
+              listPlatformRuns(root, {
+                status: parsed.searchParams.get('status') || '',
+                projectId: parsed.searchParams.get('projectId') || '',
+                environment: parsed.searchParams.get('environment') || '',
+                caseKey: parsed.searchParams.get('caseKey') || '',
+                limit: parsed.searchParams.get('limit') || 50,
+                offset: parsed.searchParams.get('offset') || 0,
+              }),
+            );
+          }
+
+          if (method === 'POST' && /^\/platform-runs\/[^/]+\/cancel$/.test(tail)) {
+            return sendPlatform(res, async () => ({
+              run: cancelPlatformRun(root, decodeURIComponent(tail.split('/')[2] || '')),
+            }));
+          }
+
+          if (method === 'GET' && /^\/platform-runs\/[^/]+$/.test(tail)) {
+            return sendPlatform(res, async () => ({
+              run: getPlatformRun(root, decodeURIComponent(tail.split('/')[2] || '')),
+            }));
+          }
+
+          if (method === 'POST' && tail === '/platform-batches/preview') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendPlatform(res, async () => previewPlatformBatch(body));
+          }
+
+          if (method === 'POST' && tail === '/platform-batches') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendPlatform(res, async () => submitPlatformBatch(root, body));
+          }
+
+          if (method === 'GET' && tail === '/platform-batches') {
+            return sendPlatform(res, async () =>
+              listPlatformBatches(root, {
+                status: parsed.searchParams.get('status') || '',
+                projectId: parsed.searchParams.get('projectId') || '',
+                limit: parsed.searchParams.get('limit') || 50,
+                offset: parsed.searchParams.get('offset') || 0,
+              }),
+            );
+          }
+
+          if (method === 'POST' && /^\/platform-batches\/[^/]+\/cancel$/.test(tail)) {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendPlatform(res, async () => ({
+              batch: cancelPlatformBatch(root, decodeURIComponent(tail.split('/')[2] || ''), body),
+            }));
+          }
+
+          if (method === 'GET' && /^\/platform-batches\/[^/]+$/.test(tail)) {
+            return sendPlatform(res, async () => ({
+              batch: getPlatformBatch(root, decodeURIComponent(tail.split('/')[2] || '')),
             }));
           }
 

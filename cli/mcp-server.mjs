@@ -1454,7 +1454,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '预览 Oracle Provider 配置',
       description:
-        '校验文件、HTTP 和 SQLite 只读 Provider 配置并返回脱敏结果；不会保存，也不接受明文凭证。',
+        '校验文件、HTTP 和 SQLite Provider 配置并返回脱敏结果；可写 HTTP / 文件 Provider 必须显式配置方法、路径或文件白名单，不会保存配置，也不接受明文凭证。',
       inputSchema: {
         providers: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
       },
@@ -1536,7 +1536,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '预览测试数据夹具',
       description:
-        '为显式允许写入的 SQLite 表生成隔离命名空间和结构化插入计划；校验主键、敏感列、运行环境和审批要求，不写入测试数据。',
+        '为显式允许写入的 SQLite 表、HTTP 白名单请求或白名单新文件生成隔离命名空间和结构化计划；校验目标、敏感字段、运行环境和审批要求，不写入测试数据。',
       inputSchema: {
         idempotencyKey: z.string().min(1).max(120),
         projectId: z.string().max(240).optional(),
@@ -1546,8 +1546,14 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           .array(
             z.object({
               id: z.string().max(120).optional(),
-              table: z.string().min(1).max(64),
-              values: z.record(z.string(), z.unknown()),
+              table: z.string().min(1).max(64).optional(),
+              values: z.record(z.string(), z.unknown()).optional(),
+              method: z.enum(['POST', 'PUT', 'PATCH']).optional(),
+              path: z.string().min(1).max(500).optional(),
+              resourceId: z.string().min(1).max(200).optional(),
+              query: z.record(z.string(), z.unknown()).optional(),
+              body: z.unknown().optional(),
+              content: z.unknown().optional(),
             }),
           )
           .min(1)
@@ -1573,7 +1579,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '应用测试数据夹具',
       description:
-        '按预览 revision 应用结构化 SQLite 插入；高风险计划必须提供本地审批页批准的 approvalId，失败时自动逆序清理已写资源。',
+        '按预览 revision 应用结构化 SQLite 插入、HTTP 白名单请求或文件新建；高风险计划必须提供本地审批页批准的 approvalId，失败时自动逆序清理已写资源。',
       inputSchema: {
         planId: z.string().min(1).max(120),
         expectedRevision: z.string().min(1).max(128),
@@ -1633,7 +1639,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '清理测试数据夹具',
       description:
-        '按持久化账本逆序删除精确主键记录；单项失败不影响其他资源，无法清理时返回告警和未解决数量。',
+        '按持久化账本逆序清理精确 SQLite 主键、HTTP 资源和本次新建文件；单项失败不影响其他资源，无法清理时返回告警和未解决数量。',
       inputSchema: {
         fixtureId: z.string().min(1).max(120),
         maxAttempts: z.number().int().min(1).max(20).optional(),
@@ -1685,17 +1691,22 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     'lantern_oracle_evidence_list',
     {
       title: '列出 Oracle 证据',
-      description: '按来源或 Provider 筛选当前进程中已采集的脱敏证据摘要，不返回正文。',
+      description:
+        '按来源或 Provider 分页列出当前空间持久化的脱敏证据摘要，并返回 total、nextOffset 与 revision；重启后仍可读取，不返回正文。',
       inputSchema: {
         source: z.enum(['ui', 'api', 'database', 'file', 'custom']).optional(),
         providerId: z.string().max(120).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+        offset: z.number().int().min(0).optional(),
       },
       annotations: { readOnlyHint: true },
     },
-    protectedTool(async ({ source, providerId }) => {
+    protectedTool(async ({ source, providerId, limit = 50, offset = 0 }) => {
       const query = new URLSearchParams();
       if (source) query.set('source', source);
       if (providerId) query.set('providerId', providerId);
+      query.set('limit', String(limit));
+      query.set('offset', String(offset));
       const suffix = query.size ? `?${query}` : '';
       const data = await apiRequest(apiBase, `${ORACLE_API}/evidence${suffix}`);
       return toolResult({ ok: true, ...data });
@@ -1784,7 +1795,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '提交 Lantern 异步任务',
       description:
-        '按统一 Job 信封提交可持久化任务；支持 automation_batch、agent_run、queue_batch 和持久队列 queue_task（含 api_run / perf_run），并使用幂等键避免重复执行。提交 perf_run 时必须在 payload 中单独传入 confirmLoad=true。',
+        '按统一 Job 信封提交可持久化任务；支持 automation_batch、agent_run、queue_batch 和持久队列 queue_task（含 api_run / perf_run / platform_run），并使用幂等键避免重复执行。提交 perf_run 时必须在 payload 中单独传入 confirmLoad=true；platform_run 在 payload 提供 target 与 plan。',
       inputSchema: {
         kind: z.enum(['automation_batch', 'agent_run', 'queue_batch', 'queue_task']),
         idempotencyKey: z.string().min(1).max(120),
@@ -1845,6 +1856,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
             'automation_batch',
             'api_run',
             'perf_run',
+            'platform_run',
             'case_item',
             'case_execution_plan',
             'custom',
@@ -2020,6 +2032,31 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           timeoutMs: 30_000,
         });
         if (!data.task) throw new BridgeError('性能运行任务创建失败', 502);
+        job = queueTaskToJob(data.task, { spaceId });
+      } else if (args.queueKind === 'platform_run') {
+        if (!args.payload?.target || typeof args.payload.target !== 'object') {
+          throw new BridgeError('提交 platform_run 必须在 payload.target 提供平台目标', 400);
+        }
+        if (!Array.isArray(args.payload?.plan) || !args.payload.plan.length) {
+          throw new BridgeError('提交 platform_run 必须在 payload.plan 提供步骤', 400);
+        }
+        const data = await apiRequest(apiBase, `${UI_AUTO_API}/platform-runs`, {
+          method: 'POST',
+          body: {
+            idempotencyKey: args.idempotencyKey,
+            target: args.payload.target,
+            plan: args.payload.plan,
+            title: args.title || args.payload.title,
+            caseKey: args.payload.caseKey,
+            projectId: args.projectId || args.payload.projectId,
+            environment: args.environment?.name || args.payload.environment,
+            version: args.payload.version,
+            roleId: args.environment?.role || args.payload.roleId,
+            confirmCredentialUse: args.payload.confirmCredentialUse === true,
+          },
+          timeoutMs: 30_000,
+        });
+        if (!data.task) throw new BridgeError('平台运行任务创建失败', 502);
         job = queueTaskToJob(data.task, { spaceId });
       } else {
         const data = await apiRequest(apiBase, `${QUEUE_API}/tasks`, {
@@ -3359,12 +3396,23 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     protectedTool(async ({ jobId, afterSeq = 0 }) => {
       const { job, sourceKind, source } = await readUnifiedJob(apiBase, jobId);
       const resources = jobEvidenceResources(job, sourceKind, source, { afterSeq });
-      const events =
-        sourceKind === 'automation_batch'
-          ? automationBatchJobEvents(source, { afterSeq })
-          : sourceKind === 'agent_run'
-            ? caseExecutionJobEvents(source, { afterSeq })
-            : casePlanJobEvents(source, { afterSeq });
+      let events;
+      if (sourceKind === 'queue_task') {
+        const data = await apiRequest(
+          apiBase,
+          `${QUEUE_API}/tasks/${encodeURIComponent(source.id)}/events?afterSeq=${encodeURIComponent(
+            String(afterSeq),
+          )}&limit=200`,
+        );
+        events = queueTaskJobEvents(data.events, { afterSeq });
+      } else {
+        events =
+          sourceKind === 'automation_batch'
+            ? automationBatchJobEvents(source, { afterSeq })
+            : sourceKind === 'agent_run'
+              ? caseExecutionJobEvents(source, { afterSeq })
+              : casePlanJobEvents(source, { afterSeq });
+      }
       return toolResult(
         buildJobRunBundle({ job, resources, events }),
         'Run Bundle 只包含清单和引用，按需用 lantern_job_evidence_read 读取具体内容。',
@@ -7280,6 +7328,230 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         body: args,
       });
       return toolResult({ ok: true, script: data.script, executed: false });
+    }),
+  );
+
+  const platformRunShape = {
+    target: z.record(z.string(), z.unknown()),
+    plan: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
+    title: z.string().max(200).optional(),
+    caseKey: z.string().max(160).optional(),
+    projectId: z.string().max(240).optional(),
+    environment: z.string().max(120).optional(),
+    version: z.string().max(200).optional(),
+    roleId: z.string().max(120).optional(),
+  };
+
+  server.registerTool(
+    'lantern_uiauto_platform_run_preview',
+    {
+      title: '预览原生平台持久运行',
+      description:
+        '校验 Appium 或小程序的长期运行计划，返回脱敏目标、用例 ID 和互斥资源键；不会探测运行时或执行动作。明文输入文本必须改为 textRef 环境引用。',
+      inputSchema: platformRunShape,
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${UI_AUTO_API}/platform-runs/preview`, {
+        method: 'POST',
+        body: args,
+      });
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_run_submit',
+    {
+      title: '提交原生平台持久运行',
+      description:
+        '把 Appium 或小程序动作计划提交为持久 queue_task Job；只有本地 Worker 领取后才会探测并打开运行时。每个步骤、平台证据和清理回执会持久化。',
+      inputSchema: {
+        ...platformRunShape,
+        idempotencyKey: z.string().min(1).max(160).optional(),
+        confirmCredentialUse: z.boolean().optional(),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${UI_AUTO_API}/platform-runs`, {
+        method: 'POST',
+        body: args,
+        timeoutMs: 30_000,
+      });
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_run_list',
+    {
+      title: '列出原生平台持久运行',
+      description: '分页读取 Appium / 小程序运行状态、步骤、证据引用、失败分类和清理结果。',
+      inputSchema: {
+        status: z.string().max(40).optional(),
+        projectId: z.string().max(240).optional(),
+        environment: z.string().max(120).optional(),
+        caseKey: z.string().max(160).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) => {
+      const query = new URLSearchParams();
+      for (const [key, value] of Object.entries(args)) {
+        if (value !== undefined && value !== '') query.set(key, String(value));
+      }
+      const suffix = query.size ? `?${query}` : '';
+      const data = await apiRequest(apiBase, `${UI_AUTO_API}/platform-runs${suffix}`);
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_run_get',
+    {
+      title: '读取原生平台持久运行',
+      description: '按运行 ID 读取步骤、平台证据引用、清理结果及对应统一 Job ID。',
+      inputSchema: { runId: z.string().min(1).max(120) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ runId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${UI_AUTO_API}/platform-runs/${encodeURIComponent(runId)}`,
+      );
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_run_cancel',
+    {
+      title: '取消原生平台持久运行',
+      description:
+        '请求取消排队或运行中的 Appium / 小程序任务；执行器会尝试关闭外部会话并记录清理结果。',
+      inputSchema: { runId: z.string().min(1).max(120) },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async ({ runId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${UI_AUTO_API}/platform-runs/${encodeURIComponent(runId)}/cancel`,
+        { method: 'POST', body: {} },
+      );
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  const platformBatchShape = {
+    target: z.record(z.string(), z.unknown()),
+    cases: z.array(z.record(z.string(), z.unknown())).min(1).max(50),
+    title: z.string().max(200).optional(),
+    projectId: z.string().max(240).optional(),
+    environment: z.string().max(120).optional(),
+    version: z.string().max(200).optional(),
+    roleId: z.string().max(120).optional(),
+  };
+
+  server.registerTool(
+    'lantern_uiauto_platform_batch_preview',
+    {
+      title: '预览原生平台批次',
+      description:
+        '把多个 Appium / 小程序用例计划展开为预览；目标资源相同会通过互斥键串行执行，不访问真实设备。',
+      inputSchema: platformBatchShape,
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${UI_AUTO_API}/platform-batches/preview`, {
+        method: 'POST',
+        body: args,
+      });
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_batch_submit',
+    {
+      title: '提交原生平台批次',
+      description:
+        '为一个或多个 Appium / 小程序用例创建持久运行和父批次；每项运行都有独立统一 Job ID、证据与清理记录。',
+      inputSchema: {
+        ...platformBatchShape,
+        idempotencyKey: z.string().min(1).max(160).optional(),
+        confirmCredentialUse: z.boolean().optional(),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${UI_AUTO_API}/platform-batches`, {
+        method: 'POST',
+        body: args,
+        timeoutMs: 30_000,
+      });
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_batch_list',
+    {
+      title: '列出原生平台批次',
+      description: '分页读取平台批次、逐用例运行状态和汇总。',
+      inputSchema: {
+        status: z.string().max(40).optional(),
+        projectId: z.string().max(240).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) => {
+      const query = new URLSearchParams();
+      for (const [key, value] of Object.entries(args)) {
+        if (value !== undefined && value !== '') query.set(key, String(value));
+      }
+      const suffix = query.size ? `?${query}` : '';
+      const data = await apiRequest(apiBase, `${UI_AUTO_API}/platform-batches${suffix}`);
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_batch_get',
+    {
+      title: '读取原生平台批次',
+      description: '读取批次汇总、每个用例的运行与统一 Job ID、证据数量及失败分类。',
+      inputSchema: { batchId: z.string().min(1).max(120) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ batchId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${UI_AUTO_API}/platform-batches/${encodeURIComponent(batchId)}`,
+      );
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_batch_cancel',
+    {
+      title: '取消原生平台批次',
+      description: '请求取消批次内仍活动的平台运行，并保留已生成的证据和清理结果。',
+      inputSchema: { batchId: z.string().min(1).max(120) },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async ({ batchId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${UI_AUTO_API}/platform-batches/${encodeURIComponent(batchId)}/cancel`,
+        { method: 'POST', body: {} },
+      );
+      return toolResult({ ok: true, ...data });
     }),
   );
 

@@ -210,6 +210,39 @@ export function jobEvidenceResources(job, sourceKind, source, options = {}) {
       }),
     );
   }
+  if (sourceKind === 'queue_task' && source.kind === 'platform_run' && source.payload?.runId) {
+    const runId = String(source.payload.runId);
+    for (const item of Array.isArray(source.result?.evidence) ? source.result.evidence : []) {
+      if (!item?.id || !item?.uri) continue;
+      resources.push(
+        ref(jobId, {
+          id: `platform_${item.id}`,
+          kind: item.kind === 'screenshot' ? 'screenshot' : 'snapshot',
+          title: String(item.title || item.id),
+          mediaType: String(
+            item.mediaType || (item.kind === 'screenshot' ? 'image/png' : 'application/json'),
+          ),
+          uri: String(item.uri),
+          metadata: {
+            runId,
+            platformEvidenceKind: String(item.platformEvidenceKind || ''),
+            stepId: String(item.stepId || ''),
+            ...(item.metadata && typeof item.metadata === 'object' ? item.metadata : {}),
+          },
+        }),
+      );
+    }
+    resources.push(
+      ref(jobId, {
+        id: 'platform-run-record',
+        kind: 'run-record',
+        title: '原生平台运行记录',
+        mediaType: 'application/json',
+        uri: `/__tb_uiauto/platform-runs/${encodeURIComponent(runId)}`,
+        metadata: { runId },
+      }),
+    );
+  }
   return resources;
 }
 

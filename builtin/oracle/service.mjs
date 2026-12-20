@@ -62,6 +62,96 @@ function validateAuth(provider) {
   }
 }
 
+function safeWritePath(value, label) {
+  const text = String(value || '').trim();
+  if (
+    !text ||
+    text.length > 500 ||
+    /[\u0000-\u001f\u007f]/.test(text) ||
+    !text.startsWith('/') ||
+    text.startsWith('//') ||
+    text.includes('\\') ||
+    text.includes('?') ||
+    text.includes('#') ||
+    text.split('/').some((segment) => segment === '..')
+  ) {
+    throw new Error(`${label} 必须是 Provider 内不含查询串的绝对路径`);
+  }
+  return text;
+}
+
+function safeRelativeFile(value) {
+  const text = String(value || '')
+    .trim()
+    .replaceAll('\\', '/');
+  if (
+    !text ||
+    text.length > 500 ||
+    /[\u0000-\u001f\u007f]/.test(text) ||
+    text.startsWith('/') ||
+    /^[A-Za-z]:/.test(text) ||
+    text.split('/').some((segment) => !segment || segment === '.' || segment === '..')
+  ) {
+    throw new Error('allowWriteFiles 只能包含 Provider 根目录内的相对文件路径');
+  }
+  return text;
+}
+
+function validateHttpWriteRequests(provider) {
+  if (!provider.capabilities.write || !provider.policy.allowWrite) return;
+  const requests = Array.isArray(provider.connection.allowWriteRequests)
+    ? provider.connection.allowWriteRequests
+    : [];
+  if (!requests.length || requests.length > 20) {
+    throw new Error('可写 HTTP Provider 必须配置 1-20 个 allowWriteRequests');
+  }
+  const keys = new Set();
+  provider.connection.allowWriteRequests = requests.map((raw, index) => {
+    const method = String(raw?.method || '')
+      .trim()
+      .toUpperCase();
+    if (!['POST', 'PUT', 'PATCH'].includes(method)) {
+      throw new Error(`allowWriteRequests[${index}].method 只允许 POST、PUT 或 PATCH`);
+    }
+    const requestPath = safeWritePath(raw?.path, `allowWriteRequests[${index}].path`);
+    const key = `${method} ${requestPath}`;
+    if (keys.has(key)) throw new Error(`allowWriteRequests 重复：${key}`);
+    keys.add(key);
+    const cleanupMethod = String(raw?.cleanupMethod || '')
+      .trim()
+      .toUpperCase();
+    const cleanupPath = safeWritePath(raw?.cleanupPath, `allowWriteRequests[${index}].cleanupPath`);
+    if (!['DELETE', 'POST'].includes(cleanupMethod)) {
+      throw new Error(`allowWriteRequests[${index}].cleanupMethod 只允许 DELETE 或 POST`);
+    }
+    if (!cleanupPath.includes('{resourceId}')) {
+      throw new Error(`allowWriteRequests[${index}].cleanupPath 必须包含 {resourceId}`);
+    }
+    return {
+      method,
+      path: requestPath,
+      cleanupMethod,
+      cleanupPath,
+      resourceIdPath: String(raw?.resourceIdPath || 'body.id').slice(0, 200),
+    };
+  });
+}
+
+function validateFileWritePaths(provider) {
+  if (!provider.capabilities.write || !provider.policy.allowWrite) return;
+  const paths = Array.isArray(provider.connection.allowWriteFiles)
+    ? provider.connection.allowWriteFiles
+    : [];
+  if (!paths.length || paths.length > 20) {
+    throw new Error('可写文件 Provider 必须配置 1-20 个 allowWriteFiles');
+  }
+  const normalized = paths.map(safeRelativeFile);
+  if (new Set(normalized).size !== normalized.length) {
+    throw new Error('allowWriteFiles 中存在重复路径');
+  }
+  provider.connection.allowWriteFiles = normalized;
+}
+
 function validateProviderConnection(provider) {
   if (provider.kind === 'http') {
     const baseUrl = new URL(provider.connection.baseUrl);
@@ -74,11 +164,13 @@ function validateProviderConnection(provider) {
       : [];
     provider.connection.allowedOrigins = [...new Set([baseUrl.origin, ...origins])];
     validateAuth(provider);
+    validateHttpWriteRequests(provider);
   }
   if (provider.kind === 'file') {
     if (!path.isAbsolute(provider.connection.root || '')) {
       throw new Error('文件 Provider 必须配置绝对根目录');
     }
+    validateFileWritePaths(provider);
   }
   if (provider.kind === 'database') {
     if ((provider.connection.driver || 'sqlite') !== 'sqlite') {
@@ -528,6 +620,18 @@ export function createOracleService(options = {}) {
       return fact ? { ...publicEvidence(fact), observed: redactOracleValue(fact.observed) } : null;
     },
     listEvidence: (filters) => evidence.listPublic(filters),
+    listEvidencePage: (filters) =>
+      typeof evidence.listPage === 'function'
+        ? evidence.listPage(filters)
+        : {
+            items: evidence.listPublic(filters),
+            total: evidence.listPublic(filters).length,
+            limit: Math.max(1, Math.min(200, Number(filters?.limit) || 50)),
+            offset: Math.max(0, Number(filters?.offset) || 0),
+            nextOffset: null,
+            revision: '',
+          },
+    evidenceRevision: () => (typeof evidence.revision === 'function' ? evidence.revision() : ''),
     evaluate,
   };
 }

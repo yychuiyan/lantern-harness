@@ -13,6 +13,7 @@ import {
   readOracleProviderConfig,
   writeOracleProviderConfig,
 } from '../builtin/oracle/config-store.mjs';
+import { resolveOracleCredential } from '../builtin/oracle/credential-resolver.mjs';
 import { createOracleEvidenceStore } from '../builtin/oracle/evidence.mjs';
 import {
   applyFixturePlan,
@@ -125,7 +126,7 @@ function approvalHtml(record) {
         <dt>Provider</dt><dd>${escapeHtml(record.summary?.providerId)}</dd>
         <dt>环境</dt><dd>${escapeHtml(record.summary?.environment)}</dd>
         <dt>命名空间</dt><dd><code>${escapeHtml(record.summary?.namespace)}</code></dd>
-        <dt>涉及数据表</dt><dd>${escapeHtml((record.summary?.tables || []).join('、'))}</dd>
+        <dt>涉及目标</dt><dd>${escapeHtml((record.summary?.tables || []).join('、'))}</dd>
         <dt>行数</dt><dd>${escapeHtml(record.summary?.operationCount)}</dd>
         <dt>计划 revision</dt><dd><code>${escapeHtml(record.planRevision)}</code></dd>
         <dt>确认截止</dt><dd>${escapeHtml(record.decisionExpiresAt)}</dd>
@@ -205,44 +206,8 @@ function sameOrigin(req) {
   }
 }
 
-function readSpaceEnv(root) {
-  const result = {};
-  const file = path.join(root, '.env');
-  if (!fs.existsSync(file)) return result;
-  try {
-    for (const rawLine of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
-      const line = rawLine.trim();
-      if (!line || line.startsWith('#')) continue;
-      const separator = line.indexOf('=');
-      if (separator <= 0) continue;
-      const key = line.slice(0, separator).trim();
-      let value = line.slice(separator + 1).trim();
-      if (
-        (value.startsWith('"') && value.endsWith('"')) ||
-        (value.startsWith("'") && value.endsWith("'"))
-      ) {
-        value = value.slice(1, -1);
-      }
-      result[key] = value;
-    }
-  } catch {
-    // 凭证读取失败时由 Provider 查询返回不可用证据，不把文件路径或内容写入响应。
-  }
-  return result;
-}
-
 function resolveCredential(root, reference) {
-  const ref = String(reference || '');
-  if (ref.startsWith('env:')) {
-    const name = ref.slice(4);
-    const value = readSpaceEnv(root)[name] || process.env[name];
-    if (typeof value === 'string' && value) return value;
-    throw new Error(`环境凭证 ${name} 没有可用值`);
-  }
-  if (ref.startsWith('secret:')) {
-    throw new Error('当前空间未配置 secret: 凭证提供器；请使用 env: 引用空间 .env 或进程环境变量');
-  }
-  throw new Error('不支持的凭证引用');
+  return resolveOracleCredential(root, reference);
 }
 
 export function lhOraclePlugin() {
@@ -253,7 +218,11 @@ export function lhOraclePlugin() {
     const key = path.resolve(root);
     let state = states.get(key);
     if (!state) {
-      state = { evidence: createOracleEvidenceStore(), revision: '', service: null };
+      state = {
+        evidence: createOracleEvidenceStore({ root: key }),
+        revision: '',
+        service: null,
+      };
       states.set(key, state);
     }
     if (!state.service || state.revision !== config.revision) {
@@ -365,6 +334,7 @@ export function lhOraclePlugin() {
               root,
               providers: config.providers,
               configRevision: config.revision,
+              credentialResolver: (reference) => resolveCredential(root, reference),
               plan: body,
             });
             return sendJson(res, 200, { ok: true, plan });
@@ -377,6 +347,7 @@ export function lhOraclePlugin() {
               root,
               providers: config.providers,
               configRevision: config.revision,
+              credentialResolver: (reference) => resolveCredential(root, reference),
               input: body,
             });
             return sendJson(res, result.applied ? 200 : 422, {
@@ -394,6 +365,7 @@ export function lhOraclePlugin() {
               fixtureId: body.fixtureId,
               maxAttempts: body.maxAttempts,
               timeoutMs: body.timeoutMs,
+              credentialResolver: (reference) => resolveCredential(root, reference),
             });
             return sendJson(res, 200, { ok: true, ...result });
           }
@@ -416,11 +388,21 @@ export function lhOraclePlugin() {
           }
           if (method === 'GET' && tail === '/evidence') {
             const { service } = serviceFor(root);
-            const facts = service.listEvidence({
+            const page = service.listEvidencePage({
               source: parsed.searchParams.get('source') || '',
               providerId: parsed.searchParams.get('providerId') || '',
+              limit: parsed.searchParams.get('limit') || 50,
+              offset: parsed.searchParams.get('offset') || 0,
             });
-            return sendJson(res, 200, { ok: true, evidence: facts });
+            return sendJson(res, 200, {
+              ok: true,
+              evidence: page.items,
+              total: page.total,
+              limit: page.limit,
+              offset: page.offset,
+              nextOffset: page.nextOffset,
+              revision: page.revision,
+            });
           }
           if (method === 'GET' && tail.startsWith('/evidence/')) {
             const evidenceRef = decodeURIComponent(tail.slice('/evidence/'.length));

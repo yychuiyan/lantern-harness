@@ -6,6 +6,8 @@ import { runQueuedExecutionPlan } from './case-execution/plans.mjs';
 import { runQueuedAutomationBatch } from './case-automation/service.mjs';
 import { runQueuedApiRun } from './api-testing/service.mjs';
 import { runQueuedPerfRun } from './performance-testing/service.mjs';
+import { runQueuedPlatformRun, platformCaseId } from './uiauto-explorer/platform-runs.mjs';
+import { isolatedCaseGate } from './case-automation/stability.mjs';
 
 export { QUEUE_API };
 
@@ -46,6 +48,10 @@ function localWorkerHandlers(root) {
     automation_batch: (task, context) => runQueuedAutomationBatch(root, task, context),
     api_run: (task, context) => runQueuedApiRun(root, task, context),
     perf_run: (task, context) => runQueuedPerfRun(root, task, context),
+    platform_run: (task, context) =>
+      runQueuedPlatformRun(root, task, context, {
+        isolationGate: (run) => isolatedCaseGate(root, [platformCaseId(run)]),
+      }),
   };
 }
 function stoppedWorkerStatus(root) {

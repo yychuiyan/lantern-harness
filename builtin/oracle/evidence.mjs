@@ -1,5 +1,8 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 
+import { spaceLocalFile } from '../session/space-layout.mjs';
 import { EVIDENCE_SOURCES, EVIDENCE_STATUSES, requireOracleId } from './contracts.mjs';
 
 export const ORACLE_EVIDENCE_VERSION = 1;
@@ -62,16 +65,92 @@ function normalizeObserved(value, maxBytes) {
   return observed;
 }
 
+function persistentDirectory(root) {
+  return spaceLocalFile(path.resolve(root), 'oracle', 'evidence');
+}
+
+function persistentFile(directory, evidenceRef) {
+  const name = crypto.createHash('sha256').update(evidenceRef).digest('hex');
+  return path.join(directory, `${name}.json`);
+}
+
+function writeAtomic(file, value) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  const temporary = `${file}.${process.pid}.${crypto.randomUUID()}.tmp`;
+  try {
+    fs.writeFileSync(temporary, `${JSON.stringify(value, null, 2)}\n`, {
+      encoding: 'utf8',
+      mode: 0o600,
+    });
+    fs.renameSync(temporary, file);
+  } finally {
+    if (fs.existsSync(temporary)) fs.rmSync(temporary, { force: true });
+  }
+}
+
 /**
  * 证据由可信连接器写入，模型和 MCP 只拿引用或公开摘要。非 available 记录也必须保存，
  * 这样“没有查到证据”不会被误认为“没有失败”。
+ *
+ * 提供 root 时，每条证据按引用哈希原子保存到当前空间
+ * `.lantern/local/oracle/evidence/`，服务重启后仍可读取和校验。未提供 root 时
+ * 保持内存模式，便于嵌入式调用和单元测试。
  */
 export function createOracleEvidenceStore(options = {}) {
   const records = new Map();
+  const root = options.root ? path.resolve(String(options.root)) : '';
+  const directory = root ? persistentDirectory(root) : '';
+  if (directory) fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   const maxBytes = Math.max(
     1024,
     Math.min(DEFAULT_EVIDENCE_MAX_BYTES, Number(options.maxBytes) || DEFAULT_EVIDENCE_MAX_BYTES),
   );
+
+  function readStored(evidenceRef) {
+    if (!directory) return null;
+    const file = persistentFile(directory, evidenceRef);
+    if (!fs.existsSync(file)) return null;
+    try {
+      const fact = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (fact?.evidenceRef !== evidenceRef) return null;
+      return fact;
+    } catch {
+      return null;
+    }
+  }
+
+  function load(evidenceRef) {
+    if (directory) {
+      const stored = readStored(evidenceRef);
+      if (stored) {
+        records.set(evidenceRef, stored);
+        return stored;
+      }
+      records.delete(evidenceRef);
+      return null;
+    }
+    return records.get(evidenceRef) || null;
+  }
+
+  function allRecords() {
+    if (directory && fs.existsSync(directory)) {
+      for (const name of fs.readdirSync(directory)) {
+        if (!name.endsWith('.json')) continue;
+        try {
+          const fact = JSON.parse(fs.readFileSync(path.join(directory, name), 'utf8'));
+          if (
+            fact?.evidenceRef &&
+            persistentFile(directory, fact.evidenceRef) === path.join(directory, name)
+          ) {
+            records.set(fact.evidenceRef, fact);
+          }
+        } catch {
+          // 损坏文件不进入可用证据；引用它时仍会得到缺失或完整性失败。
+        }
+      }
+    }
+    return [...records.values()];
+  }
 
   function record(input, now = new Date()) {
     const source = String(input?.source || '');
@@ -93,7 +172,7 @@ export function createOracleEvidenceStore(options = {}) {
     let evidenceRef = input?.evidenceRef
       ? requireOracleId(input.evidenceRef, '证据引用')
       : `ev_${source}_${crypto.randomUUID().replaceAll('-', '').slice(0, 16)}`;
-    if (records.has(evidenceRef)) throw new Error('证据引用已存在');
+    if (load(evidenceRef)) throw new Error('证据引用已存在');
     const fact = {
       version: ORACLE_EVIDENCE_VERSION,
       evidenceRef,
@@ -107,23 +186,25 @@ export function createOracleEvidenceStore(options = {}) {
       observed,
       digest,
     };
+    if (directory) writeAtomic(persistentFile(directory, evidenceRef), fact);
     records.set(evidenceRef, fact);
     return structuredClone(fact);
   }
 
   function get(evidenceRef) {
-    const fact = records.get(String(evidenceRef || ''));
+    const fact = load(String(evidenceRef || ''));
     return fact ? structuredClone(fact) : null;
   }
 
   function listPublic(filters = {}) {
     const source = filters.source ? String(filters.source) : '';
     const providerId = filters.providerId ? String(filters.providerId) : '';
-    return [...records.values()]
+    return allRecords()
       .filter(
         (item) =>
           (!source || item.source === source) && (!providerId || item.providerId === providerId),
       )
+      .sort((left, right) => String(right.capturedAt).localeCompare(String(left.capturedAt)))
       .map((item) => ({
         version: item.version,
         evidenceRef: item.evidenceRef,
@@ -138,11 +219,36 @@ export function createOracleEvidenceStore(options = {}) {
       }));
   }
 
+  function revision() {
+    const index = allRecords()
+      .map((item) => [item.evidenceRef, item.digest, item.capturedAt])
+      .sort((left, right) => String(left[0]).localeCompare(String(right[0])));
+    return crypto.createHash('sha256').update(JSON.stringify(index)).digest('hex');
+  }
+
+  function listPage(filters = {}) {
+    const items = listPublic(filters);
+    const total = items.length;
+    const offset = Math.max(0, Math.trunc(Number(filters.offset) || 0));
+    const limit = Math.max(1, Math.min(200, Math.trunc(Number(filters.limit) || 50)));
+    const page = items.slice(offset, offset + limit);
+    return {
+      items: page,
+      total,
+      limit,
+      offset,
+      nextOffset: offset + page.length < total ? offset + page.length : null,
+      revision: revision(),
+    };
+  }
+
   return {
     record,
     get,
     listPublic,
-    size: () => records.size,
+    listPage,
+    revision,
+    size: () => allRecords().length,
   };
 }
 

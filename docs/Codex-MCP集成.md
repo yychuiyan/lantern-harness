@@ -33,9 +33,9 @@
 - 为目标驱动 Agent 设置轮次、工具、时间、Token、费用和重复失败预算，并支持检查点恢复、人工接管和恢复建议
 - 将人工确认通过的目标 Agent 轨迹预览为 Playwright TypeScript 或 pytest 脚本
 - 按任务索引真实存在的截图、报告、日志、trace 和运行记录，生成可校验的 Run Bundle 清单
-- 配置脱敏的文件 / HTTP / SQLite 只读连接器，采集可回溯证据并执行确定性 Oracle 判定
+- 配置脱敏的文件 / HTTP / SQLite 连接器，采集可持久化、可校验证据并执行确定性 Oracle 判定
 - 登记个人本机凭据引用、配置 Executor Policy，并在执行前检查缺失、过期、轮换、用途与环境边界
-- 为 Agent 设置带 `simulated` 标记的网络 Mock / Block，预览并应用 SQLite 测试数据夹具，按账本清理并保留高风险写审批与审计
+- 为 Agent 设置带 `simulated` 标记的网络 Mock / Block，预览并应用 SQLite、HTTP 白名单请求或白名单新建文件夹具，按账本清理并保留高风险写审批与审计
 - 导出带版本清单、用量、失败诊断和脱敏资源的离线 Run Bundle v2，比较运行、汇总趋势并生成受控重放
 - 通过持久队列 Store、HTTP 控制面、Worker 与统一 `queue_task` Job 管理可恢复的后台任务基础设施
 - 返回 `analysisId`、产物路径和 Lantern 页面链接
@@ -77,6 +77,7 @@
 | `lantern_pm_records` / `lantern_life_records` / `lantern_life_plan_review`   | 本地项目 / 人生 CRUD、关系调整与 OKR 审阅   | 写入是      |
 | `lantern_workflow_batch_preview` / `apply`                                   | 技能 / 模板批量差异、冲突与确认应用         | apply 是    |
 | `lantern_uiauto_platform_*`                                                  | 探测、受控原生 App / 小程序会话、动作与脚本 | 会话是      |
+| `lantern_uiauto_platform_run_*` / `platform_batch_*`                         | 持久运行、统一 Job、批次、平台证据与取消    | 运行/批次是 |
 | `lantern_job_submit` / `get` / `events` / `wait` / `cancel`                  | 提交、观察和取消统一异步 Job                | 提交/取消是 |
 | `lantern_job_pause` / `handoff` / `resume`                                   | 暂停、人工接管和从检查点恢复 Job            | 是          |
 | `lantern_agent_trajectory_export`                                            | 将人工确认通过的 Agent 轨迹预览为脚本       | 否          |
@@ -101,13 +102,13 @@
 | `lantern_oracle_providers`                                                   | 查看脱敏后的连接器能力与配置 revision       | 否          |
 | `lantern_oracle_provider_preview` / `provider_apply`                         | 校验、预览并按 revision 保存连接器配置      | 保存为是    |
 | `lantern_oracle_query`                                                       | 通过只读连接器采集证据引用                  | 否          |
-| `lantern_oracle_evidence_list` / `evidence_read`                             | 列出或读取脱敏证据正文与 SHA-256 摘要       | 否          |
+| `lantern_oracle_evidence_list` / `evidence_read`                             | 分页列出持久化的脱敏证据摘要、正文与摘要值  | 否          |
 | `lantern_oracle_evaluate`                                                    | 按结构化断言返回确定性通过 / 失败 / 待确认  | 否          |
-| `lantern_oracle_fixture_preview`                                             | 校验 SQLite 夹具计划、主键、表权限与审批    | 本地草稿    |
+| `lantern_oracle_fixture_preview`                                             | 校验 SQLite / HTTP / 文件夹具计划与审批     | 本地草稿    |
 | `lantern_oracle_fixture_apply`                                               | 按 revision 执行受控写入并持久化账本        | 是          |
 | `lantern_oracle_approval_get`                                                | 读取高风险写入的人工审批状态与有效期        | 否          |
 | `lantern_oracle_audit_list`                                                  | 读取审批、授权消费、写入和清理审计事件      | 否          |
-| `lantern_oracle_fixture_cleanup`                                             | 按账本逆序删除精确主键记录                  | 是          |
+| `lantern_oracle_fixture_cleanup`                                             | 按账本逆序清理精确主键、HTTP 资源与文件     | 是          |
 | `lantern_oracle_fixtures` / `fixture_get`                                    | 列出或读取持久化夹具账本和清理告警          | 否          |
 | `lantern_status` / `lantern_space_list`                                      | 检查服务和活动空间                          | 否          |
 | `lantern_requirement_prepare`                                                | 启用需求链路插件、补种并迁移技能            | 是          |
@@ -203,7 +204,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、19 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / 模型 / 接口测试 / 性能测试 / 质量门禁 / 凭据治理 / 跨空间资产版本 / 外部缺陷适配 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵、跨平台适配、本机模型、HTTP API 深度执行、多步骤性能执行、质量门禁、凭据治理、本机跨空间资产版本、知识库服务、个人工作 CRUD、项目关系批量预览、OKR 审阅、工作汇报选材、技能 / 模板批量预览和无头领域档；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`。`contracts.api` 返回请求体类型、条件 / 循环 / 并行、脚本限额与安全边界，`contracts.performance` 返回多步骤 VU、时间序列、监控、导入、指标与负载确认边界，`contracts.externalDefectAdapters` 明确凭据引用、只读识别与显式提交边界。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、19 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / 模型 / 接口测试 / 性能测试 / 质量门禁 / 凭据治理 / 跨空间资产版本 / 外部缺陷适配 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用持久化 Oracle 证据、SQLite / HTTP / 文件受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵、跨平台适配与持久运行 / 批次 / 证据、本机模型、HTTP API 深度执行、多步骤性能执行、质量门禁、凭据治理、本机跨空间资产版本、知识库服务、个人工作 CRUD、项目关系批量预览、OKR 审阅、工作汇报选材、技能 / 模板批量预览和无头领域档；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，其中 `queue_task` 支持 `api_run / perf_run / platform_run`。`contracts.api` 返回请求体类型、条件 / 循环 / 并行、脚本限额与安全边界，`contracts.performance` 返回多步骤 VU、时间序列、监控、导入、指标与负载确认边界，`contracts.externalDefectAdapters` 明确凭据引用、只读识别与显式提交边界。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 `lantern_model_status` 只返回提供商 ID / 名称 / 类型、模型、脱敏主机、配置状态、声明的上下文窗口与工具 / 视觉能力，以及本机 Ollama 健康摘要；不会返回 API Key、Cookie、密码或原始私有配置。默认 `probe=true` 时会只读探测 Ollama 版本和已安装模型，传 `probe=false` 可关闭探测。原生探测只允许 loopback，不跟随重定向；远程 Ollama 按 OpenAI-compatible 提供商接入。
 
@@ -224,7 +225,7 @@
 
 目标 Agent 运行记录定位器探测和断言工具。只有 `status=confirmed` 且人工确认结果为“通过”的运行，才允许调用 `lantern_agent_trajectory_export` 生成步骤 IR 与 Playwright TypeScript / pytest 代码预览。字面量输入会转换成 `${LANTERN_INPUT_n}` / `${LANTERN_SELECT_n}` 环境变量占位；缺少唯一定位器或显式断言的动作会被跳过并在 `warnings / skipped` 中说明，不会臆造 CSS 或自动写入项目。
 
-`lantern_job_evidence` 返回统一证据引用：`agent_run` 可列出执行截图、真实存在的 trace 和运行记录，`automation_batch` 可列出逐用例报告、日志、trace 和批次记录，`queue_batch` 可列出已完成用例的运行记录及计划报告 / 日志。`lantern_job_evidence_read` 对文本支持 `offset / maxBytes`，截图以 MCP 图片内容返回并限制 8MB；只允许读取当前 Lantern 服务 `/__tb_*` 范围内的资源。`lantern_job_bundle` 汇总当前 Job、增量事件和证据引用，生成带 SHA-256 的版本化 Run Bundle；它不内嵌大文件，具体内容仍按需读取。没有真实 URI 的 trace 不会凭空出现在清单中。
+`lantern_job_evidence` 返回统一证据引用：`agent_run` 可列出执行截图、真实存在的 trace 和运行记录，`automation_batch` 可列出逐用例报告、日志、trace 和批次记录，`queue_batch` 可列出已完成用例的运行记录及计划报告 / 日志，`platform_run` 可列出平台 screenshot、UI hierarchy / component tree 和运行记录。`lantern_job_evidence_read` 对文本支持 `offset / maxBytes`，截图以 MCP 图片内容返回并限制 8MB；只允许读取当前 Lantern 服务 `/__tb_*` 范围内的资源。`lantern_job_bundle` 汇总当前 Job、增量事件和证据引用，生成带 SHA-256 的版本化 Run Bundle；它不内嵌大文件，具体内容仍按需读取。没有真实 URI 的 trace 不会凭空出现在清单中。
 
 ## 持久队列与本地 Worker
 
@@ -388,10 +389,20 @@ HTTP 对应 `/agent/visual/capture`、`/agent/visual/compare`、`/visual/baselin
 
 - `playwright-browser=available`，产生 DOM / 无障碍树 / 截图 / network / console / trace 等 Web 证据。
 - `playwright-mobile-emulation=available`，但 `realDevice=false / emulation=true`，只覆盖视口、UA、触控和缩放模拟。
-- `appium-native=planned / available=false`，依赖 Appium Server、UiAutomator2、XCUITest 与模拟器 / 真机，目前没有 Lantern 执行器。
-- `wechat-miniprogram-automator=planned / available=false`，依赖微信开发者工具、automator 与小程序项目 / 账号，目前没有 Lantern 执行器。
+- `appium-native` 默认 `available=false / APPIUM_RUNTIME_NOT_PROBED`；依赖回环 Appium Server、UiAutomator2、XCUITest 与模拟器 / 真机，显式探测通过后可创建受控 W3C WebDriver 会话。
+- `wechat-miniprogram-automator` 默认 `available=false / MINIPROGRAM_RUNTIME_NOT_PROBED`；依赖微信开发者工具、`miniprogram-automator`、项目和回环自动化端口，显式探测通过后可创建受控组件会话。
 
-查询响应明确 `executionWriteEnabled=false`。本阶段不提供原生 App 或小程序会话、动作或脚本生成，也不把移动模拟当成真机证据。HTTP 对应 `GET /__tb_uiauto/platforms`，可按 `family` 或 `adapterId` 过滤；完整设计、证据映射、安全要求与后续单平台纵向切片门槛见《跨平台自动化适配层设计》。能力清单报告 `features.platformAdapters=true` 和 `contracts.platform`。
+矩阵查询响应中的 `executionWriteEnabled=false` 只表示查询接口本身不写文件或创建会话。真正的原生 App / 小程序执行必须显式调用 `/__tb_uiauto/platforms/probe`、`/platforms/sessions*` 和 `/platforms/scripts/preview`，或对应的 `lantern_uiauto_platform_*` MCP 工具；动作受 `allowedActions` 限制，会话只在内存中保留 30 分钟。它们不会把移动模拟当作真机证据，也不会生成 Playwright 脚本。HTTP 对应 `GET /__tb_uiauto/platforms`，可按 `family` 或 `adapterId` 过滤；完整设计、证据映射和安全要求见《跨平台自动化适配层设计》。能力清单报告 `features.platformAdapters=true` 和 `contracts.platform`。
+
+### 原生平台持久运行、批次与证据
+
+交互会话之外，Appium 与小程序计划可通过 `lantern_uiauto_platform_run_preview / submit / list / get / cancel` 管理，也可用 `lantern_job_submit(queueKind="platform_run")` 提交；HTTP 对应 `/__tb_uiauto/platform-runs*`。每个运行持久化为 `platform_run` 队列任务，并映射为统一 `queue_task` Job；只有本地 Worker 领取后才会探测并打开外部运行时。计划步骤支持 `snapshot`、`screenshot` 和受 `allowedActions` 约束的 `action`，最多 50 步；明文 `input.text` 会被拒绝，必须使用 `textRef: "env:变量名"` 或 `secret:名称`，秘密值只在执行行内解析，不进入计划、运行记录或日志。
+
+`lantern_uiauto_platform_batch_preview / submit / list / get / cancel` 为多个用例创建父批次和独立运行；HTTP 对应 `/__tb_uiauto/platform-batches*`。相同 Appium Server / capabilities 或小程序项目的运行共享 `uiauto-platform:<targetKey>` 互斥键，由持久队列保证同一目标串行；批次汇总 passed / failed / blocked / cancelled / interrupted / queued / running。取消或超时会尝试关闭 Appium 会话或开发者工具连接，并把 `cleanup.closed / status / errorCode` 写入运行记录。
+
+运行、步骤、平台证据和清理回执保存在 `.lantern/local/uiauto/platform-runs/`。截图、UI hierarchy / component tree 以独立文件保存，不内嵌模型上下文；统一 Job Evidence 会列出 screenshot、snapshot 和 `platform-run-record`，`lantern_job_bundle` 可将其纳入带 SHA-256 的 Run Bundle 清单。`lantern_job_evidence_read` 可显式读取单张截图，文本层级通过平台证据接口读取。
+
+平台运行使用稳定 `platform:<implementation>:<caseKey>` 标识进入现有 Flaky、隔离和复核体系：同一用例多次运行可形成稳定 / Flaky / broken 分类，隔离会阻止普通批次在打开外部会话前执行；人工复核重跑复用原目标与计划并标记 `runKind=review`。平台证据不测量浏览器 `locator.self_healed`，因此 `locator.measured=false / selfHeal=0`，不会伪造网页定位器自愈次数。Appium 与小程序仍不自动安装外部运行时，也不提供设备云多机调度。
 
 ## 触发策略、CI 与定时入口
 
@@ -457,7 +468,7 @@ Bundle 资源通过 `lantern_run_bundle_resources` 按 kind / offset / limit 分
 
 1. 调用 `lantern_oracle_providers` 读取 `revision` 和现有脱敏连接器。
 2. 用 `lantern_oracle_provider_preview` 校验文件、HTTP 或 SQLite Provider；它不保存配置。确认后把同一组 `providers` 和 `revision` 传给 `lantern_oracle_provider_apply`。配置写入当前空间 `.lantern/local/oracle/providers.json`，并发更新会返回 `409`。
-3. 凭证只在 `credentials` 中使用 `env:变量名` 或 `secret:名称` 引用。HTTP 认证绑定与引用名分开保存；连接、元数据、MCP 参数和返回值中都不能出现明文凭证。当前本地插件可直接解析空间 `.env` / 进程环境里的 `env:` 引用；`secret:` 已保留契约，但还没有内置密钥库提供器。
+3. 凭证只在 `credentials` 中使用 `env:变量名` 或 `secret:名称` 引用。HTTP 认证绑定与引用名分开保存；连接、元数据、MCP 参数和返回值中都不能出现明文凭证。`env:` 从空间 `.env` / 进程环境解析，`secret:` 从本机受限秘密目录解析；缺失或名称不合法时按不可用处理，不回退为明文。
 4. 调用 `lantern_oracle_query` 采集证据：HTTP 仅允许 `GET / HEAD / OPTIONS` 且限制在 Provider 的允许源内；SQLite 读取连接固定以只读模式打开，服务端还会拒绝多语句和写 SQL；文件读取限制在 Provider 根目录内，并检查符号链接逃逸；环境 Provider 只能读取显式 `allowKeys`。
 5. 查询返回 `evidenceRef` 和摘要，不把真实请求头写入证据。用 `lantern_oracle_evidence_read` 读取脱敏正文；凭证、Cookie、Authorization 和类似密钥字段会替换为 `[REDACTED]`。
 6. 用 `lantern_oracle_evaluate` 显式列出 UI、接口、数据库或文件来源的断言。每项必须引用真实 `evidenceRef` 和对应 Provider；`expected` 只表示业务预期值。接口不接受模型提交自定义规则代码，自定义规则只能由应用代码注册。
@@ -470,15 +481,15 @@ Bundle 资源通过 `lantern_run_bundle_resources` 按 kind / offset / limit 分
 - `lantern_uiauto_agent_network` 返回最近失败请求、导航拦截、模拟决策和规则清单。`simulated=true` 或 `simulationManifest.simulated=true` 时必须标记为模拟场景，不能冒充真实接口证据。
 - 文档导航即使命中 Mock，仍先受 `allowedOrigins` 约束，不能用模拟规则绕过导航边界。网络模拟当前接入 Agent / 交互探索运行时，不会自动改写确定性生成的 Playwright 测试脚本或 CI 配置。
 
-### 受控 SQLite 夹具与清理账本
+### 受控测试数据夹具与清理账本
 
-当前受控写入只支持结构化 SQLite 插入，不接受任意 SQL。Provider 必须同时声明 `capabilities.write=true`、`policy.allowWrite=true`、`connection.readOnly=false` 和显式的 `allowWriteTables`；读取连接器仍固定以 SQLite 只读模式打开。
+夹具写入支持三类单 Provider 计划：SQLite 结构化 insert、HTTP 白名单请求和新文件白名单创建，不接受任意 SQL、任意 HTTP 请求或覆盖已有文件。Provider 必须同时声明 `capabilities.write=true` 和 `policy.allowWrite=true`。SQLite 继续要求 `readOnly=false` 与 `allowWriteTables`；HTTP 要求 `allowWriteRequests` 显式列出方法、请求路径、清理方法和清理路径，只允许 POST / PUT / PATCH，清理只允许 DELETE / POST；文件要求 `allowWriteFiles` 显式列出 Provider 根目录内的相对文件路径，只新建 0600 普通文件并拒绝符号链接和已有文件。
 
-1. 调用 `lantern_oracle_fixture_preview`，传入 `idempotencyKey`、`runId`、`providerId` 和 `operations`。每个操作只包含表名与非敏感字段值，服务端从 SQLite schema 推导完整主键，拒绝无主键表、未知列、未授权表以及 token / password / cookie 等敏感列名。
-2. 预览结果包含隔离命名空间、单 Provider 计划、精确主键、`approvalRequirement` 和 `revision`。计划默认 10 分钟过期；它不会写入测试数据。
-3. 调用 `lantern_oracle_fixture_apply`，必须携带 `planId` 与 `expectedRevision`。Provider 配置变更、计划过期或重复幂等键都会按结构化规则处理；相同幂等键不会再次插入已登记的数据。production 计划还必须携带经本机审批页批准的一次性 `approvalId`。
-4. 写入前先持久化账本意图，再开启 SQLite 事务逐项插入。任一操作失败会回滚事务并执行清理，账本保留 `rolled_back` 或 `rollback_failed` 状态和原始错误。
-5. 测试完成后调用 `lantern_oracle_fixture_cleanup`。清理按登记逆序执行，只允许删除账本中记录的完整主键，并要求目标表仍在当前 Provider 的 `allowWriteTables` 中。行已不存在视为成功；Provider 被移除或表权限被撤回会留下 `resource_not_cleaned` 告警，可恢复配置后重试。
+1. 调用 `lantern_oracle_fixture_preview`，传入 `idempotencyKey`、`runId`、`providerId` 和 `operations`。SQLite 从 schema 推导完整主键；HTTP 操作包含白名单 `method / path / resourceId` 与可选 `query / body`，路径模板支持 `{resourceId}`；文件操作为白名单 `path` 与 `content`。三类计划都拒绝 token、password、cookie 等敏感字段。
+2. 预览结果包含隔离命名空间、Provider 类型、目标、`approvalRequirement` 和 `revision`。计划默认 10 分钟过期；它不会写入测试数据。
+3. 调用 `lantern_oracle_fixture_apply`，必须携带 `planId` 与 `expectedRevision`。Provider 配置变更、计划过期或重复幂等键都会按结构化规则处理；相同幂等键不会再次写入已登记的数据。production 计划还必须携带经本机审批页批准的一次性 `approvalId`。
+4. 写入前先持久化账本意图。SQLite 以事务执行，任一操作失败会回滚；HTTP 与文件按顺序执行，失败时逆序清理已经成功的资源，账本保留 `rolled_back` 或 `rollback_failed` 状态和原始错误。
+5. 测试完成后调用 `lantern_oracle_fixture_cleanup`。SQLite 只删除账本中完整主键并复核 `allowWriteTables`；HTTP 只调用白名单清理路径；文件只删除本次新建的普通文件。资源已不存在视为成功；Provider 被移除、权限撤回或目标已不再是普通文件会留下告警供恢复配置后重试。
 6. 账本保存在当前空间 `.lantern/local/oracle/fixtures/`，`lantern_oracle_fixtures` / `fixture_get` 可随时查看。不要把清理失败误报为已完成。
 7. 托管 `agent_run` 可在 `lantern_job_submit` 中传入 `fixtureIds`。夹具预览的 `runId` 必须与 Job 的 `idempotencyKey` 一致，服务端会校验账本命名空间和 `applied` 状态，避免把其他任务的数据挂到当前运行。
 8. 运行正常完成、结果为不通过、预算 / 超时、执行停止、异常退出或服务重启发现 `running` 任务中断时，会自动清理关联账本。暂停和人工接管只保留任务，不提前清理；恢复后到终态再执行。Job 的 `resource.fixtureCleanup` 与 `run.fixture.cleanup` 事件给出 `cleaned / cleanup_failed`、未解决数量和告警码；清理失败不会伪造为成功，也不会覆盖业务结果。
@@ -488,12 +499,12 @@ Bundle 资源通过 `lantern_run_bundle_resources` 按 kind / offset / limit 分
 - `production` 可写 Provider 必须配置 `policy.approval=before_risky_write`。预览会创建一个本机审批页地址，默认 10 分钟内由用户勾选核对项并点击“批准一次”或“拒绝”。MCP 不提供代为批准工具，也不会返回页面确认凭证。
 - 批准只绑定当前计划 revision、Provider、命名空间、操作表、主键和值摘要，有效期 15 分钟且最多消费一次。应用时传入与计划一致的 `approvalId`；拒绝、过期、作用域不一致或重复使用都会拒绝写入。
 - `staging` 仍使用显式 `approvalConfirmed=true` 与至少 5 个字符的 `approvalNote`，不会生成 production 级别的一次性人工页面。
-- `cross_system_write` 和 `irreversible` 已纳入同一策略分类与审批要求，但当前 SQLite 夹具不支持跨 Provider、update 或 delete 创建动作，因此这些操作没有可执行入口。当前只支持单 Provider 的结构化 insert。
+- `cross_system_write` 和 `irreversible` 已纳入同一策略分类与审批要求。夹具仍限定单个 Provider；SQLite 只插入，HTTP 只调用声明过的方法与路径，文件只新建，不做跨 Provider 事务、任意 update / delete 或文件覆盖。
 - 审批请求、批准 / 拒绝、一次性授权消费、production 写入、失败回滚和清理结果写入 `.lantern/local/oracle/audit/events.jsonl`。`lantern_oracle_audit_list` 可读取最近审计；记录不包含审批页面凭证、SQLite 路径或字段值。
 
-当前边界：`HTTP / API` 与文件夹具写入尚未开放；本地审批页是单用户本机人工确认边界，不是远程多用户认证或 RBAC 系统。
+本地审批页是单用户本机人工确认边界，不是远程多用户认证或 RBAC 系统。HTTP Provider 默认不跟随重定向，避免把请求带到未批准的目标源。
 
-证据存储仍在当前 Lantern 服务进程内，重启后旧 `evidenceRef` 会变成缺失并进入 `needs_manual`，不会误判通过；跨进程持久化证据包和 API / 文件夹具写入属于后续增量。HTTP Provider 默认不跟随重定向，避免把请求带到未批准的目标源。
+每条 Oracle 证据按引用哈希原子保存到当前空间 `.lantern/local/oracle/evidence/`，服务重启后仍可按 `evidenceRef` 读取。`evidence_list` 返回 `total / limit / offset / nextOffset / revision`；读取和判定继续校验 SHA-256，损坏、缺失或被篡改的记录只能进入缺失或 `needs_manual`，不会被判为通过。
 
 所有 MCP 工具都声明风险标注；只读工具不会修改任务，提交、取消和写工具需要调用方按授权边界确认。Codex 断开不会终止 Lantern 内的批次、Agent、队列计划或持久队列任务，重新连接后可用已知 `jobId` 继续读取状态与增量事件。
 
@@ -779,7 +790,7 @@ Lantern 对需求分析内容计算稳定的 `revision` 指纹。所有修改已
 
 ## 当前范围
 
-当前覆盖需求文档、需求分析、测试点、需求拆解 XMind、模型能力与本机 Ollama 健康、HTTP API 深度场景与 OpenAPI 导入、多步骤性能执行与脚本导入、质量门禁、凭据治理与 Executor Policy 预检、按功能 / 接口 / 性能 / 自动化类型分派的用例生成与审查、Playwright / pytest / Selenium 脚手架、受控 Appium / 小程序会话、功能用例转 UI 自动化、受控页面探索与脚本写入、自动化正式运行、单条用例执行与写回、外部缺陷适配器、业务地图读写 / 登录 / 本地资料 / AI 识别、知识库、待办 / 任务、项目与人生管理、工作汇报真实材料、技能 / 模板批量预览，以及当前空间外接 MCP 的通用发现与调用。外接 MCP 与工作台使用同一份连接配置；这不等于将所有内置插件或所有 HTTP API 都当作稳定的 MCP 契约，后续能力仍通过同一 Bridge 模式扩展。
+当前覆盖需求文档、需求分析、测试点、需求拆解 XMind、模型能力与本机 Ollama 健康、HTTP API 深度场景与 OpenAPI 导入、多步骤性能执行与脚本导入、质量门禁、凭据治理与 Executor Policy 预检、按功能 / 接口 / 性能 / 自动化类型分派的用例生成与审查、Playwright / pytest / Selenium 脚手架、受控 Appium / 小程序会话与持久运行 / 批次 / 平台证据、持久化 Oracle 证据与 SQLite / HTTP / 文件受控夹具、功能用例转 UI 自动化、受控页面探索与脚本写入、自动化正式运行、单条用例执行与写回、外部缺陷适配器、业务地图读写 / 登录 / 本地资料 / AI 识别、知识库、待办 / 任务、项目与人生管理、工作汇报真实材料、技能 / 模板批量预览，以及当前空间外接 MCP 的通用发现与调用。外接 MCP 与工作台使用同一份连接配置；这不等于将所有内置插件或所有 HTTP API 都当作稳定的 MCP 契约，后续能力仍通过同一 Bridge 模式扩展。
 
 ## 缺陷提交
 

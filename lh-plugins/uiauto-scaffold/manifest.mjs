@@ -1,9 +1,9 @@
 /**
  * 自动化项目脚手架：可选技术栈注册表。
  *
- * 首期只落地 Playwright + TypeScript（UI）。pytest / Selenium 标记为 planned，
- * 前端灰显「规划中」；后续补齐时只需要新增骨架并把 status 改成 ready，
- * 页面、接口与项目记录都不需要改。
+ * 当前提供 Playwright + TypeScript、pytest 和 Selenium + Java 三套 ready 骨架；
+ * 新增技术栈时只需要登记骨架并把 status 设为 ready，页面、接口与项目记录
+ * 沿用同一注册表。
  *
  * `skeleton` 指向空间里的骨架 JSON（`<空间>/.lantern/config/uiauto/skeleton/<id>.json`）：
  * 向导里显示的选项与生成出来的文件都以那份骨架为准，这里只是缺省值与兜底。

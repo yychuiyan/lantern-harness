@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { describe, it } from 'node:test';
 
+import { spaceLocalFile } from '../../builtin/session/space-layout.mjs';
 import {
   ORACLE_CONTRACT_VERSION,
   createAssertionSpec,
@@ -152,5 +156,61 @@ describe('Oracle Provider 与证据契约', () => {
         }),
       /证据引用已存在/,
     );
+  });
+
+  it('文件证据跨实例恢复，并保留分页、revision 与完整性校验', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lantern-oracle-evidence-'));
+    try {
+      const first = createOracleEvidenceStore({ root });
+      first.record(
+        {
+          evidenceRef: 'ev_persisted_order',
+          source: 'database',
+          providerId: 'orders-db',
+          operation: 'query',
+          observed: { row: { id: 'ORD-1', status: 'paid' } },
+        },
+        new Date('2026-12-20T10:00:00.000Z'),
+      );
+      first.record(
+        {
+          evidenceRef: 'ev_persisted_api',
+          source: 'api',
+          providerId: 'orders-api',
+          operation: 'read',
+          observed: { body: { status: 'paid' } },
+        },
+        new Date('2026-12-20T10:01:00.000Z'),
+      );
+
+      const reopened = createOracleEvidenceStore({ root });
+      const fact = reopened.get('ev_persisted_order');
+      assert.equal(fact?.observed.row.status, 'paid');
+      assert.deepEqual(verifyOracleEvidenceIntegrity(fact), {
+        ok: true,
+        code: '',
+        message: '',
+      });
+      const page = reopened.listPage({ limit: 1, offset: 0 });
+      assert.equal(page.total, 2);
+      assert.equal(page.items.length, 1);
+      assert.equal(page.nextOffset, 1);
+      assert.match(page.revision, /^[a-f0-9]{64}$/);
+      assert.equal(reopened.listPublic({ source: 'api' }).length, 1);
+
+      const directory = spaceLocalFile(root, 'oracle', 'evidence');
+      for (const name of fs.readdirSync(directory)) {
+        if (!name.endsWith('.json')) continue;
+        const file = path.join(directory, name);
+        const stored = JSON.parse(fs.readFileSync(file, 'utf8'));
+        if (stored.evidenceRef !== 'ev_persisted_order') continue;
+        stored.observed.row.status = 'cancelled';
+        fs.writeFileSync(file, `${JSON.stringify(stored)}\n`);
+      }
+      const corrupted = createOracleEvidenceStore({ root }).get('ev_persisted_order');
+      assert.equal(verifyOracleEvidenceIntegrity(corrupted).code, 'evidence_integrity_failed');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
   });
 });

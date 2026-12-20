@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 
 import { listAutomationProjectRuns } from '../lh-uiauto.mjs';
+import { getPlatformRun, loadPlatformExecutionRecords } from '../uiauto-explorer/platform-runs.mjs';
 import { summarizeAutomationBatch } from './batch-shards.mjs';
 import { classifyAutomationFailure } from './failure-classification.mjs';
 import { listBatches, readAutomationLinks, readBatch, readBatchShard } from './store.mjs';
@@ -112,6 +113,12 @@ function compactRecord(record) {
     version: record.version,
     iterationFile: record.iterationFile,
     tag: record.tag,
+    ...(record.platform ? { platform: record.platform } : {}),
+    ...(record.platformImplementation
+      ? { platformImplementation: record.platformImplementation }
+      : {}),
+    ...(record.platformRunId ? { platformRunId: record.platformRunId } : {}),
+    ...(record.platformBatchId ? { platformBatchId: record.platformBatchId } : {}),
   };
 }
 
@@ -192,6 +199,7 @@ export function loadAutomationExecutionRecords(root, options = {}) {
       records.push(recordFromBatch(root, batch, summary, item, run));
     }
   }
+  records.push(...loadPlatformExecutionRecords(root, { includeReview: includeReview }));
   return records.sort((left, right) =>
     String(left.finishedAt).localeCompare(String(right.finishedAt)),
   );
@@ -452,6 +460,44 @@ function reviewStatus(task, attempts) {
 }
 
 function reviewAttemptView(root, task, rawAttempt) {
+  if (rawAttempt.platformRunId) {
+    let run;
+    try {
+      run = getPlatformRun(root, rawAttempt.platformRunId);
+    } catch {
+      return {
+        ...rawAttempt,
+        status: rawAttempt.status === 'creating' ? 'error' : 'missing',
+        outcome: '',
+        error: '平台复核运行不存在',
+      };
+    }
+    const terminal = ['passed', 'failed', 'blocked', 'cancelled', 'interrupted'].includes(
+      run.status,
+    );
+    return {
+      ...rawAttempt,
+      status: terminal
+        ? 'completed'
+        : ['queued', 'running', 'cancelling'].includes(run.status)
+          ? 'pending'
+          : 'pending',
+      outcome: terminal
+        ? run.status === 'passed'
+          ? 'passed'
+          : run.status === 'cancelled'
+            ? 'incomplete'
+            : 'failed'
+        : '',
+      runId: run.id,
+      platformRunId: run.id,
+      platformStatus: run.status,
+      reportUrl: '',
+      durationMs: finiteInt(run.durationMs),
+      error: redactOperationalText(run.error || ''),
+      finishedAt: run.finishedAt || '',
+    };
+  }
   const batch = rawAttempt.batchId ? readBatch(root, rawAttempt.batchId) : null;
   if (!batch) {
     return {
@@ -980,6 +1026,19 @@ export async function triggerStabilityReviewRerun(root, id, raw = {}) {
       };
     }
   }
+  if (existingAttempt?.platformRunId) {
+    try {
+      const platformRun = getPlatformRun(root, existingAttempt.platformRunId);
+      return {
+        revision: state.revision,
+        review: reviewView(root, task),
+        platformRun,
+        duplicate: true,
+      };
+    } catch {
+      // 平台运行记录缺失时按新的复核重跑处理。
+    }
+  }
   if (current.status === 'closed') fail('复核任务已关闭，不能继续重跑', 409);
   if (current.pending) fail('已有复核重跑批次正在排队或运行', 409, 'REVIEW_RERUN_PENDING');
   if (current.rerunsUsed >= current.maxReruns) {
@@ -1006,6 +1065,7 @@ export async function triggerStabilityReviewRerun(root, id, raw = {}) {
       attempt: attemptNo,
       idempotencyKey,
       batchId: '',
+      platformRunId: '',
       status: 'creating',
       triggeredAt: new Date().toISOString(),
       triggeredBy: clean(raw.actor, 120) || 'user',
@@ -1014,6 +1074,47 @@ export async function triggerStabilityReviewRerun(root, id, raw = {}) {
     target.updatedAt = new Date().toISOString();
     return draft;
   });
+  const isPlatform = task.automationCaseId.startsWith('platform:');
+  if (isPlatform) {
+    const { rerunPlatformRunForReview } = await import('../uiauto-explorer/platform-runs.mjs');
+    try {
+      const rerun = rerunPlatformRunForReview(root, task.baseline.evidence?.platformRunId, {
+        idempotencyKey,
+        reviewTaskId: task.id,
+      });
+      const updated = mutateStabilityState(root, reserved.revision, (draft) => {
+        const target = findTask(draft, task.id);
+        const attempt = target.attempts.find((item) => item.idempotencyKey === idempotencyKey);
+        if (attempt) {
+          attempt.platformRunId = rerun.run.id;
+          attempt.queueTaskId = rerun.run.queueTaskId || '';
+          attempt.status = 'pending';
+        }
+        return draft;
+      });
+      return {
+        revision: updated.revision,
+        review: reviewView(root, findTask(updated, task.id)),
+        platformRun: rerun.run,
+        duplicate: rerun.duplicate,
+      };
+    } catch (error) {
+      try {
+        mutateStabilityState(root, reserved.revision, (draft) => {
+          const target = findTask(draft, task.id);
+          target.attempts = target.attempts.filter(
+            (attempt) => attempt.idempotencyKey !== idempotencyKey,
+          );
+          target.status = target.attempts.length ? 'needs_manual_review' : 'open';
+          target.updatedAt = new Date().toISOString();
+          return draft;
+        });
+      } catch {
+        // 保留原来的平台创建错误。
+      }
+      throw error;
+    }
+  }
   const { getBatch, startBatch, stopBatch } = await import('./service.mjs');
   let batch;
   try {

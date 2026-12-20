@@ -9,7 +9,8 @@ import {
   createApprovalRequest,
   evaluateWritePolicy,
 } from './approval-service.mjs';
-import { requireOracleId } from './contracts.mjs';
+import { requireOracleId, resolveProviderCredentials } from './contracts.mjs';
+import { resolveOracleCredential } from './credential-resolver.mjs';
 import {
   cleanupFixtureLedger,
   cleanupLedgerSummary,
@@ -25,6 +26,8 @@ const MAX_FIXTURE_PLAN_TTL_MS = 60 * 60 * 1000;
 const IDENTIFIER = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const SENSITIVE_COLUMN =
   /(?:password|passwd|pwd|token|api[-_]?key|secret|authorization|cookie|credential|private[-_]?key)/i;
+const RESOURCE_ID = /^[A-Za-z0-9][A-Za-z0-9._:@-]{0,199}$/;
+const APPLIED_FIXTURE_STATUSES = new Set(['inserted', 'sent', 'written']);
 const locks = new Map();
 
 const nowIso = (now) => (now instanceof Date ? now : new Date(now)).toISOString();
@@ -126,7 +129,151 @@ function normalizeValues(input) {
   return values;
 }
 
-function normalizeOperations(items) {
+function normalizeFixtureJson(value, label, depth = 0) {
+  if (value === null || typeof value === 'boolean') return value;
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw errorWithStatus(`${label} 不能包含非有限数值`);
+    return value;
+  }
+  if (typeof value === 'string') {
+    if (value.length > 200_000) throw errorWithStatus(`${label} 文本过长`);
+    return value;
+  }
+  if (value === undefined) return null;
+  if (depth > 12) throw errorWithStatus(`${label} 嵌套层级过深`);
+  if (Array.isArray(value)) {
+    if (value.length > 1000) throw errorWithStatus(`${label} 数组过长`);
+    return value.map((item) => normalizeFixtureJson(item, label, depth + 1));
+  }
+  if (!value || typeof value !== 'object') throw errorWithStatus(`${label} 只允许 JSON 数据`);
+  const entries = Object.entries(value);
+  if (entries.length > 200) throw errorWithStatus(`${label} 字段过多`);
+  const result = {};
+  for (const [key, item] of entries) {
+    if (
+      key === '__proto__' ||
+      key === 'constructor' ||
+      key === 'prototype' ||
+      SENSITIVE_COLUMN.test(key)
+    ) {
+      throw errorWithStatus(`${label} 不允许敏感字段 ${key}`);
+    }
+    result[key] = normalizeFixtureJson(item, `${label}.${key}`, depth + 1);
+  }
+  return result;
+}
+
+function normalizeHttpQuery(input) {
+  if (input === undefined || input === null) return {};
+  const value = normalizeFixtureJson(input, 'HTTP fixture query');
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw errorWithStatus('HTTP fixture query 必须是对象');
+  }
+  if (Object.keys(value).length > 50) throw errorWithStatus('HTTP fixture query 字段过多');
+  for (const [key, item] of Object.entries(value)) {
+    if (
+      !/^[A-Za-z0-9_.-]{1,80}$/.test(key) ||
+      !['string', 'number', 'boolean'].includes(typeof item)
+    ) {
+      throw errorWithStatus(`HTTP fixture query.${key} 不合法`);
+    }
+  }
+  return value;
+}
+
+function normalizeResourceId(value, label = '资源 ID') {
+  const id = String(value ?? '').trim();
+  if (!RESOURCE_ID.test(id)) throw errorWithStatus(`${label} 不合法`);
+  return id;
+}
+
+function concreteWritePath(template, resourceId) {
+  return String(template || '').replaceAll('{resourceId}', encodeURIComponent(resourceId));
+}
+
+function normalizeHttpOperation(provider, item, index, id) {
+  const method = String(item?.method || '')
+    .trim()
+    .toUpperCase();
+  if (!['POST', 'PUT', 'PATCH'].includes(method)) {
+    throw errorWithStatus('HTTP fixture method 只允许 POST、PUT 或 PATCH');
+  }
+  const template = String(item?.path || '').trim();
+  const route = (provider.connection?.allowWriteRequests || []).find(
+    (candidate) => candidate.method === method && candidate.path === template,
+  );
+  if (!route)
+    throw errorWithStatus(`HTTP fixture 请求 ${method} ${template} 未在 allowWriteRequests 中授权`);
+  const resourceId = normalizeResourceId(item?.resourceId);
+  const path = concreteWritePath(route.path, resourceId);
+  const query = normalizeHttpQuery(item?.query);
+  const body =
+    item?.body === undefined
+      ? null
+      : normalizeFixtureJson(item.body, `HTTP fixture ${method} body`);
+  const bodyBytes = Buffer.byteLength(JSON.stringify(body ?? null));
+  if (bodyBytes > 256 * 1024) throw errorWithStatus('HTTP fixture body 超过 256KB');
+  return {
+    id,
+    kind: 'http.request',
+    method,
+    routePath: route.path,
+    path,
+    query,
+    body,
+    resourceId,
+    resourceType: 'http_resource',
+    key: { resourceId },
+    cleanup: {
+      action: 'http',
+      providerId: provider.id,
+      target: {
+        method: route.cleanupMethod,
+        path: concreteWritePath(route.cleanupPath, resourceId),
+        resourceId,
+      },
+    },
+  };
+}
+
+function normalizeFileOperation(provider, item, index, id) {
+  const requested = String(item?.path || item?.filePath || '')
+    .trim()
+    .replaceAll('\\', '/');
+  if (!provider.connection?.allowWriteFiles?.includes(requested)) {
+    throw errorWithStatus(`文件 ${requested} 不在 Provider allowWriteFiles 中`, 403);
+  }
+  const format =
+    provider.connection?.format || (typeof item?.content === 'string' ? 'text' : 'json');
+  const contentType =
+    format === 'json' ? 'json' : typeof item?.content === 'string' ? 'text' : 'json';
+  const content =
+    contentType === 'json'
+      ? normalizeFixtureJson(item?.content, 'file fixture content')
+      : normalizeFixtureJson(String(item?.content ?? ''), 'file fixture content');
+  const bytes = Buffer.byteLength(
+    contentType === 'json' ? `${JSON.stringify(content, null, 2)}\n` : String(content),
+  );
+  if (bytes > 1024 * 1024) throw errorWithStatus('文件 fixture 内容超过 1MB');
+  return {
+    id,
+    kind: 'file.write',
+    path: requested,
+    format: contentType,
+    content,
+    bytes,
+    resourceType: 'file',
+    resourceId: requested,
+    key: { path: requested },
+    cleanup: {
+      action: 'file',
+      providerId: provider.id,
+      target: { path: requested },
+    },
+  };
+}
+
+function normalizeOperations(items, provider) {
   if (!Array.isArray(items) || items.length < 1 || items.length > 50) {
     throw errorWithStatus('operations 必须包含 1-50 个操作');
   }
@@ -135,6 +282,11 @@ function normalizeOperations(items) {
     const id = requireOracleId(item?.id || `op_${index + 1}`, '操作 ID');
     if (ids.has(id)) throw errorWithStatus(`操作 ID 重复：${id}`);
     ids.add(id);
+    if (provider.kind === 'http') return normalizeHttpOperation(provider, item, index, id);
+    if (provider.kind === 'file') return normalizeFileOperation(provider, item, index, id);
+    if (provider.kind !== 'database') {
+      throw errorWithStatus('fixture 写入只支持 SQLite、HTTP 或文件 Provider');
+    }
     return {
       id,
       kind: 'sqlite.insert',
@@ -142,6 +294,37 @@ function normalizeOperations(items) {
       values: normalizeValues(item?.values),
     };
   });
+}
+
+function safeFileTarget(provider, relative, createParents = false) {
+  let root;
+  try {
+    root = fs.realpathSync(provider.connection.root);
+  } catch {
+    throw errorWithStatus('文件 Provider 根目录不存在', 404);
+  }
+  const target = path.resolve(root, relative);
+  if (target === root || !target.startsWith(`${root}${path.sep}`)) {
+    throw errorWithStatus('文件 fixture 路径超出 Provider 根目录', 403);
+  }
+  const segments = relative.split('/').filter(Boolean);
+  let cursor = root;
+  for (const segment of segments.slice(0, -1)) {
+    cursor = path.join(cursor, segment);
+    if (fs.existsSync(cursor)) {
+      const stat = fs.lstatSync(cursor);
+      if (stat.isSymbolicLink()) throw errorWithStatus('文件 fixture 路径不能经过符号链接', 403);
+      if (!stat.isDirectory()) throw errorWithStatus('文件 fixture 父路径不是目录', 409);
+    } else if (createParents) {
+      fs.mkdirSync(cursor, { mode: 0o700 });
+    }
+  }
+  if (fs.existsSync(target)) {
+    const stat = fs.lstatSync(target);
+    if (stat.isSymbolicLink()) throw errorWithStatus('文件 fixture 不能写入符号链接', 403);
+    throw errorWithStatus('文件 fixture 只允许新建，目标文件已经存在', 409);
+  }
+  return target;
 }
 
 async function loadSqlite() {
@@ -154,20 +337,44 @@ function providerMap(providers) {
   return new Map((Array.isArray(providers) ? providers : []).map((item) => [item.id, item]));
 }
 
-function requireWriteProvider(provider, table) {
+function requireWriteProvider(provider, operation) {
   if (!provider) throw errorWithStatus('找不到 Provider', 404);
-  if (provider.kind !== 'database' || (provider.connection?.driver || 'sqlite') !== 'sqlite') {
-    throw errorWithStatus('fixture 写入当前只支持 SQLite 数据库 Provider');
-  }
   if (!provider.capabilities?.write || !provider.policy?.allowWrite) {
     throw errorWithStatus('Provider 未允许写入');
   }
-  if (!fs.existsSync(provider.connection.path)) {
-    throw errorWithStatus('SQLite fixture 数据库文件不存在', 404);
+  if (provider.kind === 'database') {
+    if ((provider.connection?.driver || 'sqlite') !== 'sqlite') {
+      throw errorWithStatus('数据库 fixture 写入只支持 SQLite Provider');
+    }
+    const table = typeof operation === 'string' ? operation : operation?.table;
+    if (!fs.existsSync(provider.connection.path)) {
+      throw errorWithStatus('SQLite fixture 数据库文件不存在', 404);
+    }
+    if (!provider.connection.allowWriteTables?.includes(table)) {
+      throw errorWithStatus(`表 ${table} 不在 Provider allowWriteTables 中`, 403);
+    }
+    return;
   }
-  if (!provider.connection.allowWriteTables?.includes(table)) {
-    throw errorWithStatus(`表 ${table} 不在 Provider allowWriteTables 中`, 403);
+  if (provider.kind === 'http') {
+    const method = String(operation?.method || '').toUpperCase();
+    const routePath = String(operation?.routePath || '');
+    if (
+      !provider.connection.allowWriteRequests?.some(
+        (item) => item.method === method && item.path === routePath,
+      )
+    ) {
+      throw errorWithStatus(`HTTP 请求 ${method} ${routePath} 不在 allowWriteRequests 中`, 403);
+    }
+    return;
   }
+  if (provider.kind === 'file') {
+    const filePath = typeof operation === 'string' ? operation : operation?.path;
+    if (!provider.connection.allowWriteFiles?.includes(filePath)) {
+      throw errorWithStatus(`文件 ${filePath} 不在 allowWriteFiles 中`, 403);
+    }
+    return;
+  }
+  throw errorWithStatus('fixture 写入只支持 SQLite、HTTP 或文件 Provider');
 }
 
 function approvalRequirement(provider) {
@@ -219,27 +426,69 @@ function approvalScopeForPlan(plan) {
     planId: plan.id,
     planRevision: plan.revision,
     providerId: plan.providerId,
+    providerKind: plan.providerKind || '',
     environment: plan.environment,
     namespace: plan.namespace.name,
-    operations: plan.operations.map((operation) => ({
-      id: operation.id,
-      table: operation.table,
-      key: operation.key,
-      valuesHash: sha256(operation.values),
-    })),
+    operations: plan.operations.map((operation) =>
+      operation.kind === 'sqlite.insert'
+        ? {
+            id: operation.id,
+            table: operation.table,
+            key: operation.key,
+            valuesHash: sha256(operation.values),
+          }
+        : operation.kind === 'http.request'
+          ? {
+              id: operation.id,
+              method: operation.method,
+              path: operation.path,
+              query: operation.query,
+              bodyHash: sha256(operation.body),
+              resourceId: operation.resourceId,
+            }
+          : {
+              id: operation.id,
+              path: operation.path,
+              format: operation.format,
+              contentHash: sha256(operation.content),
+            },
+    ),
   };
 }
 
 function approvalSummaryForPlan(plan) {
+  const targets =
+    plan.operations[0]?.kind === 'sqlite.insert'
+      ? [...new Set(plan.operations.map((operation) => operation.table))]
+      : plan.operations[0]?.kind === 'http.request'
+        ? [...new Set(plan.operations.map((operation) => `${operation.method} ${operation.path}`))]
+        : [...new Set(plan.operations.map((operation) => operation.path))];
   return {
-    title: 'SQLite 测试数据写入',
+    title:
+      plan.providerKind === 'http'
+        ? 'HTTP 测试数据夹具写入'
+        : plan.providerKind === 'file'
+          ? '文件测试数据夹具写入'
+          : 'SQLite 测试数据写入',
     providerId: plan.providerId,
+    providerKind: plan.providerKind,
     environment: plan.environment,
     namespace: plan.namespace.name,
     operationCount: plan.operations.length,
-    tables: [...new Set(plan.operations.map((operation) => operation.table))],
+    tables: targets,
     rows: plan.operations.map((operation) => ({
-      table: operation.table,
+      target:
+        operation.kind === 'sqlite.insert'
+          ? operation.table
+          : operation.kind === 'http.request'
+            ? `${operation.method} ${operation.path}`
+            : operation.path,
+      table:
+        operation.kind === 'sqlite.insert'
+          ? operation.table
+          : operation.kind === 'http.request'
+            ? `${operation.method} ${operation.path}`
+            : operation.path,
       key: operation.key,
     })),
     risks: [...(plan.approvalRequirement.risks || [])],
@@ -284,56 +533,81 @@ export async function previewFixturePlan(options = {}) {
   const providerId = requireOracleId(input.providerId, 'Provider ID');
   const provider = providerMap(options.providers).get(providerId);
   if (!provider) throw errorWithStatus('找不到 Provider', 404);
-  const operations = normalizeOperations(input.operations);
-  for (const operation of operations) requireWriteProvider(provider, operation.table);
+  const operations = normalizeOperations(input.operations, provider);
+  for (const operation of operations) requireWriteProvider(provider, operation);
 
-  const sqlite = await loadSqlite();
+  const sqlite = provider.kind === 'database' ? await loadSqlite() : null;
   let database;
+  let normalized = operations;
   try {
-    database = new sqlite.DatabaseSync(provider.connection.path, { readOnly: true });
     const resourceKeys = new Set();
-    const normalized = operations.map((operation) => {
-      const schema = tableColumns(database, operation.table);
-      if (!schema.length) throw errorWithStatus(`数据表 ${operation.table} 不存在`);
-      const columns = new Map(schema.map((column) => [column.name, column]));
-      for (const column of Object.keys(operation.values)) {
-        if (!columns.has(column)) {
-          throw errorWithStatus(`数据表 ${operation.table} 不存在列 ${column}`);
+    if (provider.kind === 'database') {
+      database = new sqlite.DatabaseSync(provider.connection.path, { readOnly: true });
+      normalized = operations.map((operation) => {
+        const schema = tableColumns(database, operation.table);
+        if (!schema.length) throw errorWithStatus(`数据表 ${operation.table} 不存在`);
+        const columns = new Map(schema.map((column) => [column.name, column]));
+        for (const column of Object.keys(operation.values)) {
+          if (!columns.has(column)) {
+            throw errorWithStatus(`数据表 ${operation.table} 不存在列 ${column}`);
+          }
         }
-      }
-      const primaryKey = schema
-        .filter((column) => Number(column.pk) > 0)
-        .sort((left, right) => Number(left.pk) - Number(right.pk))
-        .map((column) => column.name);
-      if (!primaryKey.length) {
-        throw errorWithStatus(`数据表 ${operation.table} 必须定义主键，才能精确清理 fixture`);
-      }
-      const missingKey = primaryKey.filter(
-        (column) => !Object.prototype.hasOwnProperty.call(operation.values, column),
-      );
-      if (missingKey.length) {
-        throw errorWithStatus(`fixture values 缺少主键列：${missingKey.join('、')}`);
-      }
-      const key = Object.fromEntries(
-        primaryKey.map((column) => [column, operation.values[column]]),
-      );
-      const resourceId = JSON.stringify(key);
-      if (resourceId.length > 300) throw errorWithStatus('fixture 主键值过长');
-      const resourceKey = `${operation.table}\u0000${resourceId}`;
-      if (resourceKeys.has(resourceKey)) {
-        throw errorWithStatus(`计划包含重复 fixture 主键：${operation.table} ${resourceId}`);
-      }
-      resourceKeys.add(resourceKey);
-      return {
-        ...operation,
-        key,
-        cleanup: {
-          driver: 'sqlite',
-          table: operation.table,
+        const primaryKey = schema
+          .filter((column) => Number(column.pk) > 0)
+          .sort((left, right) => Number(left.pk) - Number(right.pk))
+          .map((column) => column.name);
+        if (!primaryKey.length) {
+          throw errorWithStatus(`数据表 ${operation.table} 必须定义主键，才能精确清理 fixture`);
+        }
+        const missingKey = primaryKey.filter(
+          (column) => !Object.prototype.hasOwnProperty.call(operation.values, column),
+        );
+        if (missingKey.length) {
+          throw errorWithStatus(`fixture values 缺少主键列：${missingKey.join('、')}`);
+        }
+        const key = Object.fromEntries(
+          primaryKey.map((column) => [column, operation.values[column]]),
+        );
+        const resourceId = JSON.stringify(key);
+        if (resourceId.length > 300) throw errorWithStatus('fixture 主键值过长');
+        const resourceKey = `${operation.table}\u0000${resourceId}`;
+        if (resourceKeys.has(resourceKey)) {
+          throw errorWithStatus(`计划包含重复 fixture 主键：${operation.table} ${resourceId}`);
+        }
+        resourceKeys.add(resourceKey);
+        return {
+          ...operation,
           key,
-        },
-      };
-    });
+          cleanup: {
+            action: 'sql',
+            providerId: provider.id,
+            target: {
+              driver: 'sqlite',
+              table: operation.table,
+              key,
+            },
+          },
+        };
+      });
+    } else if (provider.kind === 'http') {
+      normalized = operations.map((operation) => {
+        const resourceKey = `${operation.method}\u0000${operation.path}\u0000${operation.resourceId}`;
+        if (resourceKeys.has(resourceKey)) {
+          throw errorWithStatus(`计划包含重复 HTTP fixture：${operation.method} ${operation.path}`);
+        }
+        resourceKeys.add(resourceKey);
+        return operation;
+      });
+    } else if (provider.kind === 'file') {
+      normalized = operations.map((operation) => {
+        if (resourceKeys.has(operation.path)) {
+          throw errorWithStatus(`计划包含重复文件 fixture：${operation.path}`);
+        }
+        resourceKeys.add(operation.path);
+        safeFileTarget(provider, operation.path, false);
+        return operation;
+      });
+    }
     const createdAt = nowIso(options.now || new Date());
     const ttl = Math.max(
       1000,
@@ -364,6 +638,7 @@ export async function previewFixturePlan(options = {}) {
       namespace,
       idempotencyKey,
       providerId,
+      providerKind: provider.kind,
       environment: provider.policy.environment,
       configRevision: String(options.configRevision || ''),
       operations: normalized,
@@ -378,6 +653,7 @@ export async function previewFixturePlan(options = {}) {
       namespace: plan.namespace,
       idempotencyKey: plan.idempotencyKey,
       providerId: plan.providerId,
+      providerKind: plan.providerKind,
       environment: plan.environment,
       configRevision: plan.configRevision,
       operations: plan.operations,
@@ -402,7 +678,7 @@ export async function previewFixturePlan(options = {}) {
   } catch (error) {
     if (error?.statusCode) throw error;
     throw errorWithStatus(
-      `无法校验 SQLite fixture：${error instanceof Error ? error.message : String(error)}`,
+      `无法校验 fixture：${error instanceof Error ? error.message : String(error)}`,
     );
   } finally {
     try {
@@ -443,8 +719,178 @@ function executeCleanupDelete(database, target) {
   return database.prepare(sql).run(...keys.map((key) => target.key[key]));
 }
 
+async function fixtureAuthHeaders(provider, root, options = {}) {
+  const auth = provider.connection?.auth;
+  if (!auth) return { headers: {}, secrets: [] };
+  const resolver =
+    options.credentialResolver || ((reference) => resolveOracleCredential(root, reference));
+  const credentials = await resolveProviderCredentials(provider, resolver);
+  const secrets = Object.values(credentials).map((value) => String(value));
+  if (auth.type === 'bearer') {
+    return { headers: { Authorization: `Bearer ${credentials[auth.binding]}` }, secrets };
+  }
+  if (auth.type === 'header') {
+    return { headers: { [auth.header]: String(credentials[auth.binding]) }, secrets };
+  }
+  const user = String(credentials[auth.usernameBinding]);
+  const password = String(credentials[auth.passwordBinding]);
+  return {
+    headers: {
+      Authorization: `Basic ${Buffer.from(`${user}:${password}`).toString('base64')}`,
+    },
+    secrets,
+  };
+}
+
+function fixtureHttpUrl(provider, requestPath, query = {}) {
+  const base = provider.connection.baseUrl.endsWith('/')
+    ? provider.connection.baseUrl
+    : `${provider.connection.baseUrl}/`;
+  const url = new URL(requestPath, base);
+  if (!['http:', 'https:'].includes(url.protocol)) throw new Error('HTTP fixture 协议不合法');
+  if (!provider.connection.allowedOrigins.includes(url.origin)) {
+    throw new Error('HTTP fixture 目标不在 Provider 允许的源中');
+  }
+  url.hash = '';
+  for (const [key, value] of Object.entries(query || {}))
+    url.searchParams.append(key, String(value));
+  if (url.toString().length > 4000) throw new Error('HTTP fixture 请求地址过长');
+  return url;
+}
+
+async function consumeFixtureResponse(response, maxBytes = 64 * 1024) {
+  if (!response.body) return Buffer.alloc(0);
+  const reader = response.body.getReader();
+  const chunks = [];
+  let bytes = 0;
+  try {
+    while (bytes < maxBytes) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const chunk = Buffer.from(value);
+      const remaining = maxBytes - bytes;
+      chunks.push(chunk.subarray(0, remaining));
+      bytes += Math.min(chunk.length, remaining);
+      if (chunk.length > remaining) {
+        await reader.cancel();
+        break;
+      }
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  return Buffer.concat(chunks);
+}
+
+async function executeHttpFixture(provider, operation, root, options = {}) {
+  const url = fixtureHttpUrl(provider, operation.path, operation.query);
+  const auth = await fixtureAuthHeaders(provider, root, options);
+  const headers = { ...auth.headers };
+  let body;
+  if (operation.body !== null && operation.body !== undefined) {
+    headers['content-type'] = 'application/json';
+    body = JSON.stringify(operation.body);
+  }
+  const response = await (options.fetchImpl || globalThis.fetch)(url, {
+    method: operation.method,
+    headers,
+    body,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(
+      Math.max(100, Math.min(60_000, Number(options.timeoutMs) || 10_000)),
+    ),
+  });
+  await consumeFixtureResponse(response);
+  if (!response.ok) {
+    throw new Error(
+      `HTTP fixture ${operation.method} ${operation.path} 返回 HTTP ${response.status}`,
+    );
+  }
+  return {
+    ok: true,
+    method: operation.method,
+    path: operation.path,
+    status: response.status,
+    resourceId: operation.resourceId,
+  };
+}
+
+async function executeHttpFixtureCleanup(provider, target, root, options = {}) {
+  const method = String(target?.method || '').toUpperCase();
+  if (!['DELETE', 'POST'].includes(method)) {
+    throw new Error('HTTP fixture 清理动作只允许 DELETE 或 POST');
+  }
+  if (
+    !provider.connection?.allowWriteRequests?.some(
+      (item) =>
+        item.cleanupMethod === method &&
+        concreteWritePath(item.cleanupPath, target.resourceId) === target.path,
+    )
+  ) {
+    throw new Error('HTTP fixture 清理请求不在 Provider 白名单中');
+  }
+  const url = fixtureHttpUrl(provider, target.path);
+  const auth = await fixtureAuthHeaders(provider, root, options);
+  const headers = { ...auth.headers };
+  let body;
+  if (method === 'POST') {
+    headers['content-type'] = 'application/json';
+    body = JSON.stringify({ resourceId: target.resourceId });
+  }
+  const response = await (options.fetchImpl || globalThis.fetch)(url, {
+    method,
+    headers,
+    body,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(
+      Math.max(100, Math.min(60_000, Number(options.timeoutMs) || 10_000)),
+    ),
+  });
+  await consumeFixtureResponse(response);
+  if (!response.ok) throw new Error(`HTTP fixture 清理返回 HTTP ${response.status}`);
+}
+
+function executeFileFixture(provider, operation) {
+  const target = safeFileTarget(provider, operation.path, true);
+  const data =
+    operation.format === 'json'
+      ? `${JSON.stringify(operation.content, null, 2)}\n`
+      : String(operation.content);
+  fs.writeFileSync(target, data, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+  return { ok: true, path: operation.path, bytes: Buffer.byteLength(data) };
+}
+
+function executeFileFixtureCleanup(provider, target) {
+  if (!provider.connection?.allowWriteFiles?.includes(target?.path)) {
+    throw new Error('文件 fixture 清理路径不在 Provider 白名单中');
+  }
+  let root;
+  try {
+    root = fs.realpathSync(provider.connection.root);
+  } catch {
+    throw new Error('文件 Provider 根目录不存在');
+  }
+  const file = path.resolve(root, String(target.path || ''));
+  if (file === root || !file.startsWith(`${root}${path.sep}`)) {
+    throw new Error('文件 fixture 清理路径超出 Provider 根目录');
+  }
+  let cursor = root;
+  for (const segment of String(target.path).split('/').slice(0, -1)) {
+    cursor = path.join(cursor, segment);
+    if (!fs.existsSync(cursor)) return;
+    const stat = fs.lstatSync(cursor);
+    if (stat.isSymbolicLink()) throw new Error('文件 fixture 清理路径不能经过符号链接');
+    if (!stat.isDirectory()) throw new Error('文件 fixture 清理父路径不是目录');
+  }
+  if (!fs.existsSync(file)) return;
+  const stat = fs.lstatSync(file);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error('文件 fixture 清理目标已不是普通文件');
+  }
+  fs.unlinkSync(file);
+}
+
 async function cleanupLedgerObject(root, ledger, providers, options = {}) {
-  const sqlite = await loadSqlite();
   const byId = providerMap(providers);
   const summary = await cleanupFixtureLedger(ledger, {
     timeoutMs: options.timeoutMs,
@@ -452,9 +898,25 @@ async function cleanupLedgerObject(root, ledger, providers, options = {}) {
     now: options.now,
     cleanup: async (descriptor, metadata) => {
       const entry = ledger.entries.find((item) => item.id === metadata.entryId);
-      if (entry && entry.applyStatus !== 'inserted') return;
+      if (entry && !APPLIED_FIXTURE_STATUSES.has(entry.applyStatus)) return;
       const provider = byId.get(descriptor.providerId);
       if (!provider) throw new Error(`清理 Provider ${descriptor.providerId} 已不存在`);
+      const target = descriptor.target || {};
+      if (descriptor.action === 'http') {
+        if (provider.kind !== 'http') {
+          throw new Error(`清理 Provider ${descriptor.providerId} 不是 HTTP Provider`);
+        }
+        return executeHttpFixtureCleanup(provider, target, root, options);
+      }
+      if (descriptor.action === 'file') {
+        if (provider.kind !== 'file') {
+          throw new Error(`清理 Provider ${descriptor.providerId} 不是文件 Provider`);
+        }
+        return executeFileFixtureCleanup(provider, target);
+      }
+      if (descriptor.action !== 'sql') {
+        throw new Error(`不支持的 fixture 清理动作：${descriptor.action}`);
+      }
       if (
         provider.kind !== 'database' ||
         (provider.connection?.driver || 'sqlite') !== 'sqlite' ||
@@ -463,10 +925,10 @@ async function cleanupLedgerObject(root, ledger, providers, options = {}) {
       ) {
         throw new Error(`清理 Provider ${descriptor.providerId} 不是可访问的 SQLite Provider`);
       }
-      const target = descriptor.target || {};
       if (!provider.connection.allowWriteTables?.includes(target.table)) {
         throw new Error(`清理表 ${target.table} 不在 allowWriteTables 中`);
       }
+      const sqlite = await loadSqlite();
       const database = new sqlite.DatabaseSync(provider.connection.path);
       try {
         database.exec('BEGIN IMMEDIATE');
@@ -524,7 +986,7 @@ export async function applyFixturePlan(options = {}) {
     }
     const providers = options.providers;
     const provider = providerMap(providers).get(plan.providerId);
-    for (const operation of plan.operations) requireWriteProvider(provider, operation.table);
+    for (const operation of plan.operations) requireWriteProvider(provider, operation);
 
     const nextFixtureId = ledgerId();
     let approvalUse = null;
@@ -603,17 +1065,9 @@ export async function applyFixturePlan(options = {}) {
         {
           id: `cleanup_${index + 1}`,
           providerId: plan.providerId,
-          resourceType: 'sqlite_row',
-          resourceId: JSON.stringify(operation.key),
-          cleanup: {
-            action: 'sql',
-            providerId: plan.providerId,
-            target: {
-              driver: 'sqlite',
-              table: operation.table,
-              key: operation.key,
-            },
-          },
+          resourceType: operation.resourceType || 'sqlite_row',
+          resourceId: operation.resourceId || JSON.stringify(operation.key),
+          cleanup: structuredClone(operation.cleanup),
         },
         now,
       );
@@ -623,22 +1077,33 @@ export async function applyFixturePlan(options = {}) {
     }
     saveLedger(root, ledger);
 
-    const sqlite = await loadSqlite();
-    const database = new sqlite.DatabaseSync(provider.connection.path);
+    const sqlite = provider.kind === 'database' ? await loadSqlite() : null;
+    const database =
+      provider.kind === 'database' ? new sqlite.DatabaseSync(provider.connection.path) : null;
     let applyError = '';
     try {
-      database.exec('BEGIN IMMEDIATE');
+      if (database) database.exec('BEGIN IMMEDIATE');
       for (const entry of ledger.entries) {
         entry.applyStatus = 'running';
         ledger.execution.updatedAt = nowIso(options.now || new Date());
         saveLedger(root, ledger);
-        executeInsert(database, entry.operation);
-        entry.applyStatus = 'inserted';
+        if (entry.operation.kind === 'sqlite.insert') {
+          executeInsert(database, entry.operation);
+          entry.applyStatus = 'inserted';
+        } else if (entry.operation.kind === 'http.request') {
+          entry.applyResult = await executeHttpFixture(provider, entry.operation, root, options);
+          entry.applyStatus = 'sent';
+        } else if (entry.operation.kind === 'file.write') {
+          entry.applyResult = executeFileFixture(provider, entry.operation);
+          entry.applyStatus = 'written';
+        } else {
+          throw new Error(`不支持的 fixture 操作：${entry.operation.kind}`);
+        }
         entry.insertedAt = nowIso(options.now || new Date());
         ledger.execution.updatedAt = entry.insertedAt;
         saveLedger(root, ledger);
       }
-      database.exec('COMMIT');
+      if (database) database.exec('COMMIT');
       ledger.execution.status = 'applied';
       ledger.execution.updatedAt = nowIso(options.now || new Date());
       saveLedger(root, ledger);
@@ -667,10 +1132,12 @@ export async function applyFixturePlan(options = {}) {
         cleanup: cleanupLedgerSummary(ledger),
       };
     } catch (error) {
-      try {
-        database.exec('ROLLBACK');
-      } catch {
-        // ignore
+      if (database) {
+        try {
+          database.exec('ROLLBACK');
+        } catch {
+          // ignore
+        }
       }
       applyError = String(error?.message || error);
       const failed = ledger.entries.find((entry) => entry.applyStatus === 'running');
@@ -715,7 +1182,7 @@ export async function applyFixturePlan(options = {}) {
       };
     } finally {
       try {
-        database.close();
+        database?.close();
       } catch {
         // ignore
       }
