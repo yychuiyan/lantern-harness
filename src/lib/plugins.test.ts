@@ -92,6 +92,7 @@ function flags(over: Partial<Record<PluginId, boolean>> = {}): Record<PluginId, 
     testPoints: true,
     caseReview: true,
     caseBlindspot: true,
+    credentialGovernance: true,
     dashboard: true,
     ...over,
   };

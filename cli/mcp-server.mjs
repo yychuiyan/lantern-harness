@@ -46,6 +46,7 @@ const CONFIG_API = `/${API_PREFIX.slice(1)}config`;
 const API_RUN_API = '/__tb_api_runner';
 const PERF_RUN_API = '/__tb_perf_runner';
 const QUALITY_GATES_API = '/__tb_quality_gates';
+const CREDENTIAL_GOVERNANCE_API = '/__tb_credential_governance';
 const BUSINESS_MAP_API = `/${API_PREFIX.slice(1)}business_map`;
 const REQ_BREAKDOWN_API = `/${API_PREFIX.slice(1)}req_breakdowns`;
 const CASE_EXECUTION_API = `/${API_PREFIX.slice(1)}case_run`;
@@ -2080,6 +2081,304 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
       const suffix = query.toString() ? `?${query}` : '';
       const data = await apiRequest(apiBase, `${QUALITY_GATES_API}/trends${suffix}`);
       return toolResult({ ok: true, project: data.project || '', trend: data.trend });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_credential_preview',
+    {
+      title: '预览凭据引用',
+      description:
+        '校验凭据引用、用途、环境、风险和轮换配置，不保存。只接受 env、secret_file、storage_state 或 provider_ref 引用，拒绝 secret / token / password 等明文值字段。',
+      inputSchema: {
+        credential: z.record(z.string(), z.unknown()),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ credential }) => {
+      const data = await apiRequest(apiBase, `${CREDENTIAL_GOVERNANCE_API}/preview`, {
+        method: 'POST',
+        body: credential,
+        timeoutMs: 30_000,
+      });
+      return toolResult({ ok: true, credential: data.credential });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_credential_register',
+    {
+      title: '登记凭据引用',
+      description:
+        '登记环境变量名、本地密钥文件、storageState 或 Provider 引用。治理记录不接收和返回明文密钥；文件绝对路径只在当前空间本机 registry 中保存，MCP 仅返回文件名提示。',
+      inputSchema: {
+        credential: z.record(z.string(), z.unknown()),
+        idempotencyKey: z.string().min(1).max(120),
+      },
+      annotations: { destructiveHint: false },
+    },
+    protectedTool(async ({ credential, idempotencyKey }) => {
+      const data = await apiRequest(apiBase, `${CREDENTIAL_GOVERNANCE_API}/credentials`, {
+        method: 'POST',
+        body: { ...credential, idempotencyKey },
+        timeoutMs: 30_000,
+      });
+      return toolResult({
+        ok: true,
+        credential: data.credential,
+        duplicate: data.duplicate === true,
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_credential_list',
+    {
+      title: '查看凭据登记',
+      description:
+        '按关键词、用途、环境或健康状态列出当前空间凭据引用、过期 / 轮换状态和阻塞摘要；不返回秘密值或本地绝对路径。',
+      inputSchema: {
+        query: z.string().max(160).optional(),
+        useCase: z.string().max(80).optional(),
+        environment: z.string().max(80).optional(),
+        status: z.string().max(80).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ query, useCase, environment, status, limit }) => {
+      const search = new URLSearchParams();
+      if (query) search.set('query', query);
+      if (useCase) search.set('useCase', useCase);
+      if (environment) search.set('environment', environment);
+      if (status) search.set('status', status);
+      if (limit) search.set('limit', String(limit));
+      const suffix = search.toString() ? `?${search}` : '';
+      const data = await apiRequest(apiBase, `${CREDENTIAL_GOVERNANCE_API}/credentials${suffix}`);
+      return toolResult({
+        ok: true,
+        credentials: data.credentials || [],
+        total: data.total || 0,
+        summary: data.summary || {},
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_credential_get',
+    {
+      title: '读取凭据登记详情',
+      description:
+        '读取单个凭据引用的用途、环境、风险、轮换日期、引用存在性和健康状态；不返回秘密值与本地绝对路径。',
+      inputSchema: { credentialId: z.string().min(1).max(80) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ credentialId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${CREDENTIAL_GOVERNANCE_API}/credentials/${encodeURIComponent(credentialId)}`,
+      );
+      return toolResult({ ok: true, credential: data.credential });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_credential_update',
+    {
+      title: '更新凭据治理属性',
+      description:
+        '按 expectedRevision 更新凭据名称、引用、用途、环境、风险、有效期或轮换间隔；仍拒绝任何明文秘密字段，旧 revision 拒绝覆盖。',
+      inputSchema: {
+        credentialId: z.string().min(1).max(80),
+        expectedRevision: z.number().int().min(1),
+        credential: z.record(z.string(), z.unknown()),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ credentialId, expectedRevision, credential }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${CREDENTIAL_GOVERNANCE_API}/credentials/${encodeURIComponent(credentialId)}`,
+        {
+          method: 'PUT',
+          body: { ...credential, expectedRevision },
+          timeoutMs: 30_000,
+        },
+      );
+      return toolResult({ ok: true, credential: data.credential });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_credential_rotate',
+    {
+      title: '记录凭据已轮换',
+      description:
+        '按 expectedRevision 记录环境变量、密钥文件、storageState 或 Provider 引用已在外部完成轮换；不会读取或修改秘密内容。',
+      inputSchema: {
+        credentialId: z.string().min(1).max(80),
+        expectedRevision: z.number().int().min(1),
+        rotatedAt: z.string().max(80).optional(),
+        note: z.string().max(2000).optional(),
+      },
+      annotations: { destructiveHint: false },
+    },
+    protectedTool(async ({ credentialId, expectedRevision, rotatedAt, note }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${CREDENTIAL_GOVERNANCE_API}/credentials/${encodeURIComponent(credentialId)}/rotate`,
+        {
+          method: 'POST',
+          body: { expectedRevision, rotatedAt, note },
+          timeoutMs: 30_000,
+        },
+      );
+      return toolResult({ ok: true, credential: data.credential });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_credential_delete',
+    {
+      title: '删除凭据引用登记',
+      description:
+        '按 expectedRevision 删除本机凭据引用登记，并从 Executor Policy 自动解绑；不会删除实际环境变量、登录态或密钥文件。',
+      inputSchema: {
+        credentialId: z.string().min(1).max(80),
+        expectedRevision: z.number().int().min(1),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ credentialId, expectedRevision }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${CREDENTIAL_GOVERNANCE_API}/credentials/${encodeURIComponent(credentialId)}`,
+        {
+          method: 'DELETE',
+          body: { expectedRevision },
+          timeoutMs: 30_000,
+        },
+      );
+      return toolResult({
+        ok: true,
+        deleted: data.deleted === true,
+        id: data.id,
+        policiesUpdated: data.policiesUpdated || 0,
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_executor_policy_list',
+    {
+      title: '查看 Executor Policy',
+      description: '列出当前个人空间各 Executor 允许环境、绑定凭据、确认要求与 revision。',
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async () => {
+      const data = await apiRequest(apiBase, `${CREDENTIAL_GOVERNANCE_API}/policies`);
+      return toolResult({ ok: true, policies: data.policies || [] });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_executor_policy_save',
+    {
+      title: '保存 Executor Policy',
+      description:
+        '配置 Executor 允许环境、绑定凭据和确认要求；更新已有策略必须提供 expectedRevision。只面向个人本机使用，不创建团队角色。',
+      inputSchema: {
+        policy: z.record(z.string(), z.unknown()),
+        expectedRevision: z.number().int().min(1).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ policy, expectedRevision }) => {
+      const data = await apiRequest(apiBase, `${CREDENTIAL_GOVERNANCE_API}/policies`, {
+        method: 'POST',
+        body: { ...policy, expectedRevision },
+        timeoutMs: 30_000,
+      });
+      return toolResult({ ok: true, policy: data.policy });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_executor_policy_delete',
+    {
+      title: '删除 Executor Policy',
+      description: '按 expectedRevision 删除一个 Executor Policy 并写入本机审计。',
+      inputSchema: {
+        executor: z.enum([
+          'api_run',
+          'perf_run',
+          'ui_automation',
+          'case_execution',
+          'oracle',
+          'model',
+        ]),
+        expectedRevision: z.number().int().min(1),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ executor, expectedRevision }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${CREDENTIAL_GOVERNANCE_API}/policies/${encodeURIComponent(executor)}`,
+        {
+          method: 'DELETE',
+          body: { expectedRevision },
+          timeoutMs: 30_000,
+        },
+      );
+      return toolResult({ ok: true, deleted: data.deleted === true, executor: data.executor });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_credential_preflight',
+    {
+      title: '执行凭据与 Executor 预检',
+      description:
+        '确定性检查 Executor Policy、环境、凭据用途 / 环境匹配、引用存在性、过期与轮换，返回 allow / warn / confirm / block。高风险或 production 可用 confirmHighRisk=true 记录本机确认；预检不读取或返回秘密值。',
+      inputSchema: {
+        executor: z.enum([
+          'api_run',
+          'perf_run',
+          'ui_automation',
+          'case_execution',
+          'oracle',
+          'model',
+        ]),
+        environment: z.enum(['local', 'test', 'staging', 'production']),
+        confirmHighRisk: z.boolean().optional(),
+      },
+      annotations: { destructiveHint: false, openWorldHint: false },
+    },
+    protectedTool(async ({ executor, environment, confirmHighRisk }) => {
+      const data = await apiRequest(apiBase, `${CREDENTIAL_GOVERNANCE_API}/preflight`, {
+        method: 'POST',
+        body: { executor, environment, confirmHighRisk: confirmHighRisk === true },
+        timeoutMs: 30_000,
+      });
+      return toolResult({ ok: true, preflight: data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_credential_audit',
+    {
+      title: '查看凭据治理审计',
+      description:
+        '读取本机凭据登记、更新、轮换、删除、Policy 和执行前检查事件；只包含引用名称与摘要，不包含秘密值或本地绝对路径。',
+      inputSchema: { limit: z.number().int().min(1).max(200).optional() },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ limit }) => {
+      const suffix = limit ? `?limit=${limit}` : '';
+      const data = await apiRequest(apiBase, `${CREDENTIAL_GOVERNANCE_API}/audit${suffix}`);
+      return toolResult({ ok: true, events: data.events || [] });
     }),
   );
 

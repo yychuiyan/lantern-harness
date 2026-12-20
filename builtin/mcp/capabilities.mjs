@@ -22,6 +22,7 @@ import { jobContractSummary } from '../jobs/job-contract.mjs';
 import { apiRunnerContractSummary } from '../api-runner/contracts.mjs';
 import { perfRunnerContractSummary } from '../perf-runner/contracts.mjs';
 import { qualityGatesContractSummary } from '../quality-gates/contracts.mjs';
+import { credentialGovernanceContractSummary } from '../credential-governance/contracts.mjs';
 import { createOracleContractSummary } from '../oracle/contracts.mjs';
 import { queueContractSummary } from '../queue/contracts.mjs';
 import { FAILURE_DIAGNOSTICS_VERSION } from '../trace/diagnostics.mjs';
@@ -54,6 +55,11 @@ const DOMAINS = Object.freeze([
   { id: 'api-testing', status: 'stable', toolPrefixes: ['lantern_api_run_'] },
   { id: 'performance-testing', status: 'stable', toolPrefixes: ['lantern_perf_run_'] },
   { id: 'quality-gates', status: 'stable', toolPrefixes: ['lantern_quality_'] },
+  {
+    id: 'credential-governance',
+    status: 'stable',
+    toolPrefixes: ['lantern_credential_', 'lantern_executor_'],
+  },
   { id: 'business-map', status: 'stable', toolPrefixes: ['lantern_business_'] },
   { id: 'defects', status: 'stable', toolPrefixes: ['lantern_defect_'] },
   { id: 'statistics', status: 'stable', toolPrefixes: ['lantern_test_stats_'] },
@@ -169,6 +175,7 @@ export function mcpCapabilityManifest(options = {}) {
       apiTesting: true,
       performanceTesting: true,
       qualityGates: true,
+      credentialGovernance: true,
     },
     contracts: {
       automation: automationContractSummary(),
@@ -188,6 +195,7 @@ export function mcpCapabilityManifest(options = {}) {
       api: apiRunnerContractSummary(),
       performance: perfRunnerContractSummary(),
       qualityGates: qualityGatesContractSummary(),
+      credentialGovernance: credentialGovernanceContractSummary(),
       job: jobContractSummary(),
       queue: queueContractSummary(),
       evidence: {

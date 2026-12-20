@@ -34,6 +34,7 @@
 - 将人工确认通过的目标 Agent 轨迹预览为 Playwright TypeScript 或 pytest 脚本
 - 按任务索引真实存在的截图、报告、日志、trace 和运行记录，生成可校验的 Run Bundle 清单
 - 配置脱敏的文件 / HTTP / SQLite 只读连接器，采集可回溯证据并执行确定性 Oracle 判定
+- 登记个人本机凭据引用、配置 Executor Policy，并在执行前检查缺失、过期、轮换、用途与环境边界
 - 为 Agent 设置带 `simulated` 标记的网络 Mock / Block，预览并应用 SQLite 测试数据夹具，按账本清理并保留高风险写审批与审计
 - 导出带版本清单、用量、失败诊断和脱敏资源的离线 Run Bundle v2，比较运行、汇总趋势并生成受控重放
 - 通过持久队列 Store、HTTP 控制面、Worker 与统一 `queue_task` Job 管理可恢复的后台任务基础设施
@@ -60,6 +61,11 @@
 | `lantern_quality_evaluate`                                                   | 确定性评估并归档门禁快照                    | 归档是      |
 | `lantern_quality_signoff`                                                    | 绑定当前摘要提交发布签核                    | 是          |
 | `lantern_quality_trend`                                                      | 查询质量趋势和发布建议分布                  | 否          |
+| `lantern_credential_preview`                                                 | 校验凭据引用和治理属性，不保存              | 否          |
+| `lantern_credential_register` / `update` / `rotate` / `delete`               | 登记、修改、记录轮换或删除引用              | 是          |
+| `lantern_credential_list` / `get`                                            | 查询引用、健康、用途、环境与脱敏位置        | 否          |
+| `lantern_executor_policy_list` / `save` / `delete`                           | 读取、维护或删除 Executor Policy            | 写入是      |
+| `lantern_credential_preflight` / `audit`                                     | 执行确定性与个人确认预检，读取本机审计      | 预检留痕是  |
 | `lantern_job_submit` / `get` / `events` / `wait` / `cancel`                  | 提交、观察和取消统一异步 Job                | 提交/取消是 |
 | `lantern_job_pause` / `handoff` / `resume`                                   | 暂停、人工接管和从检查点恢复 Job            | 是          |
 | `lantern_agent_trajectory_export`                                            | 将人工确认通过的 Agent 轨迹预览为脚本       | 否          |
@@ -186,7 +192,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、13 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / 模型 / 接口测试 / 性能测试 / 质量门禁 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵、跨平台适配、本机模型、HTTP API 场景、固定并发性能执行和质量门禁能力；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / visualAnchors / visualObjects / accessibilityAudit / browserMatrix / platformAdapters / localModels / apiTesting / performanceTesting / qualityGates=true`，`contracts.model` 返回 Ollama 原生端点与边界，`contracts.api` 返回 HTTP 场景、断言语义、限额和安全边界，`contracts.performance` 返回固定并发模型、指标、阈值、限额与负载确认边界，`contracts.qualityGates` 明确 `mode=personal-single-user`、`teamMode=false`、结果源、规则、签核摘要绑定与限额。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、14 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / 模型 / 接口测试 / 性能测试 / 质量门禁 / 凭据治理 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵、跨平台适配、本机模型、HTTP API 场景、固定并发性能执行、质量门禁和凭据治理能力；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / visualAnchors / visualObjects / accessibilityAudit / browserMatrix / platformAdapters / localModels / apiTesting / performanceTesting / qualityGates / credentialGovernance=true`，`contracts.model` 返回 Ollama 原生端点与边界，`contracts.api` 返回 HTTP 场景、断言语义、限额和安全边界，`contracts.performance` 返回固定并发模型、指标、阈值、限额与负载确认边界，`contracts.qualityGates` 明确 `mode=personal-single-user`、`teamMode=false`、结果源、规则、签核摘要绑定与限额，`contracts.credentialGovernance` 明确引用-only、个人模式、明文字段拒绝、路径脱敏、预检决策与审计边界。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 `lantern_model_status` 只返回提供商 ID / 名称 / 类型、模型、脱敏主机、配置状态、声明的上下文窗口与工具 / 视觉能力，以及本机 Ollama 健康摘要；不会返回 API Key、Cookie、密码或原始私有配置。默认 `probe=true` 时会只读探测 Ollama 版本和已安装模型，传 `probe=false` 可关闭探测。原生探测只允许 loopback，不跟随重定向；远程 Ollama 按 OpenAI-compatible 提供商接入。
 
@@ -256,6 +262,14 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 发布签核通过 `lantern_quality_signoff` 完成：必须显式传 `confirmRelease=true`、`expectedRevision` 和当前 `expectedEvaluationDigest`，并明确选择 `approved / rejected`。`approved` 只允许确定性门禁 `passed`。计划、手工项或真实源变化导致摘要变化后，旧签核会变为 `stale`，必须重新评估。`lantern_quality_plan_get` 返回逐项真实状态、六条规则、证据摘要与签核有效性；`lantern_quality_plan_list / trend` 汇总计划和显式归档的评估趋势。
 
 计划、评估归档和趋势保存在 `.lantern/local/quality-gates/`。单条执行若需离线完整证据，应同时导出对应 Run Bundle；质量计划只保存引用、聚合摘要与发布结论，不复制完整证据正文。当前不支持团队成员、角色权限、多人审批、远程评论或企业目录。
+
+## 凭据治理
+
+先开启「凭据治理」插件。该能力固定为个人模式 `personal-single-user / teamMode=false`，不创建团队成员、角色权限、组织视图或多人审批。`lantern_credential_preview` 只校验并返回脱敏提示；`lantern_credential_register` 用幂等键登记引用；`update / rotate / delete` 必须匹配 `expectedRevision`。可登记 `env` 环境变量名、`secret_file`、`storage_state` 或 `provider_ref`（`env:NAME / secret:名称`），并声明用途、环境、风险、轮换周期和到期日期。请求顶层包含 `secret / value / password / token / apiKey / authorization / cookie` 等明文字段会被拒绝；返回不包含秘密值，本地文件仅显示 `<local-file>/文件名`。
+
+`lantern_executor_policy_save` 为 `api_run / perf_run / ui_automation / case_execution / oracle / model` 保存允许环境、绑定引用、启用状态和确认要求。`lantern_credential_preflight` 确定性返回 `allow / warn / confirm / block`：策略缺失或停用、环境不允许、引用用途或环境不匹配、引用不存在或过期会阻断；轮换到期在高风险与生产环境阻断；生产环境、高风险凭据或策略要求确认时先返回 `confirm`，显式传 `confirmHighRisk=true` 重新预检后才可得到允许结果。审计记录登记、修改、轮换、删除、策略保存和预检结果，不保存秘密值或本机绝对路径。
+
+治理 registry 与审计保存在 `.lantern/local/credential-governance/`。首版是显式预检，不会自动改写或拦截现有 API、性能、UI 自动化、用例执行或 Oracle 执行器；调用方应在执行前查询预检并按决策继续。`secret:名称` 由调用端解析，Lantern 只登记并标记 `unverified`，不验证秘密内容或执行自动轮换。
 
 ## 自动化批次分片、重跑与汇总
 
@@ -732,7 +746,7 @@ Lantern 对需求分析内容计算稳定的 `revision` 指纹。所有修改已
 
 ## 当前范围
 
-当前覆盖需求文档、需求分析、测试点、需求拆解 XMind、模型能力与本机 Ollama 健康、原生 HTTP API 场景、固定并发性能执行、质量门禁、按功能 / 接口 / 性能 / 自动化类型分派的用例生成与审查、UI 自动化项目准备、功能用例转 UI 自动化、受控页面探索与脚本写入、自动化正式运行、单条用例执行与写回、缺陷规则与提交、业务地图读写 / 登录 / 本地资料 / AI 识别，以及当前空间外接 MCP 的通用发现与调用。外接 MCP 与工作台使用同一份连接配置；这不等于将所有内置插件或所有 HTTP API 都当作稳定的 MCP 契约，后续能力仍通过同一 Bridge 模式扩展。
+当前覆盖需求文档、需求分析、测试点、需求拆解 XMind、模型能力与本机 Ollama 健康、原生 HTTP API 场景、固定并发性能执行、质量门禁、凭据治理与 Executor Policy 预检、按功能 / 接口 / 性能 / 自动化类型分派的用例生成与审查、UI 自动化项目准备、功能用例转 UI 自动化、受控页面探索与脚本写入、自动化正式运行、单条用例执行与写回、缺陷规则与提交、业务地图读写 / 登录 / 本地资料 / AI 识别，以及当前空间外接 MCP 的通用发现与调用。外接 MCP 与工作台使用同一份连接配置；这不等于将所有内置插件或所有 HTTP API 都当作稳定的 MCP 契约，后续能力仍通过同一 Bridge 模式扩展。
 
 ## 缺陷提交
 

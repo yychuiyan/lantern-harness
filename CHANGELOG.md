@@ -1,5 +1,33 @@
 # 版本日志
 
+## [0.2.46] - 2026-12-20
+
+为个人测试环境增加凭据治理：只登记环境变量、文件或 Provider 引用，按执行器维护允许环境与绑定关系，在执行前确定性地检查缺失、过期、轮换、用途和风险，并通过页面、HTTP 与 Codex MCP 共用本机审计；不建设团队成员、角色权限或多人审批。
+
+### 新增
+
+- **凭据治理插件**：新增默认关闭的 `credentialGovernance` 插件与 `/credential-governance/` 页面，可登记、编辑、记录轮换和删除 `env / secret_file / storage_state / provider_ref` 引用，查看健康摘要、用途、环境、风险、轮换日期和本机审计。
+- **Executor Policy 与执行前预检**：按 `api_run / perf_run / ui_automation / case_execution / oracle / model` 保存允许环境、绑定凭据、启用状态和确认要求；预检检查策略、用途、环境、引用存在性、过期与轮换，返回 `allow / warn / confirm / block`。
+- **个人确认边界**：生产环境、高风险凭据或策略要求确认时先返回 `confirm`；显式传入 `confirmHighRisk=true` 后再次检查，才可得到允许结果。高风险或生产环境的轮换到期直接阻断。
+- **HTTP 与 Codex MCP**：新增 `/__tb_credential_governance` 与 `lantern_credential_preview / register / list / get / update / rotate / delete`、`lantern_executor_policy_list / save / delete`、`lantern_credential_preflight / audit`；能力清单报告 `features.credentialGovernance=true` 和版本化 `contracts.credentialGovernance`。
+
+### 优化
+
+- **引用-only 安全模型**：拒绝 `secret / value / password / token / apiKey / authorization / cookie` 等顶层明文字段，页面与 MCP 不返回秘密内容；本机文件路径脱敏为 `<local-file>/文件名`，只检查存在性、大小与修改时间，不读取正文。
+- **可追溯的个人治理**：登记、更新、轮换、删除、策略保存和预检结果写入当前空间 `.lantern/local/credential-governance/` 审计，不包含秘密值或本机绝对路径；更新、轮换、删除与策略删除校验 `expectedRevision`。
+- **过期与轮换提醒**：环境变量检查当前进程与空间 `.env`，`env:NAME` 检查 Provider 环境，`secret:名称` 标记待人工确认；14 天内到期提示，缺失、过期及受保护环境中的轮换到期可阻断预检。
+- **新增页面保留记忆**：接口与性能执行页记住上次选中的运行，质量门禁记住选中计划、手工核对说明和签核说明，凭据治理记住策略 / 预检选择与安全表单草稿；危险确认、秘密值、预检结果和登录态 / 密钥文件本机完整路径不会自动恢复。
+
+### 修复
+
+- **深色主题适配**：凭据治理页的指标卡、状态胶囊、提示条、操作按钮、选项和选中策略卡统一使用主题色令牌，不再在深色主题里出现浅色表面或文字对比度不足。
+- **首屏布局闪动**：凭据治理页改为服务端先输出完整页面结构，并让加载状态遵守共享水合缓存的 `aria-busy` 约定；刷新时保留上一帧直到真实内容就绪，首次进入也不再从一行加载文案突然展开成整页。
+
+### 边界
+
+- 首版固定为个人模式 `personal-single-user / teamMode=false`，不提供团队成员、角色权限、多人审批、组织看板、远程密钥库或跨设备同步。
+- 凭据治理是显式执行前预检，不会自动拦截、改写或替换现有 API、性能、UI 自动化、用例执行、Oracle 或模型执行器，也不执行自动秘密轮换。
+
 ## [0.2.45] - 2026-12-20
 
 为测试工作流增加原生质量门禁：把真实接口、性能、用例计划、自动化批次和单条执行结果汇总为测试计划，确定性计算门禁状态，并支持单人发布签核和质量趋势；该版本适用于个人使用，不引入团队成员、角色权限或多人审批。

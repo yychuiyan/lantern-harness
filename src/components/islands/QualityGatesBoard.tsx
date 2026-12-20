@@ -22,7 +22,7 @@ import {
   type QualityPlanSummary,
   type QualityTrend,
 } from '../../lib/quality-gates';
-import { readViewJson, writeViewJson } from '../../lib/view-prefs';
+import { readViewJson, readViewText, writeViewJson, writeViewText } from '../../lib/view-prefs';
 import OverflowHint from './OverflowHint';
 import { showToast } from './Toast';
 
@@ -30,6 +30,13 @@ const BASE = import.meta.env.BASE_URL.endsWith('/')
   ? import.meta.env.BASE_URL
   : `${import.meta.env.BASE_URL}/`;
 const PLAN_PREF = 'quality-gates.plan';
+const SELECTED_PLAN_PREF = 'quality-gates.selectedPlan';
+const planDraftPref = (planId: string) => `quality-gates.editorDraft.${planId}`;
+
+interface QualityEditorDraft {
+  manualNotes: Record<string, string>;
+  signComment: string;
+}
 
 const CARD = 'rounded-2xl border border-stone-200 bg-white shadow-sm';
 const INPUT =
@@ -82,6 +89,23 @@ function initialPlanText(): string {
   return saved && typeof saved === 'object' && !Array.isArray(saved)
     ? JSON.stringify(saved, null, 2)
     : QUALITY_GATES_SAMPLE_TEXT;
+}
+
+function readPlanEditorDraft(planId: string): QualityEditorDraft | null {
+  const raw = readViewJson<Record<string, unknown> | null>(planDraftPref(planId), null);
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const manualNotes: Record<string, string> = {};
+  const notes =
+    raw.manualNotes && typeof raw.manualNotes === 'object' && !Array.isArray(raw.manualNotes)
+      ? (raw.manualNotes as Record<string, unknown>)
+      : {};
+  for (const [id, value] of Object.entries(notes)) {
+    if (typeof value === 'string') manualNotes[id] = value.slice(0, 2000);
+  }
+  return {
+    manualNotes,
+    signComment: typeof raw.signComment === 'string' ? raw.signComment.slice(0, 2000) : '',
+  };
 }
 
 function statusMeta(status: string) {
@@ -579,7 +603,14 @@ export default function QualityGatesBoard() {
   const [signComment, setSignComment] = useState('');
   const [signConfirmed, setSignConfirmed] = useState(false);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const autoSelectedRef = useRef(false);
+  const rememberedPlanIdRef = useRef(readViewText(SELECTED_PLAN_PREF));
+  const restoredPlanDraftRef = useRef(false);
+  const savedPlanDraft = readViewJson<unknown>(PLAN_PREF, null);
+  if (savedPlanDraft && typeof savedPlanDraft === 'object' && !Array.isArray(savedPlanDraft)) {
+    restoredPlanDraftRef.current = true;
+  }
 
   const refreshAll = useCallback(async () => {
     setHistoryLoading(true);
@@ -636,20 +667,11 @@ export default function QualityGatesBoard() {
     if (!enabled || autoSelectedRef.current || !plans.length) return;
     autoSelectedRef.current = true;
     if (selectedPlan) return;
+    const target = plans.find((plan) => plan.id === rememberedPlanIdRef.current) || plans[0];
     let cancelled = false;
-    void getQualityPlan(plans[0].id).then((plan) => {
+    void getQualityPlan(target.id).then((plan) => {
       if (cancelled) return;
-      setSelectedPlan(plan);
-      setPlanText(qualityPlanEditorText(plan));
-      setManualNotes(
-        Object.fromEntries(
-          plan.items
-            .filter((item) => item.source === 'manual_check')
-            .map((item) => [item.id, item.note || '']),
-        ),
-      );
-      setSignComment(plan.signoff?.comment || '');
-      setSignConfirmed(false);
+      applyPlan(plan, { preservePlanText: restoredPlanDraftRef.current });
     });
     return () => {
       cancelled = true;
@@ -669,6 +691,28 @@ export default function QualityGatesBoard() {
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
   }, [planText]);
+
+  const selectedPlanId = selectedPlan?.id;
+
+  useEffect(() => {
+    if (!selectedPlanId) return;
+    rememberedPlanIdRef.current = selectedPlanId;
+    writeViewText(SELECTED_PLAN_PREF, selectedPlanId);
+  }, [selectedPlanId]);
+
+  useEffect(() => {
+    if (!selectedPlanId) return;
+    if (draftTimer.current) clearTimeout(draftTimer.current);
+    draftTimer.current = setTimeout(() => {
+      writeViewJson(planDraftPref(selectedPlanId), {
+        manualNotes,
+        signComment,
+      } satisfies QualityEditorDraft);
+    }, 250);
+    return () => {
+      if (draftTimer.current) clearTimeout(draftTimer.current);
+    };
+  }, [manualNotes, selectedPlanId, signComment]);
 
   const editorSummary = useMemo(() => {
     try {
@@ -692,17 +736,22 @@ export default function QualityGatesBoard() {
     }
   }, [planText]);
 
-  function applyPlan(next: QualityPlan) {
+  function applyPlan(next: QualityPlan, options: { preservePlanText?: boolean } = {}) {
     setSelectedPlan(next);
-    setPlanText(qualityPlanEditorText(next));
-    setManualNotes(
-      Object.fromEntries(
-        next.items
-          .filter((item) => item.source === 'manual_check')
-          .map((item) => [item.id, item.note || '']),
-      ),
+    if (!options.preservePlanText) setPlanText(qualityPlanEditorText(next));
+    const savedNotes = Object.fromEntries(
+      next.items
+        .filter((item) => item.source === 'manual_check')
+        .map((item) => [item.id, item.note || '']),
     );
-    setSignComment(next.signoff?.comment || '');
+    const draft = readPlanEditorDraft(next.id);
+    const restoredNotes = draft
+      ? Object.fromEntries(
+          Object.entries(savedNotes).map(([id, note]) => [id, draft.manualNotes[id] ?? note]),
+        )
+      : savedNotes;
+    setManualNotes(restoredNotes);
+    setSignComment(draft?.signComment ?? next.signoff?.comment ?? '');
     setSignConfirmed(false);
     setPreviewNote('');
     setError('');

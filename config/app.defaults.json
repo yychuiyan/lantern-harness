@@ -38,6 +38,7 @@
     "apiTesting": false,
     "perfTesting": false,
     "qualityGates": false,
+    "credentialGovernance": false,
     "reqAnalysis": false,
     "reqBreakdowns": false,
     "businessMap": false,

@@ -36,6 +36,7 @@ export type PluginId =
   | 'apiTesting'
   | 'perfTesting'
   | 'qualityGates'
+  | 'credentialGovernance'
   | 'reqAnalysis'
   | 'reqBreakdowns'
   | 'businessMap'
@@ -328,6 +329,16 @@ export const PLUGIN_CATALOG: PluginMeta[] = [
     name: '质量门禁',
     description:
       '侧栏进入质量门禁：把接口、性能、用例执行计划、自动化批次和单条执行结果汇总为测试计划，按确定性规则判断通过 / 失败 / 阻塞 / 待确认，支持单人发布签核、评估失效与质量趋势。适用于个人使用，不包含团队角色或多人审批。',
+    version: '0.1.0',
+    requiresDev: true,
+    defaultEnabled: false,
+  },
+  {
+    id: 'credentialGovernance',
+    category: '测试技能',
+    name: '凭据治理',
+    description:
+      '侧栏进入凭据治理：个人模式下只登记环境变量、文件或 Provider 引用，不保存明文秘密；按执行器配置环境与引用边界，执行前检查缺失、过期、轮换和用途匹配，并保留本机审计。适用于个人使用，不包含团队成员、角色或多人审批。',
     version: '0.1.0',
     requiresDev: true,
     defaultEnabled: false,

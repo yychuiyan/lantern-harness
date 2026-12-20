@@ -26,6 +26,7 @@ const NAV_PLUGINS: PluginId[] = [
   'apiTesting',
   'perfTesting',
   'qualityGates',
+  'credentialGovernance',
 ];
 
 /** dataset 键用驼峰，写到 HTML 上会被转成 data-plugin-off-requirements 这样的短横线形式 */

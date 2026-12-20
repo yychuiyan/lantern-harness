@@ -15,7 +15,7 @@ import {
   type ApiRunStep,
 } from '../../lib/api-runner';
 import { isPluginEnabled, onPluginEnabledChanged, pluginDisabledMessage } from '../../lib/plugins';
-import { readViewJson, writeViewJson } from '../../lib/view-prefs';
+import { readViewJson, readViewText, writeViewJson, writeViewText } from '../../lib/view-prefs';
 import OverflowHint from './OverflowHint';
 import { showToast } from './Toast';
 
@@ -23,6 +23,7 @@ const BASE = import.meta.env.BASE_URL.endsWith('/')
   ? import.meta.env.BASE_URL
   : `${import.meta.env.BASE_URL}/`;
 const SCENARIO_PREF = 'api-testing.scenario';
+const SELECTED_RUN_PREF = 'api-testing.selectedRun';
 const POLL_MS = 450;
 
 function initialScenarioText(): string {
@@ -333,15 +334,18 @@ export default function ApiTestingBoard() {
   const [error, setError] = useState('');
   const [historyLoading, setHistoryLoading] = useState(true);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rememberedRunIdRef = useRef(readViewText(SELECTED_RUN_PREF));
 
   const refreshRuns = useCallback(async () => {
     setHistoryLoading(true);
     try {
       const next = await listApiRuns({ limit: 80 });
       setRuns(next);
-      setSelectedRun((current) =>
-        current ? next.find((item) => item.id === current.id) || current : next[0] || null,
-      );
+      setSelectedRun((current) => {
+        if (current) return next.find((item) => item.id === current.id) || current;
+        const remembered = next.find((item) => item.id === rememberedRunIdRef.current);
+        return remembered || next[0] || null;
+      });
     } catch {
       setRuns([]);
     } finally {
@@ -382,6 +386,12 @@ export default function ApiTestingBoard() {
 
   const selectedRunId = selectedRun?.id;
   const selectedRunStatus = selectedRun?.status;
+
+  useEffect(() => {
+    if (!selectedRunId) return;
+    rememberedRunIdRef.current = selectedRunId;
+    writeViewText(SELECTED_RUN_PREF, selectedRunId);
+  }, [selectedRunId]);
 
   useEffect(() => {
     if (!selectedRunId || !selectedRunStatus || isTerminalApiRunStatus(selectedRunStatus)) return;
