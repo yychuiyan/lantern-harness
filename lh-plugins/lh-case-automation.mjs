@@ -552,6 +552,7 @@ export function lhCaseAutomationPlugin(options = {}) {
             ok: false,
             error: error instanceof Error ? error.message : String(error),
             ...(error?.code ? { code: error.code } : {}),
+            ...(error?.credentialGate ? { credentialGate: error.credentialGate } : {}),
             ...(error?.currentRevision !== undefined
               ? { currentRevision: error.currentRevision }
               : {}),

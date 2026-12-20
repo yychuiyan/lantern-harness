@@ -37,6 +37,7 @@ export type PluginId =
   | 'perfTesting'
   | 'qualityGates'
   | 'credentialGovernance'
+  | 'assetVersions'
   | 'reqAnalysis'
   | 'reqBreakdowns'
   | 'businessMap'
@@ -339,6 +340,16 @@ export const PLUGIN_CATALOG: PluginMeta[] = [
     name: '凭据治理',
     description:
       '侧栏进入凭据治理：个人模式下只登记环境变量、文件或 Provider 引用，不保存明文秘密；按执行器配置环境与引用边界，执行前检查缺失、过期、轮换和用途匹配，并保留本机审计。适用于个人使用，不包含团队成员、角色或多人审批。',
+    version: '0.1.0',
+    requiresDev: true,
+    defaultEnabled: false,
+  },
+  {
+    id: 'assetVersions',
+    category: '测试技能',
+    name: '跨空间版本治理',
+    description:
+      '侧栏进入跨空间版本治理：在本机共享仓库中为测试模板、技能、业务地图和脱敏证据包发布不可变版本，支持文件差异、安装预览、显式确认、自动备份和回滚。只面向本机个人使用，不做远程同步或团队权限。',
     version: '0.1.0',
     requiresDev: true,
     defaultEnabled: false,

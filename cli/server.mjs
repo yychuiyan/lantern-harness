@@ -31,6 +31,7 @@ import { lhApiTestingPlugin } from '../lh-plugins/lh-api-testing.mjs';
 import { lhPerfTestingPlugin } from '../lh-plugins/lh-perf-testing.mjs';
 import { lhQualityGatesPlugin } from '../lh-plugins/lh-quality-gates.mjs';
 import { lhCredentialGovernancePlugin } from '../lh-plugins/lh-credential-governance.mjs';
+import { lhAssetVersionsPlugin } from '../lh-plugins/lh-asset-versions.mjs';
 import { lhReqAnalysisPlugin } from '../lh-plugins/lh-req-analysis.mjs';
 import { lhReqBreakdownLibraryPlugin } from '../lh-plugins/lh-req-breakdown-library.mjs';
 import { lhBusinessMapPlugin } from '../lh-plugins/lh-business-map.mjs';
@@ -79,6 +80,7 @@ function attachPlugins(app, dataRoot) {
     lhPerfTestingPlugin(),
     lhQualityGatesPlugin(),
     lhCredentialGovernancePlugin(),
+    lhAssetVersionsPlugin(),
     lhOraclePlugin(),
     tbSessionRunsPlugin(),
     lhSpacesPlugin(),

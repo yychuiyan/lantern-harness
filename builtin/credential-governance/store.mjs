@@ -31,6 +31,7 @@ function emptyRegistry() {
     version: CREDENTIAL_GOVERNANCE_CONTRACT_VERSION,
     credentials: [],
     policies: [],
+    confirmations: [],
     updatedAt: '',
   };
 }
@@ -43,6 +44,7 @@ export function readCredentialRegistry(root) {
       version: CREDENTIAL_GOVERNANCE_CONTRACT_VERSION,
       credentials: Array.isArray(value.credentials) ? value.credentials : [],
       policies: Array.isArray(value.policies) ? value.policies : [],
+      confirmations: Array.isArray(value.confirmations) ? value.confirmations : [],
       updatedAt: String(value.updatedAt || ''),
     };
   } catch {
@@ -56,6 +58,7 @@ export function saveCredentialRegistry(root, registry) {
     version: CREDENTIAL_GOVERNANCE_CONTRACT_VERSION,
     credentials: registry.credentials || [],
     policies: registry.policies || [],
+    confirmations: registry.confirmations || [],
     updatedAt: registry.updatedAt,
   });
   return registry;

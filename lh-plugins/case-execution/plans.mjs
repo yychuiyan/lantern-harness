@@ -11,6 +11,7 @@ import {
   readAutomationProjectRun,
 } from '../lh-uiauto.mjs';
 import { enqueueQueueTask, getQueueTask, requestQueueCancel } from '../../builtin/queue/client.mjs';
+import { guardCredentialExecution } from '../credential-governance/service.mjs';
 
 const folder = (root) => path.join(root, '.lantern', 'local', 'case-execution', 'plans');
 const fail = (message, statusCode = 400) => {
@@ -487,10 +488,16 @@ export async function runQueuedExecutionPlan(root, task, context = {}) {
   }
 }
 
-export function startExecutionPlan(root, id) {
+export function startExecutionPlan(root, id, raw = {}) {
   const plan = read(root, id);
   if (!['draft', 'interrupted', 'stopped', 'paused', 'blocked'].includes(plan.status))
     fail('此计划不可重复启动；重跑请新建计划', 409);
+  guardCredentialExecution(root, {
+    executor: 'case_execution',
+    environment:
+      raw.credentialEnvironment ?? raw.environment?.name ?? plan.environment?.name ?? 'local',
+    confirmCredentialUse: raw.confirmCredentialUse === true,
+  });
   plan.executionVersion = Math.max(0, Number(plan.executionVersion) || 0) + 1;
   plan.status = 'running';
   plan.error = '';

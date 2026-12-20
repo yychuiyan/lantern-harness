@@ -26,6 +26,7 @@ export type NavEntryId =
   | 'perfTesting'
   | 'qualityGates'
   | 'credentialGovernance'
+  | 'assetVersions'
   | 'reqAnalysis'
   | 'reqBreakdowns'
   | 'businessMap'
@@ -71,6 +72,7 @@ export interface NavEntryDef {
     | 'nav.perfTesting'
     | 'nav.qualityGates'
     | 'nav.credentialGovernance'
+    | 'nav.assetVersions'
     | 'nav.reqAnalysis'
     | 'nav.reqBreakdowns'
     | 'nav.businessMap'
@@ -107,6 +109,7 @@ export interface NavEntryDef {
     | 'perfTesting'
     | 'qualityGates'
     | 'credentialGovernance'
+    | 'assetVersions'
     | 'reqAnalysis'
     | 'reqBreakdowns'
     | 'businessMap'
@@ -288,6 +291,13 @@ export const NAV_ENTRIES: readonly NavEntryDef[] = [
     i18n: 'nav.credentialGovernance',
     plugin: 'credentialGovernance',
     match: 'credential-governance',
+  },
+  {
+    id: 'assetVersions',
+    href: 'asset-versions/',
+    i18n: 'nav.assetVersions',
+    plugin: 'assetVersions',
+    match: 'asset-versions',
   },
   {
     id: 'reqAnalysis',
@@ -609,6 +619,7 @@ export const DEFAULT_NAV_ICONS: Record<NavEntryId, NavIconId> = {
   perfTesting: 'activity',
   qualityGates: 'shield',
   credentialGovernance: 'key',
+  assetVersions: 'layers',
   reqAnalysis: 'fileText',
   reqBreakdowns: 'layers',
   businessMap: 'map',
@@ -908,6 +919,7 @@ const LATE_ADDED_NAV_IDS = new Set<NavEntryId>([
   'perfTesting',
   'qualityGates',
   'credentialGovernance',
+  'assetVersions',
 ]);
 
 export function normalizeNavOrder(raw: unknown, groups: NavMenuGroup[]): NavOrderKey[] {

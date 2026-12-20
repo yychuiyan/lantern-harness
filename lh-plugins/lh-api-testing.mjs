@@ -146,6 +146,7 @@ export function lhApiTestingPlugin() {
             ok: false,
             code: String(error?.code || 'API_RUN_REQUEST_FAILED'),
             error: String(error?.message || error).slice(0, 1000),
+            ...(error?.credentialGate ? { credentialGate: error.credentialGate } : {}),
           });
         }
       });

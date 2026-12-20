@@ -23,6 +23,7 @@ import {
 import { normalizePlan, PLAN_ACTIONS } from '../uiauto-explorer/plan.mjs';
 import { applyCaseExecutionResult, loadCaseDocument } from '../case-execution/files.mjs';
 import { caseContentFingerprint } from '../case-execution/assets.mjs';
+import { guardCredentialExecution } from '../credential-governance/service.mjs';
 import {
   CASE_AUTOMATION_FLOW_PROMPT_FILE,
   CASE_AUTOMATION_PROMPT_FILE,
@@ -1659,6 +1660,11 @@ export function startBatch(root, raw, lineage = {}) {
     const existing = listBatches(root).find((batch) => batch.idempotencyKey === idempotencyKey);
     if (existing) return getBatch(root, existing.id);
   }
+  guardCredentialExecution(root, {
+    executor: 'ui_automation',
+    environment: raw.credentialEnvironment ?? raw.env ?? 'local',
+    confirmCredentialUse: raw.confirmCredentialUse === true,
+  });
   const links = ids.map((id) => findLink(root, id));
   if (links.some((item) => !item)) fail('存在无效的自动化用例');
   const flowOnly = links.find((item) => item?.caseKind !== 'flow' && item?.flowOnly === true);

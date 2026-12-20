@@ -2,10 +2,12 @@ import crypto from 'node:crypto';
 
 import {
   CREDENTIAL_ENVIRONMENTS,
+  CREDENTIAL_ENFORCEMENT_MODES,
   CREDENTIAL_GOVERNANCE_LIMITS,
   CREDENTIAL_USE_CASES,
   EXECUTOR_PROFILES,
   EXECUTOR_NAMES,
+  normalizeCredentialEnvironment,
   normalizeCredentialInput,
   normalizeExecutorPolicyInput,
   referenceHint,
@@ -277,7 +279,7 @@ function check(id, status, message, extra = {}) {
 
 export function preflightCredentialUse(root, input = {}) {
   const executor = clean(input.executor, 80);
-  const environment = clean(input.environment, 80);
+  const environment = normalizeCredentialEnvironment(input.environment);
   if (!EXECUTOR_NAMES.includes(executor)) fail('executor 不支持');
   if (!CREDENTIAL_ENVIRONMENTS.includes(environment)) fail('environment 不支持');
   const registry = readCredentialRegistry(root);
@@ -404,6 +406,41 @@ export function preflightCredentialUse(root, input = {}) {
     checkedAt: now(),
     secretsReturned: false,
   };
+  if (
+    confirmed &&
+    requiresConfirmation &&
+    !blockers.length &&
+    input.issueConfirmationGrant !== false
+  ) {
+    const current = now();
+    const expiresAt = new Date(
+      Date.now() + CREDENTIAL_GOVERNANCE_LIMITS.confirmationGrantTtlMs,
+    ).toISOString();
+    registry.confirmations = (registry.confirmations || [])
+      .filter((grant) => Date.parse(grant.expiresAt) > Date.now())
+      .sort((left, right) => String(left.expiresAt).localeCompare(String(right.expiresAt)))
+      .slice(-49);
+    const grant = {
+      id: crypto.randomUUID(),
+      executor,
+      environment,
+      policyRevision: policy?.revision || 0,
+      createdAt: current,
+      expiresAt,
+      consumedAt: '',
+    };
+    registry.confirmations.push(grant);
+    saveCredentialRegistry(root, registry);
+    result.confirmationGrant = {
+      id: grant.id,
+      executor,
+      environment,
+      policyRevision: grant.policyRevision,
+      createdAt: grant.createdAt,
+      expiresAt: grant.expiresAt,
+      oneTime: true,
+    };
+  }
   if (input.audit !== false) {
     audit(root, {
       type: 'executor_preflight',
@@ -414,6 +451,169 @@ export function preflightCredentialUse(root, input = {}) {
     });
   }
   return result;
+}
+
+function gateError(code, message, result, mode) {
+  const error = Object.assign(new Error(message), {
+    statusCode: 409,
+    code,
+    credentialGate: {
+      enforcementMode: mode,
+      executor: result.executor,
+      environment: result.environment,
+      decision: result.decision,
+      requiresConfirmation: result.requiresConfirmation,
+      blockers: result.blockers,
+      warnings: result.warnings,
+      checkedAt: result.checkedAt,
+      retryWith: result.decision === 'confirm' ? { confirmCredentialUse: true } : null,
+    },
+  });
+  return error;
+}
+
+/**
+ * 真实执行入口使用的统一门禁。
+ *
+ * off：不做任何检查，保证升级后旧流程零回归；
+ * warn：保留检查并写入审计，但只提示、不阻断；
+ * enforce：不再允许时抛稳定错误，确认类结果可用 confirmCredentialUse=true 重试。
+ */
+export function guardCredentialExecution(root, input = {}) {
+  const executor = clean(input.executor, 80);
+  if (!EXECUTOR_NAMES.includes(executor)) fail('executor 不支持');
+  const registry = readCredentialRegistry(root);
+  const policy = registry.policies.find((item) => item.executor === executor);
+  const mode = CREDENTIAL_ENFORCEMENT_MODES.includes(policy?.enforcementMode)
+    ? policy.enforcementMode
+    : 'off';
+  if (!policy || mode === 'off') {
+    return {
+      contractVersion: 1,
+      executor,
+      enforcementMode: 'off',
+      enforced: false,
+      allowed: true,
+      decision: 'allow',
+      checkedAt: now(),
+      secretsReturned: false,
+    };
+  }
+
+  const resolvedEnvironment = normalizeCredentialEnvironment(input.environment, {
+    fallback: input.fallbackEnvironment ?? 'local',
+  });
+  if (!resolvedEnvironment) {
+    const gate = {
+      contractVersion: 1,
+      executor,
+      environment: '',
+      enforcementMode: mode,
+      enforced: mode === 'enforce',
+      allowed: mode !== 'enforce',
+      decision: 'block',
+      requiresConfirmation: false,
+      confirmationProvided: false,
+      checks: [],
+      warnings: [],
+      blockers: ['执行环境无法识别，请传入 local / test / staging / production'],
+      checkedAt: now(),
+      secretsReturned: false,
+    };
+    audit(root, {
+      type: 'executor_execution_gate',
+      executor,
+      environment: clean(input.environment, 80),
+      mode,
+      decision: 'block',
+      allowed: gate.allowed,
+      detail: gate.blockers[0],
+    });
+    if (mode === 'enforce') {
+      throw gateError(
+        'CREDENTIAL_ENVIRONMENT_UNRESOLVED',
+        '凭据执行门禁已阻断：执行环境无法识别',
+        gate,
+        mode,
+      );
+    }
+    return gate;
+  }
+
+  const explicitConfirmation = input.confirmCredentialUse === true;
+  const activeGrant =
+    explicitConfirmation || mode !== 'enforce'
+      ? null
+      : (readCredentialRegistry(root).confirmations || []).find(
+          (grant) =>
+            grant.executor === executor &&
+            grant.environment === resolvedEnvironment &&
+            grant.policyRevision === policy.revision &&
+            !grant.consumedAt &&
+            Date.parse(grant.expiresAt) > Date.now(),
+        );
+  const confirmed = explicitConfirmation || Boolean(activeGrant);
+  const preflight = preflightCredentialUse(root, {
+    executor,
+    environment: resolvedEnvironment,
+    confirmHighRisk: confirmed,
+    issueConfirmationGrant: false,
+    audit: false,
+  });
+  const allowed = mode === 'warn' ? true : preflight.allowed;
+  const gate = {
+    ...preflight,
+    enforcementMode: mode,
+    enforced: mode === 'enforce',
+    observedDecision: preflight.decision,
+    decision: mode === 'warn' ? 'warn' : preflight.decision,
+    allowed,
+    confirmationSource: explicitConfirmation
+      ? 'explicit-request'
+      : activeGrant
+        ? 'one-time-grant'
+        : '',
+  };
+  audit(root, {
+    type: 'executor_execution_gate',
+    executor,
+    environment: resolvedEnvironment,
+    mode,
+    decision: preflight.decision,
+    allowed,
+    confirmed,
+    confirmationSource: gate.confirmationSource,
+    detail:
+      preflight.blockers[0] ||
+      (preflight.decision === 'confirm' ? '需要显式确认凭据使用' : '') ||
+      preflight.warnings[0] ||
+      '凭据执行门禁通过',
+  });
+  if (allowed) {
+    if (activeGrant) {
+      const latest = readCredentialRegistry(root);
+      const grant = (latest.confirmations || []).find((item) => item.id === activeGrant.id);
+      if (grant) {
+        grant.consumedAt = now();
+        saveCredentialRegistry(root, latest);
+      }
+    }
+    return gate;
+  }
+  if (preflight.decision === 'confirm') {
+    throw gateError(
+      'CREDENTIAL_CONFIRMATION_REQUIRED',
+      '凭据执行门禁需要显式确认；确认后请携带 confirmCredentialUse=true 重试',
+      preflight,
+      mode,
+    );
+  }
+  throw gateError(
+    'CREDENTIAL_EXECUTION_BLOCKED',
+    `凭据执行门禁已阻断：${preflight.blockers[0] || 'Executor Policy 不允许本次执行'}`,
+    preflight,
+    mode,
+  );
 }
 
 export function listCredentialAudit(root, options = {}) {

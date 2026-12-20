@@ -33,6 +33,7 @@ import { fetchApiTestingHealth } from '../../lib/api-runner';
 import { fetchPerfTestingHealth } from '../../lib/perf-runner';
 import { fetchQualityGatesAvailable } from '../../lib/quality-gates';
 import { fetchCredentialGovernanceAvailable } from '../../lib/credential-governance';
+import { fetchAssetVersionsAvailable } from '../../lib/asset-versions';
 import { fetchBusinessMapHealth, syncBusinessMapPrompt } from '../../lib/business-map';
 import { ensureCasePromptSkills } from '../../lib/case-prompt';
 import { ensureTestReportPromptSkills } from '../../lib/test-reports';
@@ -70,6 +71,7 @@ type BoardPluginId =
   | 'perfTesting'
   | 'qualityGates'
   | 'credentialGovernance'
+  | 'assetVersions'
   | 'businessMap'
   | 'dashboard';
 
@@ -86,6 +88,7 @@ const BOARD_DETAIL: Record<BoardPluginId, string> = {
   perfTesting: '侧栏「性能测试执行」运行固定并发 HTTP 负载并查看吞吐、延迟分位和阈值判定',
   qualityGates: '侧栏「质量门禁」汇总真实执行结果，完成手工核对、确定性判断、发布签核和质量趋势',
   credentialGovernance: '侧栏「凭据治理」登记引用、配置执行边界并做执行前检查，不保存明文秘密',
+  assetVersions: '侧栏「跨空间版本治理」在本机共享模板、技能、业务地图和脱敏证据包的不可变版本',
   businessMap: '侧栏「业务地图」维护系统功能与业务流程，并审核 AI 识别提案',
   dashboard: '侧栏「仪表盘」聚合待办 / 任务 / 测试统计；卡片可拖动排序、拖角改宽高，右上角编辑组件',
 };
@@ -103,6 +106,7 @@ const BOARD_PROBES: Record<BoardPluginId, () => Promise<boolean>> = {
   perfTesting: fetchPerfTestingHealth,
   qualityGates: fetchQualityGatesAvailable,
   credentialGovernance: fetchCredentialGovernanceAvailable,
+  assetVersions: fetchAssetVersionsAvailable,
   businessMap: fetchBusinessMapHealth,
   dashboard: fetchTodosHealth,
 };
@@ -181,6 +185,7 @@ export default function PluginsPage({ embedded = false }: Props) {
         perfTesting,
         qualityGates,
         credentialGovernance,
+        assetVersions,
         businessMap,
         dashboard,
       ] = await Promise.all([
@@ -198,6 +203,7 @@ export default function PluginsPage({ embedded = false }: Props) {
         BOARD_PROBES.perfTesting(),
         BOARD_PROBES.qualityGates(),
         BOARD_PROBES.credentialGovernance(),
+        BOARD_PROBES.assetVersions(),
         BOARD_PROBES.businessMap(),
         BOARD_PROBES.dashboard(),
       ]);
@@ -216,6 +222,7 @@ export default function PluginsPage({ embedded = false }: Props) {
         perfTesting,
         qualityGates,
         credentialGovernance,
+        assetVersions,
         businessMap,
         dashboard,
       });
@@ -293,6 +300,7 @@ export default function PluginsPage({ embedded = false }: Props) {
       id === 'perfTesting' ||
       id === 'qualityGates' ||
       id === 'credentialGovernance' ||
+      id === 'assetVersions' ||
       id === 'dashboard'
     ) {
       const ok = boards?.[id];

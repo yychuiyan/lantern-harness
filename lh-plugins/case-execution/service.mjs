@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { getUserConfigDir } from '../../cli/user-config.mjs';
+import { guardCredentialExecution } from '../credential-governance/service.mjs';
 import { resolveModelForSpace } from '../lh-config.mjs';
 import { readPluginPrompt } from '../plugin-prompts.mjs';
 import {
@@ -1534,6 +1535,13 @@ function startRunInternal(root, raw, executionPolicy = {}) {
   if (!executionPolicy.queueManaged && ACTIVE.size) {
     throw Object.assign(new Error('当前空间已有用例正在执行'), { statusCode: 409 });
   }
+  if (!executionPolicy.queueManaged) {
+    guardCredentialExecution(root, {
+      executor: 'case_execution',
+      environment: raw.credentialEnvironment ?? raw.environment?.name ?? 'local',
+      confirmCredentialUse: raw.confirmCredentialUse === true,
+    });
+  }
   const casePath = str(raw.casePath, 1000);
   const rowIndex = Number(raw.rowIndex);
   const url = targetUrl(raw.url || raw.targetUrl);
@@ -1644,6 +1652,11 @@ export function startGoalRun(root, raw) {
   if (ACTIVE.size) {
     throw Object.assign(new Error('当前空间已有 AI 任务正在执行'), { statusCode: 409 });
   }
+  guardCredentialExecution(root, {
+    executor: 'case_execution',
+    environment: raw.credentialEnvironment ?? raw.environment?.name ?? 'local',
+    confirmCredentialUse: raw.confirmCredentialUse === true,
+  });
   const goalInput = raw.goal;
   const goalText = str(
     typeof goalInput === 'string' ? goalInput : goalInput?.text || goalInput?.goal,

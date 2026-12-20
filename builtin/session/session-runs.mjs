@@ -13,6 +13,7 @@ import path from 'node:path';
 import { getDataRoot } from './space-context.mjs';
 import { LOCAL_REL } from './space-layout.mjs';
 import { defaultTimeoutMs, withToolTimeout } from './tool-run-policy.mjs';
+import { guardCredentialExecution } from '../../lh-plugins/credential-governance/service.mjs';
 
 const PREFIX = '/__tb_sessions/runs';
 
@@ -1403,6 +1404,11 @@ export function tbSessionRunsPlugin() {
             const body = JSON.parse((await readBody(req)) || '{}');
             const sessionId = String(body.sessionId || '').trim();
             if (!sessionId) return sendJson(res, 400, { error: 'sessionId is required' });
+            guardCredentialExecution(root, {
+              executor: 'model',
+              environment: body.credentialEnvironment ?? 'local',
+              confirmCredentialUse: body.confirmCredentialUse === true,
+            });
             if (runs.has(sessionId) && runs.get(sessionId).status === 'running') {
               return sendJson(res, 409, { error: 'session already running', sessionId });
             }
@@ -1524,7 +1530,11 @@ export function tbSessionRunsPlugin() {
 
           return sendJson(res, 404, { error: 'not found' });
         } catch (e) {
-          return sendJson(res, 500, { error: e instanceof Error ? e.message : String(e) });
+          return sendJson(res, Number(e?.statusCode) || 500, {
+            error: e instanceof Error ? e.message : String(e),
+            ...(e?.code ? { code: e.code } : {}),
+            ...(e?.credentialGate ? { credentialGate: e.credentialGate } : {}),
+          });
         }
       });
     },

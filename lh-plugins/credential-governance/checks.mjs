@@ -130,6 +130,7 @@ export function publicExecutorPolicy(policy) {
     allowedEnvironments: [...policy.allowedEnvironments],
     credentialIds: [...policy.credentialIds],
     requireConfirmation: policy.requireConfirmation,
+    enforcementMode: policy.enforcementMode || 'off',
     enabled: policy.enabled,
     note: policy.note || '',
     revision: policy.revision,

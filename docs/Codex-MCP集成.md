@@ -66,6 +66,9 @@
 | `lantern_credential_list` / `get`                                            | 查询引用、健康、用途、环境与脱敏位置        | 否          |
 | `lantern_executor_policy_list` / `save` / `delete`                           | 读取、维护或删除 Executor Policy            | 写入是      |
 | `lantern_credential_preflight` / `audit`                                     | 执行确定性与个人确认预检，读取本机审计      | 预检留痕是  |
+| `lantern_asset_version_publish` / `list` / `get` / `file`                    | 发布、查询不可变跨空间资产版本              | 发布是      |
+| `lantern_asset_version_diff` / `preview` / `installations`                   | 比较版本、生成安装预览、读取安装历史        | 否          |
+| `lantern_asset_version_apply`                                                | 带预览 revision 显式安装或回滚              | 是          |
 | `lantern_job_submit` / `get` / `events` / `wait` / `cancel`                  | 提交、观察和取消统一异步 Job                | 提交/取消是 |
 | `lantern_job_pause` / `handoff` / `resume`                                   | 暂停、人工接管和从检查点恢复 Job            | 是          |
 | `lantern_agent_trajectory_export`                                            | 将人工确认通过的 Agent 轨迹预览为脚本       | 否          |
@@ -192,7 +195,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、14 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / 模型 / 接口测试 / 性能测试 / 质量门禁 / 凭据治理 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵、跨平台适配、本机模型、HTTP API 场景、固定并发性能执行、质量门禁和凭据治理能力；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / visualAnchors / visualObjects / accessibilityAudit / browserMatrix / platformAdapters / localModels / apiTesting / performanceTesting / qualityGates / credentialGovernance=true`，`contracts.model` 返回 Ollama 原生端点与边界，`contracts.api` 返回 HTTP 场景、断言语义、限额和安全边界，`contracts.performance` 返回固定并发模型、指标、阈值、限额与负载确认边界，`contracts.qualityGates` 明确 `mode=personal-single-user`、`teamMode=false`、结果源、规则、签核摘要绑定与限额，`contracts.credentialGovernance` 明确引用-only、个人模式、明文字段拒绝、路径脱敏、预检决策与审计边界。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、15 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / 模型 / 接口测试 / 性能测试 / 质量门禁 / 凭据治理 / 跨空间资产版本 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵、跨平台适配、本机模型、HTTP API 场景、固定并发性能执行、质量门禁、凭据治理和本机跨空间资产版本能力；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / visualAnchors / visualObjects / accessibilityAudit / browserMatrix / platformAdapters / localModels / apiTesting / performanceTesting / qualityGates / credentialGovernance / assetVersionGovernance=true`，`contracts.model` 返回 Ollama 原生端点与边界，`contracts.api` 返回 HTTP 场景、断言语义、限额和安全边界，`contracts.performance` 返回固定并发模型、指标、阈值、限额与负载确认边界，`contracts.qualityGates` 明确 `mode=personal-single-user`、`teamMode=false`、结果源、规则、签核摘要绑定与限额，`contracts.credentialGovernance` 明确引用-only、个人模式、明文字段拒绝、路径脱敏、预检决策、默认关闭的执行门禁与审计边界，`contracts.assetGovernance` 明确本机共享、不可变版本、预览确认和禁止远程同步。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 `lantern_model_status` 只返回提供商 ID / 名称 / 类型、模型、脱敏主机、配置状态、声明的上下文窗口与工具 / 视觉能力，以及本机 Ollama 健康摘要；不会返回 API Key、Cookie、密码或原始私有配置。默认 `probe=true` 时会只读探测 Ollama 版本和已安装模型，传 `probe=false` 可关闭探测。原生探测只允许 loopback，不跟随重定向；远程 Ollama 按 OpenAI-compatible 提供商接入。
 
@@ -267,9 +270,19 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 
 先开启「凭据治理」插件。该能力固定为个人模式 `personal-single-user / teamMode=false`，不创建团队成员、角色权限、组织视图或多人审批。`lantern_credential_preview` 只校验并返回脱敏提示；`lantern_credential_register` 用幂等键登记引用；`update / rotate / delete` 必须匹配 `expectedRevision`。可登记 `env` 环境变量名、`secret_file`、`storage_state` 或 `provider_ref`（`env:NAME / secret:名称`），并声明用途、环境、风险、轮换周期和到期日期。请求顶层包含 `secret / value / password / token / apiKey / authorization / cookie` 等明文字段会被拒绝；返回不包含秘密值，本地文件仅显示 `<local-file>/文件名`。
 
-`lantern_executor_policy_save` 为 `api_run / perf_run / ui_automation / case_execution / oracle / model` 保存允许环境、绑定引用、启用状态和确认要求。`lantern_credential_preflight` 确定性返回 `allow / warn / confirm / block`：策略缺失或停用、环境不允许、引用用途或环境不匹配、引用不存在或过期会阻断；轮换到期在高风险与生产环境阻断；生产环境、高风险凭据或策略要求确认时先返回 `confirm`，显式传 `confirmHighRisk=true` 重新预检后才可得到允许结果。审计记录登记、修改、轮换、删除、策略保存和预检结果，不保存秘密值或本机绝对路径。
+`lantern_executor_policy_save` 为 `api_run / perf_run / ui_automation / case_execution / oracle / model` 保存允许环境、绑定引用、启用状态、确认要求和 `enforcementMode=off / warn / enforce`。默认 `off` 不改写或拦截旧执行；`warn` 只记录真实执行观察；`enforce` 在 API、性能、UI 自动化 / 自动化批次、用例执行 / 目标 Agent / 执行计划、Oracle 与可受控服务端模型入口强制判定，并返回 `CREDENTIAL_EXECUTION_BLOCKED` 或 `CREDENTIAL_CONFIRMATION_REQUIRED`。`lantern_credential_preflight` 确定性返回 `allow / warn / confirm / block`：策略缺失或停用、环境不允许、引用用途或环境不匹配、引用不存在或过期会阻断；轮换到期在高风险与生产环境阻断；生产环境、高风险凭据或策略要求确认时先返回 `confirm`，传 `confirmHighRisk=true` 后得到允许并生成 10 分钟、绑定执行器 / 环境 / 策略 revision 的一次性本机授权，enforce 真实执行成功时自动消费。也可在本地 HTTP 执行请求中传 `confirmCredentialUse=true`。审计记录登记、修改、轮换、删除、策略保存、预检与真实门禁结果，不保存秘密值或本机绝对路径。
 
-治理 registry 与审计保存在 `.lantern/local/credential-governance/`。首版是显式预检，不会自动改写或拦截现有 API、性能、UI 自动化、用例执行或 Oracle 执行器；调用方应在执行前查询预检并按决策继续。`secret:名称` 由调用端解析，Lantern 只登记并标记 `unverified`，不验证秘密内容或执行自动轮换。
+治理 registry、短期授权与审计保存在 `.lantern/local/credential-governance/`。浏览器直连 Provider 的模型请求不在服务端网关内，不能通过该门禁强制；受控服务端会话入口已接入。`secret:名称` 由调用端解析，Lantern 只登记并标记 `unverified`，不验证秘密内容或执行自动轮换。
+
+## 跨空间版本治理
+
+先开启「跨空间版本治理」插件。该能力只在本机共享测试模板、标准技能、业务地图和脱敏证据包，版本仓库位于用户配置目录 `asset-versions/`，不提供远程同步、远程 HTTP MCP 服务端或团队权限。
+
+- `lantern_asset_version_publish` 从当前或已登记的本机来源空间发布不可变版本，要求幂等键；`list / get / file` 只读版本元数据与文件。
+- `lantern_asset_version_diff` 按文件 SHA-256 比较同类型的两个历史版本。
+- `lantern_asset_version_preview` 只生成 30 分钟有效的安装或回滚预览，返回目标空间、目标资产和逐文件新增 / 修改 / 删除 / 未变化摘要。
+- `lantern_asset_version_apply` 必须带用户确认过的预览 revision、`confirm=true` 和幂等键。目标在预览后变化会拒绝；覆盖模板、技能或业务地图前自动发布原资产备份版本。证据包只归档到目标空间 `证据包归档/<versionId>/`，不会创建新运行记录。
+- `lantern_asset_version_installations` 读取目标空间安装、回滚、前一版本和自动备份版本记录。技能安装保留目标空间插件绑定与启停，业务地图安装保留目标 revision 递增。
 
 ## 自动化批次分片、重跑与汇总
 

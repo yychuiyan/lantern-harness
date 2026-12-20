@@ -146,6 +146,7 @@ export function lhPerfTestingPlugin() {
             ok: false,
             code: String(error?.code || 'PERF_RUN_REQUEST_FAILED'),
             error: String(error?.message || error).slice(0, 1000),
+            ...(error?.credentialGate ? { credentialGate: error.credentialGate } : {}),
           });
         }
       });

@@ -8,6 +8,7 @@ export type CredentialHealthStatus =
 export type ExecutorName =
   'api_run' | 'perf_run' | 'ui_automation' | 'case_execution' | 'oracle' | 'model';
 export type PreflightDecision = 'allow' | 'warn' | 'confirm' | 'block';
+export type CredentialEnforcementMode = 'off' | 'warn' | 'enforce';
 
 export interface CredentialHealth {
   status: CredentialHealthStatus;
@@ -67,6 +68,7 @@ export interface ExecutorPolicy {
   allowedEnvironments: CredentialEnvironment[];
   credentialIds: string[];
   requireConfirmation: boolean;
+  enforcementMode: CredentialEnforcementMode;
   enabled: boolean;
   note: string;
   revision: number;
@@ -80,6 +82,7 @@ export interface ExecutorPolicyInput {
   allowedEnvironments: CredentialEnvironment[];
   credentialIds: string[];
   requireConfirmation: boolean;
+  enforcementMode: CredentialEnforcementMode;
   enabled: boolean;
   note: string;
 }
@@ -116,6 +119,15 @@ export interface CredentialPreflight {
   warnings: string[];
   blockers: string[];
   checkedAt: string;
+  confirmationGrant?: {
+    id: string;
+    executor: ExecutorName;
+    environment: CredentialEnvironment;
+    policyRevision: number;
+    createdAt: string;
+    expiresAt: string;
+    oneTime: true;
+  };
   secretsReturned: false;
 }
 
@@ -130,6 +142,7 @@ export interface CredentialGovernanceContract {
   statuses: CredentialHealthStatus[];
   executors: Record<ExecutorName, CredentialUseCase>;
   preflightDecisions: PreflightDecision[];
+  enforcementModes: CredentialEnforcementMode[];
   limits: Record<string, number>;
   security: Record<string, boolean>;
   samples: {
@@ -183,6 +196,12 @@ export const EXECUTOR_LABEL: Record<ExecutorName, string> = {
   case_execution: '用例执行',
   oracle: 'Oracle',
   model: '模型',
+};
+
+export const CREDENTIAL_ENFORCEMENT_LABEL: Record<CredentialEnforcementMode, string> = {
+  off: '仅手动预检',
+  warn: '观察并告警',
+  enforce: '真实执行门禁',
 };
 
 export const PREFLIGHT_DECISION_LABEL: Record<PreflightDecision, string> = {

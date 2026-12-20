@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { hydrateAppConfig } from '../../lib/app-config';
 import {
   CREDENTIAL_ENVIRONMENT_LABEL,
+  CREDENTIAL_ENFORCEMENT_LABEL,
   CREDENTIAL_KIND_LABEL,
   CREDENTIAL_RISK_LABEL,
   CREDENTIAL_STATUS_LABEL,
@@ -22,6 +23,7 @@ import {
   updateCredential,
   type CredentialAuditEvent,
   type CredentialEnvironment,
+  type CredentialEnforcementMode,
   type CredentialGovernanceContract,
   type CredentialInput,
   type CredentialKind,
@@ -62,6 +64,7 @@ const EMPTY_POLICY: ExecutorPolicyInput = {
   allowedEnvironments: ['local', 'test'],
   credentialIds: [],
   requireConfirmation: false,
+  enforcementMode: 'off',
   enabled: true,
   note: '',
 };
@@ -71,6 +74,7 @@ const USE_CASES = Object.keys(CREDENTIAL_USE_CASE_LABEL) as CredentialUseCase[];
 const ENVIRONMENTS = Object.keys(CREDENTIAL_ENVIRONMENT_LABEL) as CredentialEnvironment[];
 const RISKS = Object.keys(CREDENTIAL_RISK_LABEL) as CredentialRisk[];
 const EXECUTORS = Object.keys(EXECUTOR_LABEL) as ExecutorName[];
+const ENFORCEMENT_MODES = Object.keys(CREDENTIAL_ENFORCEMENT_LABEL) as CredentialEnforcementMode[];
 
 const CREDENTIAL_DRAFT_PREF = 'credential-governance.credentialDraft';
 const POLICY_EDITOR_PREF = 'credential-governance.policyExecutor';
@@ -142,6 +146,7 @@ function executorPolicyInput(policy: ExecutorPolicy): ExecutorPolicyInput {
     allowedEnvironments: policy.allowedEnvironments,
     credentialIds: policy.credentialIds,
     requireConfirmation: policy.requireConfirmation,
+    enforcementMode: policy.enforcementMode || 'off',
     enabled: policy.enabled,
     note: policy.note,
   };
@@ -750,7 +755,7 @@ export default function CredentialGovernanceBoard() {
               <div>
                 <h2 className="text-sm font-semibold text-stone-800">Executor Policy</h2>
                 <p className="mt-0.5 text-xs text-stone-500">
-                  说明每类执行器允许用于哪些环境、可绑定哪些凭据引用。它用于预检，不会自动改写历史配置。
+                  说明每类执行器允许用于哪些环境、可绑定哪些凭据引用。门禁默认关闭，启用后才在真实执行入口阻断或要求确认。
                 </p>
               </div>
               <button
@@ -801,6 +806,10 @@ export default function CredentialGovernanceBoard() {
                     ))}
                     <Badge label={`${policy.credentialIds.length} 个凭据`} tone="info" />
                     {policy.requireConfirmation ? <Badge label="始终确认" tone="warning" /> : null}
+                    <Badge
+                      label={CREDENTIAL_ENFORCEMENT_LABEL[policy.enforcementMode || 'off']}
+                      tone={policy.enforcementMode === 'enforce' ? 'warning' : 'neutral'}
+                    />
                   </div>
                   {policy.note ? (
                     <p className="mt-2 line-clamp-2 text-[11px] leading-5 text-stone-500">
@@ -926,7 +935,6 @@ export default function CredentialGovernanceBoard() {
                   setCredentialForm((current) => ({ ...current, environments }))
                 }
               />
-
               <div className="grid gap-3 sm:grid-cols-3">
                 <div className="text-xs font-medium text-stone-600">
                   风险
@@ -1027,7 +1035,8 @@ export default function CredentialGovernanceBoard() {
           <section className={`${CARD} min-w-0 p-4`}>
             <h2 className="text-sm font-semibold text-stone-800">执行前预检</h2>
             <p className="mt-0.5 text-xs leading-5 text-stone-500">
-              选择执行器与环境后做确定性检查。生产环境、高风险凭据或策略要求时先返回“需要确认”，勾选确认后再次检查。
+              选择执行器与环境后做确定性检查。生产环境、高风险凭据或策略要求时先返回“需要确认”；勾选确认后会生成
+              10 分钟内、仅匹配当前执行器与环境的一次性本机授权，真实执行成功时会自动消费。
             </p>
             <div className="mt-3 grid gap-3 sm:grid-cols-2">
               <div className="text-xs font-medium text-stone-600">
@@ -1096,6 +1105,15 @@ export default function CredentialGovernanceBoard() {
                     {CREDENTIAL_ENVIRONMENT_LABEL[preflight.environment]}
                   </span>
                 </div>
+                {preflight.confirmationGrant ? (
+                  <p className="mt-2 text-[11px] leading-5 text-emerald-700">
+                    已生成一次性本机确认，有效期至{' '}
+                    {new Date(preflight.confirmationGrant.expiresAt).toLocaleTimeString('zh-CN', {
+                      hour12: false,
+                    })}
+                    。下一步可回到原执行页面继续。
+                  </p>
+                ) : null}
                 {preflight.decision === 'confirm' ? (
                   <p data-tone="info" className="tw-cred-tone-text mt-2 text-[11px] leading-5">
                     当前仅为“需要确认”。勾选上方确认项后再次检查，才会得到允许结果。
@@ -1159,6 +1177,24 @@ export default function CredentialGovernanceBoard() {
                   setPolicyForm((current) => ({ ...current, allowedEnvironments }))
                 }
               />
+              <div className="text-xs font-medium text-stone-600">
+                执行门禁
+                <SelectDropdown
+                  className="mt-1.5"
+                  options={ENFORCEMENT_MODES.map((value) => ({
+                    value,
+                    label: CREDENTIAL_ENFORCEMENT_LABEL[value],
+                  }))}
+                  value={policyForm.enforcementMode}
+                  onChange={(enforcementMode) =>
+                    setPolicyForm((current) => ({ ...current, enforcementMode }))
+                  }
+                  ariaLabel="执行门禁模式"
+                />
+                <p className="mt-1 text-[11px] font-normal leading-5 text-stone-500">
+                  默认仅手动预检。观察模式记录真实执行检查但不阻断；真实门禁会在服务层阻断不符合策略的执行。
+                </p>
+              </div>
               <fieldset>
                 <legend className="text-xs font-medium text-stone-600">绑定凭据</legend>
                 {credentials.length ? (
@@ -1262,7 +1298,7 @@ export default function CredentialGovernanceBoard() {
           <div>
             <h2 className="text-sm font-semibold text-stone-800">本机审计事件</h2>
             <p className="mt-0.5 text-xs text-stone-500">
-              记录登记、编辑、轮换、策略保存和执行前检查；不包含秘密值或本机绝对路径。
+              记录登记、编辑、轮换、策略保存、预检与真实执行门禁；不包含秘密值或本机绝对路径。
             </p>
           </div>
           <span className="text-xs text-stone-400">最近 {audit.length} 条</span>

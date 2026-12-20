@@ -10,6 +10,7 @@ import {
   saveApiRun,
 } from '../../builtin/api-runner/store.mjs';
 import { enqueueQueueTask, getQueueTask, requestQueueCancel } from '../../builtin/queue/client.mjs';
+import { guardCredentialExecution } from '../credential-governance/service.mjs';
 
 const TERMINAL = new Set(['passed', 'failed', 'blocked', 'cancelled', 'interrupted']);
 
@@ -119,6 +120,11 @@ export function submitApiRun(root, raw = {}) {
       duplicate: true,
     };
   }
+  guardCredentialExecution(root, {
+    executor: 'api_run',
+    environment: raw.credentialEnvironment ?? 'local',
+    confirmCredentialUse: raw.confirmCredentialUse === true,
+  });
   let run = createApiRunRecord(root, scenario, idempotencyKey);
   try {
     const queued = enqueueQueueTask(root, {

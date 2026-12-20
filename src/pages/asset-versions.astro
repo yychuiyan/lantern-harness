@@ -1,0 +1,14 @@
+---
+import Base from '../layouts/Base.astro';
+import HydrateCache from '../components/HydrateCache.astro';
+import AssetVersionsBoard from '../components/islands/AssetVersionsBoard';
+---
+
+<Base title="跨空间版本治理 · Lantern Harness">
+  <div class="tw-library-page tw-library-wide p-4">
+    <div class="tw-hydrate-host">
+      <AssetVersionsBoard client:load />
+      <HydrateCache host=".tw-hydrate-host" name="asset-versions" capture />
+    </div>
+  </div>
+</Base>

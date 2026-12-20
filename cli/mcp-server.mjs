@@ -47,6 +47,7 @@ const API_RUN_API = '/__tb_api_runner';
 const PERF_RUN_API = '/__tb_perf_runner';
 const QUALITY_GATES_API = '/__tb_quality_gates';
 const CREDENTIAL_GOVERNANCE_API = '/__tb_credential_governance';
+const ASSET_VERSIONS_API = '/__tb_asset_versions';
 const BUSINESS_MAP_API = `/${API_PREFIX.slice(1)}business_map`;
 const REQ_BREAKDOWN_API = `/${API_PREFIX.slice(1)}req_breakdowns`;
 const CASE_EXECUTION_API = `/${API_PREFIX.slice(1)}case_run`;
@@ -2287,7 +2288,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '保存 Executor Policy',
       description:
-        '配置 Executor 允许环境、绑定凭据和确认要求；更新已有策略必须提供 expectedRevision。只面向个人本机使用，不创建团队角色。',
+        '配置 Executor 允许环境、绑定凭据、确认要求和 enforcementMode（off / warn / enforce）；默认 off 不改变旧执行流程。更新已有策略必须提供 expectedRevision。只面向个人本机使用，不创建团队角色。',
       inputSchema: {
         policy: z.record(z.string(), z.unknown()),
         expectedRevision: z.number().int().min(1).optional(),
@@ -2341,7 +2342,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '执行凭据与 Executor 预检',
       description:
-        '确定性检查 Executor Policy、环境、凭据用途 / 环境匹配、引用存在性、过期与轮换，返回 allow / warn / confirm / block。高风险或 production 可用 confirmHighRisk=true 记录本机确认；预检不读取或返回秘密值。',
+        '确定性检查 Executor Policy、环境、凭据用途 / 环境匹配、引用存在性、过期与轮换，返回 allow / warn / confirm / block。高风险或 production 用 confirmHighRisk=true 确认后会生成匹配当前执行器、环境和策略 revision 的 10 分钟一次性本机授权；enforce 模式真实执行时自动消费。预检不读取或返回秘密值。',
       inputSchema: {
         executor: z.enum([
           'api_run',
@@ -2371,7 +2372,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '查看凭据治理审计',
       description:
-        '读取本机凭据登记、更新、轮换、删除、Policy 和执行前检查事件；只包含引用名称与摘要，不包含秘密值或本地绝对路径。',
+        '读取本机凭据登记、更新、轮换、删除、Policy、预检和真实执行门禁事件；只包含引用名称与摘要，不包含秘密值或本地绝对路径。',
       inputSchema: { limit: z.number().int().min(1).max(200).optional() },
       annotations: { readOnlyHint: true },
     },
@@ -2379,6 +2380,206 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
       const suffix = limit ? `?limit=${limit}` : '';
       const data = await apiRequest(apiBase, `${CREDENTIAL_GOVERNANCE_API}/audit${suffix}`);
       return toolResult({ ok: true, events: data.events || [] });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_version_publish',
+    {
+      title: '发布跨空间资产版本',
+      description:
+        '从本机已登记的数据空间发布不可变资产版本：测试模板、标准技能、业务地图或脱敏证据包。工具只发布到本机共享版本仓库，不执行脚本、不返回秘密，也不做远程同步。',
+      inputSchema: {
+        assetType: z.enum(['template', 'skill', 'business_map', 'evidence_bundle']),
+        assetId: z.string().max(500).optional(),
+        runId: z.string().max(160).optional(),
+        bundleId: z.string().max(160).optional(),
+        sourceSpaceId: z.string().max(160).optional(),
+        name: z.string().max(300).optional(),
+        note: z.string().max(2000).optional(),
+        idempotencyKey: z.string().min(1).max(120),
+      },
+      annotations: { destructiveHint: false },
+    },
+    protectedTool(async ({ sourceSpaceId, idempotencyKey, ...body }) => {
+      const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/publish`, {
+        method: 'POST',
+        body: { ...body, sourceSpaceId, idempotencyKey },
+        timeoutMs: 30_000,
+      });
+      return toolResult({ ok: true, version: data.version, duplicate: data.duplicate === true });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_version_list',
+    {
+      title: '查看跨空间资产版本',
+      description: '列出本机共享版本仓库中的不可变资产版本，可按类型、来源空间和关键词筛选。',
+      inputSchema: {
+        assetType: z.enum(['template', 'skill', 'business_map', 'evidence_bundle']).optional(),
+        sourceSpaceId: z.string().max(160).optional(),
+        query: z.string().max(200).optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ assetType, sourceSpaceId, query, limit }) => {
+      const search = new URLSearchParams();
+      if (assetType) search.set('assetType', assetType);
+      if (sourceSpaceId) search.set('sourceSpaceId', sourceSpaceId);
+      if (query) search.set('query', query);
+      if (limit) search.set('limit', String(limit));
+      const suffix = search.toString() ? `?${search}` : '';
+      const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/versions${suffix}`);
+      return toolResult({ ok: true, versions: data.versions || [], total: data.total || 0 });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_version_get',
+    {
+      title: '读取资产版本详情',
+      description: '读取不可变版本的来源空间、内容哈希、文件清单与版本说明。',
+      inputSchema: { versionId: z.string().min(1).max(120) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ versionId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${ASSET_VERSIONS_API}/versions/${encodeURIComponent(versionId)}`,
+      );
+      return toolResult({ ok: true, version: data.version });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_version_diff',
+    {
+      title: '比较两个资产版本',
+      description: '按文件哈希比较同一资产的两个不可变版本，返回新增、修改、删除和未变化文件。',
+      inputSchema: {
+        versionId: z.string().min(1).max(120),
+        baseVersionId: z.string().min(1).max(120),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ versionId, baseVersionId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${ASSET_VERSIONS_API}/versions/${encodeURIComponent(versionId)}/diff`,
+        { method: 'POST', body: { baseVersionId } },
+      );
+      return toolResult({
+        ok: true,
+        summary: data.summary,
+        diff: data.diff || [],
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_version_preview',
+    {
+      title: '预览资产安装或回滚',
+      description:
+        '只生成跨空间安装或回滚预览，列出目标空间、目标资产和文件差异，不写入资产。apply 时必须带预览 revision。',
+      inputSchema: {
+        versionId: z.string().min(1).max(120),
+        targetSpaceId: z.string().max(160).optional(),
+        targetAssetId: z.string().max(500).optional(),
+        operation: z.enum(['install', 'rollback']).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ versionId, targetSpaceId, targetAssetId, operation }) => {
+      const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/preview`, {
+        method: 'POST',
+        body: { versionId, targetSpaceId, targetAssetId, operation },
+      });
+      return toolResult({ ok: true, preview: data.preview });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_version_apply',
+    {
+      title: '确认安装或回滚资产版本',
+      description:
+        '按用户确认过的预览 revision 安装或回滚到指定数据空间；覆盖前自动保留原资产快照。必须显式确认并使用幂等键。',
+      inputSchema: {
+        operation: z.enum(['install', 'rollback']),
+        previewId: z.string().min(1).max(120),
+        expectedRevision: z.string().min(1).max(120),
+        targetSpaceId: z.string().max(160).optional(),
+        confirm: z.literal(true),
+        idempotencyKey: z.string().min(1).max(120),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(
+      async ({
+        operation,
+        previewId,
+        expectedRevision,
+        targetSpaceId,
+        confirm,
+        idempotencyKey,
+      }) => {
+        const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/${operation}`, {
+          method: 'POST',
+          body: { previewId, expectedRevision, targetSpaceId, confirm, idempotencyKey },
+          timeoutMs: 60_000,
+        });
+        return toolResult({
+          ok: true,
+          installation: data.installation,
+          duplicate: data.duplicate === true,
+        });
+      },
+    ),
+  );
+
+  server.registerTool(
+    'lantern_asset_version_file',
+    {
+      title: '读取版本内文件',
+      description:
+        '读取不可变版本中的单个文本文件；证据包 ZIP 以受限 base64 返回，便于本机核验，不读取源空间临时文件。',
+      inputSchema: {
+        versionId: z.string().min(1).max(120),
+        path: z.string().min(1).max(500),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ versionId, path: filePath }) => {
+      const search = new URLSearchParams({ path: filePath });
+      const data = await apiRequest(
+        apiBase,
+        `${ASSET_VERSIONS_API}/versions/${encodeURIComponent(versionId)}/files?${search}`,
+      );
+      return toolResult({ ok: true, file: data.file });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_version_installations',
+    {
+      title: '查看资产安装记录',
+      description: '读取指定或当前空间最近的安装、回滚、前一版本与自动备份版本记录。',
+      inputSchema: {
+        spaceId: z.string().max(160).optional(),
+        limit: z.number().int().min(1).max(200).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ spaceId, limit }) => {
+      const search = new URLSearchParams();
+      if (spaceId) search.set('spaceId', spaceId);
+      if (limit) search.set('limit', String(limit));
+      const suffix = search.toString() ? `?${search}` : '';
+      const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/installations${suffix}`);
+      return toolResult({ ok: true, installations: data.installations || [] });
     }),
   );
 

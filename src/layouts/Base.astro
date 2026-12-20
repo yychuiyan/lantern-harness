@@ -186,6 +186,8 @@ const navItem = (active: boolean) =>
               document.documentElement.dataset.pluginOffQualityGates = '1';
             if (plugins.credentialGovernance !== true)
               document.documentElement.dataset.pluginOffCredentialGovernance = '1';
+            if (plugins.assetVersions !== true)
+              document.documentElement.dataset.pluginOffAssetVersions = '1';
             if (plugins.dashboard !== true)
               document.documentElement.dataset.pluginOffDashboard = '1';
             if (plugins.knowledgeLib === false)
@@ -921,6 +923,7 @@ const navItem = (active: boolean) =>
               'nav.perfTesting': 'Performance Runs',
               'nav.qualityGates': 'Quality Gates',
               'nav.credentialGovernance': 'Credential Governance',
+              'nav.assetVersions': 'Cross-Space Versions',
               'nav.reqAnalysis': 'Requirement Analysis',
               'nav.reqBreakdowns': 'Requirement Breakdowns',
               'nav.caseManage': 'Test Cases',

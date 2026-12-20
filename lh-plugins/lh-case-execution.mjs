@@ -243,7 +243,10 @@ export function lhCaseExecutionPlugin() {
             if (method === 'GET')
               return sendJson(res, 200, { ok: true, plan: getExecutionPlan(root, id) });
             if (method === 'POST' && tail.endsWith('/start'))
-              return sendJson(res, 200, { ok: true, plan: startExecutionPlan(root, id) });
+              return sendJson(res, 200, {
+                ok: true,
+                plan: startExecutionPlan(root, id, JSON.parse((await readBody(req)) || '{}')),
+              });
             if (method === 'POST' && tail.endsWith('/stop'))
               return sendJson(res, 200, {
                 ok: true,
@@ -584,6 +587,8 @@ export function lhCaseExecutionPlugin() {
           return sendJson(res, Number(error?.statusCode) || 500, {
             ok: false,
             error: error instanceof Error ? error.message : String(error),
+            ...(error?.code ? { code: error.code } : {}),
+            ...(error?.credentialGate ? { credentialGate: error.credentialGate } : {}),
             ...(error?.currentHash ? { currentHash: error.currentHash } : {}),
           });
         }

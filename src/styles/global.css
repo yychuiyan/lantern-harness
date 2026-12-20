@@ -1650,6 +1650,9 @@ html[data-plugin-off-quality-gates] [data-plugin-nav='qualityGates'] {
 html[data-plugin-off-credential-governance] [data-plugin-nav='credentialGovernance'] {
   display: none !important;
 }
+html[data-plugin-off-asset-versions] [data-plugin-nav='assetVersions'] {
+  display: none !important;
+}
 html[data-plugin-off-templates] [data-plugin-nav='templates'] {
   display: none;
 }

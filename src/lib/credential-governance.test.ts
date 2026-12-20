@@ -6,12 +6,14 @@ import { describe, it } from 'node:test';
 
 import {
   credentialGovernanceContractSummary,
+  normalizeCredentialEnvironment,
   normalizeCredentialInput,
 } from '../../builtin/credential-governance/contracts.mjs';
 import {
   deleteCredential,
   deleteExecutorPolicy,
   getCredential,
+  guardCredentialExecution,
   listCredentialAudit,
   listExecutorPolicies,
   preflightCredentialUse,
@@ -21,6 +23,7 @@ import {
   updateCredential,
   upsertExecutorPolicy,
 } from '../../lh-plugins/credential-governance/service.mjs';
+import { submitApiRun } from '../../lh-plugins/api-testing/service.mjs';
 
 function credentialInput(reference: string, overrides: Record<string, unknown> = {}) {
   return {
@@ -361,6 +364,151 @@ describe('Executor Policy 与执行前检查', () => {
       assert.ok(missingReference.blockers.some((message: string) => /缺少环境变量/.test(message)));
     } finally {
       delete process.env[name];
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('真实执行门禁', () => {
+  it('off 保持向后兼容，warn 只观察，enforce 在 API 服务层阻断并可显式确认重试', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lantern-credential-gate-'));
+    const name = `LANTERN_CREDENTIAL_GATE_${Date.now()}`;
+    process.env[name] = 'runtime-secret-gate';
+    const scenario = {
+      name: '门禁测试',
+      baseURL: 'https://example.com',
+      requests: [
+        {
+          id: 'ping',
+          url: '/ping',
+          assertions: [{ type: 'status', expected: 200 }],
+        },
+      ],
+    };
+    try {
+      assert.equal(normalizeCredentialEnvironment('UAT-2'), 'test');
+      assert.equal(normalizeCredentialEnvironment('production-cn'), 'production');
+      assert.equal(normalizeCredentialEnvironment('custom-sandbox'), '');
+      const credential = registerCredential(root, {
+        ...credentialInput(name, {
+          environments: ['test'],
+          risk: 'high',
+        }),
+        idempotencyKey: 'credential-gate-1',
+      }).credential;
+
+      const off = guardCredentialExecution(root, {
+        executor: 'api_run',
+        environment: 'test',
+      });
+      assert.equal(off.enforced, false);
+      assert.equal(off.allowed, true);
+
+      upsertExecutorPolicy(root, {
+        executor: 'api_run',
+        allowedEnvironments: ['test'],
+        credentialIds: [credential.id],
+        requireConfirmation: true,
+        enforcementMode: 'warn',
+        enabled: true,
+        note: '',
+      });
+      const observed = guardCredentialExecution(root, {
+        executor: 'api_run',
+        environment: 'test',
+      });
+      assert.equal(observed.enforcementMode, 'warn');
+      assert.equal((observed as any).observedDecision, 'confirm');
+      assert.equal(observed.allowed, true);
+
+      upsertExecutorPolicy(root, {
+        executor: 'api_run',
+        allowedEnvironments: ['test'],
+        credentialIds: [credential.id],
+        requireConfirmation: true,
+        enforcementMode: 'enforce',
+        enabled: true,
+        note: '',
+        expectedRevision: 1,
+      });
+      const granted = preflightCredentialUse(root, {
+        executor: 'api_run',
+        environment: 'test',
+        confirmHighRisk: true,
+      });
+      assert.equal(granted.decision, 'allow');
+      assert.equal((granted as any).confirmationGrant?.oneTime, true);
+      const withGrant = guardCredentialExecution(root, {
+        executor: 'api_run',
+        environment: 'test',
+      });
+      assert.equal((withGrant as any).confirmationSource, 'one-time-grant');
+      assert.equal(withGrant.allowed, true);
+      assert.throws(
+        () =>
+          guardCredentialExecution(root, {
+            executor: 'api_run',
+            environment: 'test',
+          }),
+        (error: any) => error.code === 'CREDENTIAL_CONFIRMATION_REQUIRED',
+      );
+      assert.throws(
+        () =>
+          submitApiRun(root, {
+            idempotencyKey: 'api-gate-blocked',
+            credentialEnvironment: 'test',
+            scenario,
+          }),
+        (error: any) =>
+          error.code === 'CREDENTIAL_CONFIRMATION_REQUIRED' &&
+          error.credentialGate?.retryWith?.confirmCredentialUse === true,
+      );
+      const submitted = submitApiRun(root, {
+        idempotencyKey: 'api-gate-confirmed',
+        credentialEnvironment: 'test',
+        confirmCredentialUse: true,
+        scenario,
+      });
+      assert.equal(submitted.run.status, 'queued');
+      const audit = listCredentialAudit(root, { limit: 50 }).events;
+      assert.ok(
+        audit.some(
+          (event: any) =>
+            event.type === 'executor_execution_gate' &&
+            event.executor === 'api_run' &&
+            event.confirmed === true,
+        ),
+      );
+      assert.equal(JSON.stringify(audit).includes('runtime-secret-gate'), false);
+    } finally {
+      delete process.env[name];
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('无法识别的环境在 enforce 下阻断，不会被误当成 local', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lantern-credential-env-'));
+    try {
+      upsertExecutorPolicy(root, {
+        executor: 'case_execution',
+        allowedEnvironments: ['local'],
+        credentialIds: [],
+        requireConfirmation: false,
+        enforcementMode: 'enforce',
+        enabled: true,
+        note: '',
+      });
+      assert.throws(
+        () =>
+          guardCredentialExecution(root, {
+            executor: 'case_execution',
+            environment: 'custom-sandbox',
+          }),
+        (error: any) =>
+          error.code === 'CREDENTIAL_ENVIRONMENT_UNRESOLVED' &&
+          error.credentialGate?.decision === 'block',
+      );
+    } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
   });

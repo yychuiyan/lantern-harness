@@ -138,12 +138,15 @@ describe('MCP 能力清单', () => {
     assert.ok(manifest.contracts.job.states.includes('waiting_user'));
     assert.ok(manifest.contracts.job.kinds.includes('queue_batch'));
     assert.ok(manifest.contracts.job.kinds.includes('queue_task'));
-    assert.equal(manifest.domains.length, 14);
+    assert.equal(manifest.domains.length, 15);
     assert.ok(manifest.domains.some((domain) => domain.id === 'ui-automation'));
     assert.ok(manifest.domains.some((domain) => domain.id === 'api-testing'));
     assert.ok(manifest.domains.some((domain) => domain.id === 'performance-testing'));
     assert.ok(manifest.domains.some((domain) => domain.id === 'quality-gates'));
     assert.ok(manifest.domains.some((domain) => domain.id === 'credential-governance'));
+    assert.ok(manifest.domains.some((domain) => domain.id === 'asset-governance'));
+    assert.equal(manifest.features.assetVersionGovernance, true);
+    assert.equal(manifest.contracts.assetGovernance.remoteSync, false);
     assert.ok(
       manifest.domains.some((domain) => domain.id === 'data-oracle' && domain.status === 'beta'),
     );

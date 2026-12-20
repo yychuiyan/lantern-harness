@@ -42,6 +42,7 @@ export const EXECUTOR_PROFILES = Object.freeze({
 
 export const EXECUTOR_NAMES = Object.freeze(Object.keys(EXECUTOR_PROFILES));
 export const PREFLIGHT_DECISIONS = Object.freeze(['allow', 'warn', 'confirm', 'block']);
+export const CREDENTIAL_ENFORCEMENT_MODES = Object.freeze(['off', 'warn', 'enforce']);
 
 export const CREDENTIAL_GOVERNANCE_LIMITS = Object.freeze({
   maxCredentials: 200,
@@ -52,6 +53,7 @@ export const CREDENTIAL_GOVERNANCE_LIMITS = Object.freeze({
   maxNameLength: 200,
   maxNoteLength: 2000,
   expirationWarningDays: 14,
+  confirmationGrantTtlMs: 10 * 60 * 1000,
 });
 
 export const CREDENTIAL_GOVERNANCE_SAMPLE_CREDENTIAL = Object.freeze({
@@ -71,6 +73,7 @@ export const CREDENTIAL_GOVERNANCE_SAMPLE_POLICY = Object.freeze({
   allowedEnvironments: ['local', 'test', 'staging'],
   credentialIds: [],
   requireConfirmation: false,
+  enforcementMode: 'off',
   enabled: true,
   note: '接口测试默认不允许 production；生产负载仍需显式确认',
 });
@@ -204,6 +207,10 @@ export function normalizeExecutorPolicyInput(raw) {
     fail('credentialIds 数量超过上限');
   }
   if (credentialIds.some((item) => !UUID.test(item))) fail('credentialIds 包含无效 UUID');
+  const enforcementMode = raw.enforcementMode ?? 'off';
+  if (!CREDENTIAL_ENFORCEMENT_MODES.includes(enforcementMode)) {
+    fail(`enforcementMode 不支持：${enforcementMode}`);
+  }
   return {
     contractVersion: CREDENTIAL_GOVERNANCE_CONTRACT_VERSION,
     executor,
@@ -215,9 +222,31 @@ export function normalizeExecutorPolicyInput(raw) {
     ),
     credentialIds,
     requireConfirmation: raw.requireConfirmation === true,
+    enforcementMode,
     enabled: raw.enabled !== false,
     note: clean(raw.note, CREDENTIAL_GOVERNANCE_LIMITS.maxNoteLength),
   };
+}
+
+/**
+ * 把项目 / 批次里的环境名归一为凭据治理支持的四种环境。
+ * 空值按调用方给的 fallback 处理；带明显环境含义但无法识别的值返回空串，
+ * 让 enforce 模式阻止而不是把未知环境误当成 local。
+ */
+export function normalizeCredentialEnvironment(value, options = {}) {
+  const fallback = options.fallback ?? '';
+  const raw = clean(value, 100).toLowerCase();
+  if (!raw) return CREDENTIAL_ENVIRONMENTS.includes(fallback) ? fallback : '';
+  if (CREDENTIAL_ENVIRONMENTS.includes(raw)) return raw;
+  if (/^(dev|develop|development|local|localhost|本地|开发)(?:[-_: ].*)?$/.test(raw)) {
+    return 'local';
+  }
+  if (/^(test|testing|qa|uat|sit|测试)(?:[-_: ].*)?$/.test(raw)) return 'test';
+  if (/^(stage|staging|pre|preview|preprod|预发|灰度)(?:[-_: ].*)?$/.test(raw)) {
+    return 'staging';
+  }
+  if (/^(prod|production|release|生产|线上)(?:[-_: ].*)?$/.test(raw)) return 'production';
+  return '';
 }
 
 export function credentialGovernanceContractSummary() {
@@ -232,13 +261,16 @@ export function credentialGovernanceContractSummary() {
     statuses: [...CREDENTIAL_STATUSES],
     executors: { ...EXECUTOR_PROFILES },
     preflightDecisions: [...PREFLIGHT_DECISIONS],
+    enforcementModes: [...CREDENTIAL_ENFORCEMENT_MODES],
     limits: { ...CREDENTIAL_GOVERNANCE_LIMITS },
     security: {
       referencesOnly: true,
       plaintextSecretsAccepted: false,
       secretsReturned: false,
       localPathsMasked: true,
-      executionPreflightOnly: true,
+      executionPreflightOnly: false,
+      executionEnforcement: true,
+      executionEnforcementDefault: 'off',
       teamMode: false,
       auditEvents: true,
     },

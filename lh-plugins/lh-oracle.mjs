@@ -22,6 +22,7 @@ import {
   readFixtureLedger,
 } from '../builtin/oracle/fixture-service.mjs';
 import { createOracleService } from '../builtin/oracle/service.mjs';
+import { guardCredentialExecution } from './credential-governance/service.mjs';
 
 const PREFIX = '/__tb_oracle';
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
@@ -267,6 +268,20 @@ export function lhOraclePlugin() {
     return { service: state.service, config };
   }
 
+  function guardOracle(root, body, providerId = '') {
+    const { config } = serviceFor(root);
+    const provider = config.providers.find((item) => item.id === providerId);
+    guardCredentialExecution(root, {
+      executor: 'oracle',
+      environment:
+        body?.credentialEnvironment ||
+        body?.environment ||
+        provider?.policy?.environment ||
+        'local',
+      confirmCredentialUse: body?.confirmCredentialUse === true,
+    });
+  }
+
   return {
     name: 'lh-oracle',
     configureServer(server) {
@@ -344,6 +359,7 @@ export function lhOraclePlugin() {
           }
           if (method === 'POST' && tail === '/fixtures/preview') {
             const body = JSON.parse((await readBody(req)) || '{}');
+            guardOracle(root, body, body.providerId || body.plan?.providerId || '');
             const { config } = serviceFor(root);
             const plan = await previewFixturePlan({
               root,
@@ -355,6 +371,7 @@ export function lhOraclePlugin() {
           }
           if (method === 'POST' && tail === '/fixtures/apply') {
             const body = JSON.parse((await readBody(req)) || '{}');
+            guardOracle(root, body, body.providerId || body.plan?.providerId || '');
             const { config } = serviceFor(root);
             const result = await applyFixturePlan({
               root,
@@ -369,6 +386,7 @@ export function lhOraclePlugin() {
           }
           if (method === 'POST' && tail === '/fixtures/cleanup') {
             const body = JSON.parse((await readBody(req)) || '{}');
+            guardOracle(root, body);
             const { config } = serviceFor(root);
             const result = await cleanupFixture({
               root,
@@ -391,6 +409,7 @@ export function lhOraclePlugin() {
           }
           if (method === 'POST' && tail === '/query') {
             const body = JSON.parse((await readBody(req)) || '{}');
+            guardOracle(root, body, body.providerId || '');
             const { service } = serviceFor(root);
             const fact = await service.read(body);
             return sendJson(res, 200, { ok: true, evidence: fact });
@@ -412,6 +431,7 @@ export function lhOraclePlugin() {
           }
           if (method === 'POST' && tail === '/evaluate') {
             const body = JSON.parse((await readBody(req)) || '{}');
+            guardOracle(root, body);
             if (body.customRules !== undefined) {
               return sendJson(res, 400, {
                 ok: false,
@@ -429,7 +449,9 @@ export function lhOraclePlugin() {
         } catch (error) {
           return sendJson(res, Number(error?.statusCode) || 400, {
             ok: false,
+            ...(error?.code ? { code: error.code } : {}),
             error: String(error?.message || error).slice(0, 1000),
+            ...(error?.credentialGate ? { credentialGate: error.credentialGate } : {}),
           });
         }
       });

@@ -39,6 +39,7 @@
     "perfTesting": false,
     "qualityGates": false,
     "credentialGovernance": false,
+    "assetVersions": false,
     "reqAnalysis": false,
     "reqBreakdowns": false,
     "businessMap": false,

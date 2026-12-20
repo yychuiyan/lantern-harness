@@ -31,6 +31,7 @@ import { fileURLToPath } from 'node:url';
 
 import { pickDirectoryResult } from '../builtin/session/lh-fs.mjs';
 import { getDataRoot } from '../builtin/session/space-context.mjs';
+import { guardCredentialExecution } from './credential-governance/service.mjs';
 import { resolveContentRoot, spaceLocalDir } from '../builtin/session/space-layout.mjs';
 import { createNetworkRuleSet, serializeNetworkRuleSet } from '../builtin/oracle/network-mocks.mjs';
 import {
@@ -2339,6 +2340,23 @@ function startRun(root, body, executionPolicy = {}) {
   const projectId = text(body?.projectId, 64);
   const project = findProject(store, projectId);
   if (!project) return { error: '项目不存在', status: 404 };
+  if (!executionPolicy.queueManaged) {
+    try {
+      guardCredentialExecution(root, {
+        executor: 'ui_automation',
+        environment:
+          body?.credentialEnvironment || sanitizeEnvName(body?.env) || project.envName || 'local',
+        confirmCredentialUse: body?.confirmCredentialUse === true,
+      });
+    } catch (error) {
+      return {
+        error: error instanceof Error ? error.message : String(error),
+        status: Number(error?.statusCode) || 409,
+        code: String(error?.code || 'CREDENTIAL_EXECUTION_BLOCKED'),
+        credentialGate: error?.credentialGate || null,
+      };
+    }
+  }
 
   const adapter = getAdapter(project.framework);
   if (!adapter) return { error: `不支持的框架：${project.framework}`, status: 400 };
@@ -4658,7 +4676,12 @@ export function lhUiautoPlugin() {
             const body = JSON.parse((await readBodyLimited(req)) || '{}');
             const result = startRun(root, body);
             if (result.error)
-              return sendJson(res, result.status, { ok: false, error: result.error });
+              return sendJson(res, result.status, {
+                ok: false,
+                error: result.error,
+                ...(result.code ? { code: result.code } : {}),
+                ...(result.credentialGate ? { credentialGate: result.credentialGate } : {}),
+              });
             return sendJson(res, 200, { ok: true, ...result });
           }
 

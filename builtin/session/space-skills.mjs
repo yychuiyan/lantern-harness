@@ -750,6 +750,91 @@ export function importSpaceSkill(space, bundle) {
   }
   return getSpaceSkill(space, result.id);
 }
+
+/**
+ * 把标准技能资源包安装到明确 ID，供本机跨空间版本治理使用。
+ * 只写技能标准目录，不执行脚本；覆盖已有技能时保留其插件绑定、启停和分组。
+ */
+export function installSpaceSkillBundle(space, bundle, options = {}) {
+  if (bundle?.schemaVersion !== 1 || !bundle.files || typeof bundle.files !== 'object') {
+    fail('技能包格式无效');
+  }
+  if (Buffer.byteLength(JSON.stringify(bundle)) > 2 * 1024 * 1024) fail('技能包超过2MB');
+  const sourceFiles = Object.entries(bundle.files);
+  if (sourceFiles.length > 100 || !bundle.files['SKILL.md']) {
+    fail('技能包需包含SKILL.md，最多100个资源');
+  }
+  const files = new Map();
+  for (const [key, text] of sourceFiles) {
+    if (
+      typeof text !== 'string' ||
+      key.includes('\\') ||
+      key.split('/').some((part) => part === '..' || part === '.' || !part) ||
+      path.isAbsolute(key) ||
+      !/\.(md|json|mjs|txt|csv)$/i.test(key)
+    ) {
+      fail('技能资源路径或格式无效');
+    }
+    const target = key === LEGACY_RULE_RESOURCE ? RULE_RESOURCE : key;
+    files.set(target, text);
+  }
+  const index = readIndex(space);
+  const requested = String(options.targetId || '').trim();
+  const targetId = requested || `custom-${crypto.randomBytes(8).toString('hex')}`;
+  if (!/^[a-z0-9-]+$/.test(targetId)) fail('目标技能 ID 无效');
+  let entry = index.skills.find((item) => item.id === targetId);
+  if (entry) normalizeEntry(entry);
+  const created = !entry;
+  if (!entry) {
+    const name =
+      String(bundle.name || targetId)
+        .trim()
+        .slice(0, 120) || targetId;
+    entry = makeEntry(`${name}-${targetId}.md`);
+    entry.id = targetId;
+    entry.group = targetId;
+    entry.name = name;
+    entry.variant = name;
+    entry.source = 'custom';
+    entry.system = false;
+    entry.pluginRefs = [];
+    entry.owner = '';
+    entry.enabled = true;
+    entry.description =
+      options.description ||
+      '从本机跨空间版本仓库安装的独立能力包；按标准技能资源读取，不自动获得额外工具权限。';
+  }
+  const targetDir = entryDir(space, targetId);
+  const parent = path.dirname(targetDir);
+  const staging = path.join(
+    parent,
+    `.${targetId}.${process.pid}.${crypto.randomBytes(5).toString('hex')}.tmp`,
+  );
+  fs.mkdirSync(staging, { recursive: true });
+  try {
+    for (const [key, text] of files) atomic(inside(staging, key), text);
+    const backup = `${targetDir}.lantern-backup-${Date.now().toString(36)}`;
+    if (fs.existsSync(targetDir)) fs.renameSync(targetDir, backup);
+    try {
+      fs.renameSync(staging, targetDir);
+    } catch (error) {
+      if (fs.existsSync(backup) && !fs.existsSync(targetDir)) fs.renameSync(backup, targetDir);
+      throw error;
+    }
+    if (fs.existsSync(backup)) fs.rmSync(backup, { recursive: true, force: true });
+  } catch (error) {
+    if (fs.existsSync(staging)) fs.rmSync(staging, { recursive: true, force: true });
+    throw error;
+  }
+  if (options.description && typeof options.description === 'string') {
+    entry.description = options.description.trim().slice(0, 800);
+  }
+  entry.version = created ? 1 : Math.max(1, Number(entry.version) || 1) + 1;
+  entry.updatedAt = new Date().toISOString();
+  if (created) index.skills.push(entry);
+  saveIndex(space, index);
+  return getSpaceSkill(space, targetId);
+}
 export function rollbackSkillMigration(space) {
   const index = readIndex(space),
     legacy = index.skills.filter((x) => x.migrated);
