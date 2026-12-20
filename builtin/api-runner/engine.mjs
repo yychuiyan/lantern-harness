@@ -169,7 +169,7 @@ function resolveRequestBody(request, context, headers) {
   return { body: undefined, kind: '' };
 }
 
-async function readLimitedBody(response) {
+async function readLimitedBody(response, maxBytes = API_RUNNER_LIMITS.maxResponseBytes) {
   if (!response.body || [204, 304].includes(response.status)) {
     return { text: '', bytes: 0, truncated: false };
   }
@@ -182,7 +182,7 @@ async function readLimitedBody(response) {
       const { done, value } = await reader.read();
       if (done) break;
       const chunk = Buffer.from(value);
-      const remaining = API_RUNNER_LIMITS.maxResponseBytes - bytes;
+      const remaining = maxBytes - bytes;
       if (remaining <= 0) {
         truncated = true;
         await reader.cancel();
@@ -526,7 +526,7 @@ async function executeRequest(request, context) {
   }
 
   const latencyMs = Date.now() - started;
-  const limited = await readLimitedBody(response);
+  const limited = await readLimitedBody(response, context.maxResponseBytes);
   const contentType = response.headers.get('content-type') || '';
   const json = parseResponseJson(limited.text, contentType);
   parsed = {
@@ -551,18 +551,31 @@ async function executeRequest(request, context) {
   };
 }
 
-export async function executeApiScenario(input, options = {}) {
+export function createApiExecutionContext(input, options = {}) {
   const scenario = input?.contractVersion ? input : normalizeApiScenario(input);
   const root = options.root || process.cwd();
   const environment = apiRuntimeEnvironment(root, options.environment);
-  const context = {
+  return {
     scenario,
     environment,
     variables: { ...scenario.variables },
     secrets: new Set(),
     signal: options.signal,
-    deadline: Date.now() + scenario.maxElapsedMs,
+    deadline: Number(options.deadline) || Date.now() + scenario.maxElapsedMs,
+    maxResponseBytes:
+      Number(options.maxResponseBytes) > 0
+        ? Math.min(API_RUNNER_LIMITS.maxResponseBytes, Math.trunc(Number(options.maxResponseBytes)))
+        : API_RUNNER_LIMITS.maxResponseBytes,
   };
+}
+
+export async function executePreparedRequest(request, context) {
+  return executeRequest(request, context);
+}
+
+export async function executeApiScenario(input, options = {}) {
+  const context = createApiExecutionContext(input, options);
+  const scenario = context.scenario;
   const startedAt = Date.now();
   const steps = [];
   let blocked = false;

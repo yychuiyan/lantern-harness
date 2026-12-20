@@ -198,6 +198,18 @@ export function jobEvidenceResources(job, sourceKind, source, options = {}) {
       }),
     );
   }
+  if (sourceKind === 'queue_task' && source.kind === 'perf_run' && source.payload?.runId) {
+    resources.push(
+      ref(jobId, {
+        id: 'perf-run-record',
+        kind: 'run-record',
+        title: '性能场景运行记录',
+        mediaType: 'application/json',
+        uri: `/__tb_perf_runner/runs/${encodeURIComponent(String(source.payload.runId))}`,
+        metadata: { runId: String(source.payload.runId).slice(0, 80) },
+      }),
+    );
+  }
   return resources;
 }
 

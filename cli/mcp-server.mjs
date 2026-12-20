@@ -44,6 +44,7 @@ const REQ_API = `${API_PREFIX}reqanalysis`;
 const SKILL_API = `${API_PREFIX}fs/skill-store`;
 const CONFIG_API = `/${API_PREFIX.slice(1)}config`;
 const API_RUN_API = '/__tb_api_runner';
+const PERF_RUN_API = '/__tb_perf_runner';
 const BUSINESS_MAP_API = `/${API_PREFIX.slice(1)}business_map`;
 const REQ_BREAKDOWN_API = `/${API_PREFIX.slice(1)}req_breakdowns`;
 const CASE_EXECUTION_API = `/${API_PREFIX.slice(1)}case_run`;
@@ -1386,7 +1387,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '提交 Lantern 异步任务',
       description:
-        '按统一 Job 信封提交可持久化任务；支持 automation_batch、agent_run、queue_batch 和持久队列 queue_task（含 api_run），并使用幂等键避免重复执行。',
+        '按统一 Job 信封提交可持久化任务；支持 automation_batch、agent_run、queue_batch 和持久队列 queue_task（含 api_run / perf_run），并使用幂等键避免重复执行。提交 perf_run 时必须在 payload 中单独传入 confirmLoad=true。',
       inputSchema: {
         kind: z.enum(['automation_batch', 'agent_run', 'queue_batch', 'queue_task']),
         idempotencyKey: z.string().min(1).max(120),
@@ -1446,6 +1447,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
             'agent_run',
             'automation_batch',
             'api_run',
+            'perf_run',
             'case_item',
             'case_execution_plan',
             'custom',
@@ -1601,6 +1603,27 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         });
         if (!data.task) throw new BridgeError('API 运行任务创建失败', 502);
         job = queueTaskToJob(data.task, { spaceId });
+      } else if (args.queueKind === 'perf_run') {
+        if (!args.payload?.scenario || typeof args.payload.scenario !== 'object') {
+          throw new BridgeError('提交 perf_run 必须在 payload.scenario 提供性能场景对象', 400);
+        }
+        if (args.payload.confirmLoad !== true) {
+          throw new BridgeError(
+            '提交 perf_run 必须在 payload.confirmLoad=true 明确确认开始性能负载',
+            400,
+          );
+        }
+        const data = await apiRequest(apiBase, `${PERF_RUN_API}/runs`, {
+          method: 'POST',
+          body: {
+            idempotencyKey: args.idempotencyKey,
+            scenario: args.payload.scenario,
+            confirmLoad: true,
+          },
+          timeoutMs: 30_000,
+        });
+        if (!data.task) throw new BridgeError('性能运行任务创建失败', 502);
+        job = queueTaskToJob(data.task, { spaceId });
       } else {
         const data = await apiRequest(apiBase, `${QUEUE_API}/tasks`, {
           method: 'POST',
@@ -1726,6 +1749,110 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
       const data = await apiRequest(
         apiBase,
         `${API_RUN_API}/runs/${encodeURIComponent(runId)}/cancel`,
+        { method: 'POST', body: {}, timeoutMs: 30_000 },
+      );
+      return toolResult({ ok: true, run: data.run });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_perf_run_preview',
+    {
+      title: '预览性能测试场景',
+      description:
+        '只校验和规范化固定并发 HTTP 性能场景，不制造负载。场景必须声明 baseURL / allowedOrigins、单个 target、concurrency、durationSeconds、rampUpSeconds、maxRequests 和确定性 thresholds；凭据只允许使用 {{env:NAME}} 引用。',
+      inputSchema: {
+        scenario: z.record(z.string(), z.unknown()),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ scenario }) => {
+      const data = await apiRequest(apiBase, `${PERF_RUN_API}/preview`, {
+        method: 'POST',
+        body: scenario,
+        timeoutMs: 30_000,
+      });
+      return toolResult({ ok: true, scenario: data.scenario });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_perf_run_submit',
+    {
+      title: '提交性能测试运行',
+      description:
+        '提交固定并发 HTTP 性能负载为持久化队列任务。confirmLoad 必须独立传入 true，表示明确确认向授权 origin 施压；预览本身不会启动负载。同一 origin 与 API 场景运行互斥，失败不自动重放。',
+      inputSchema: {
+        scenario: z.record(z.string(), z.unknown()),
+        confirmLoad: z.literal(true),
+        idempotencyKey: z.string().min(1).max(120),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async ({ scenario, confirmLoad, idempotencyKey }) => {
+      const spaceId = await currentSpaceId(apiBase);
+      const data = await apiRequest(apiBase, `${PERF_RUN_API}/runs`, {
+        method: 'POST',
+        body: { scenario, confirmLoad, idempotencyKey },
+        timeoutMs: 30_000,
+      });
+      if (!data.run || !data.task) throw new BridgeError('性能运行任务创建失败', 502);
+      return toolResult({
+        ok: true,
+        run: data.run,
+        job: queueTaskToJob(data.task, { spaceId }),
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_perf_run_list',
+    {
+      title: '查看性能测试运行',
+      description: '按状态读取当前空间的性能运行摘要、指标和阈值判定。',
+      inputSchema: {
+        status: z.string().max(40).optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ status, limit }) => {
+      const query = new URLSearchParams();
+      if (status) query.set('status', status);
+      if (limit) query.set('limit', String(limit));
+      const suffix = query.toString() ? `?${query}` : '';
+      const data = await apiRequest(apiBase, `${PERF_RUN_API}/runs${suffix}`);
+      return toolResult({ ok: true, runs: data.runs || [] });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_perf_run_get',
+    {
+      title: '读取性能测试运行详情',
+      description:
+        '读取性能场景快照、进度、吞吐、延迟分位、状态码与错误分布，以及逐条确定性阈值结果。环境变量值、Authorization、Cookie、密码等敏感信息不会返回。',
+      inputSchema: { runId: z.string().min(1).max(80) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ runId }) => {
+      const data = await apiRequest(apiBase, `${PERF_RUN_API}/runs/${encodeURIComponent(runId)}`);
+      return toolResult({ ok: true, run: data.run });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_perf_run_cancel',
+    {
+      title: '停止性能测试运行',
+      description: '停止排队或运行中的性能负载，保留取消前已采集的指标和进度。',
+      inputSchema: { runId: z.string().min(1).max(80) },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ runId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${PERF_RUN_API}/runs/${encodeURIComponent(runId)}/cancel`,
         { method: 'POST', body: {}, timeoutMs: 30_000 },
       );
       return toolResult({ ok: true, run: data.run });

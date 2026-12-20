@@ -1,5 +1,27 @@
 # 版本日志
 
+## [0.2.44] - 2026-12-20
+
+为 Lantern 增加原生 HTTP 性能测试执行器，把固定并发负载、ramp-up、吞吐与延迟分位、确定性阈值、显式负载确认、统一 Job 和 Codex MCP 接入同一空间记录。
+
+### 新增
+
+- **性能测试执行插件**：新增默认关闭的 `perfTesting` 插件与 `/perf-testing/` 页面，可校验单个 HTTP 性能场景、单独确认负载影响、运行与停止，并查看实时请求进度、结果指标、阈值明细和历史记录。
+- **原生固定并发负载引擎**：支持 1–100 并发、1–3600 秒持续时长、ramp-up、最多 200,000 个请求、取消、持续时长后的 2 秒收尾期限，以及 64KB 响应读取上限；复用 API 测试的变量、`{{env:NAME}}`、origin / 重定向和敏感字段边界。
+- **确定性性能指标与阈值**：统计 started / completed / successful / failed / aborted 请求、RPS、实际响应流量、成功率、错误率、min / mean / p50 / p90 / p95 / p99 / max 延迟与状态码 / 错误分布；支持错误率、成功率、吞吐、延迟、失败数和完成数阈值，规则全部通过才可判定成功。
+- **统一队列、证据与 MCP**：新增 `perf_run` 队列任务和 `lantern_perf_run_preview / submit / list / get / cancel`；表单与 MCP 都必须显式确认负载，同一 origin 与 API / 性能任务互斥，`maxAttempts=1` 且不自动重放；`lantern_job_evidence` 提供 `perf-run-record`。
+- **能力发现与插件入口**：能力清单报告 `features.performanceTesting=true`、`contracts.performance` 和 `perf_run` 队列类型；插件仓库、动态导航与 HTTP `/__tb_perf_runner` 共用当前空间配置和运行记录。
+
+### 优化
+
+- **API 执行引擎复用**：底层请求上下文可按调用方设置响应字节上限，性能执行保持与 API 场景一致的授权、重定向、脱敏和错误分类语义。
+- **成功口径更严格**：默认仅 2xx 成功，也可用 `expectedStatuses` 显式声明；未配置错误率 / 成功率容忍阈值时存在非预期状态直接失败，收尾期限内未完成而被中止的请求也不能计入通过。
+- **负载记录隔离**：场景、进度、指标与阈值持久化到当前空间 `.lantern/local/perf-runner/runs/`，不保存解析后的环境变量或响应正文，取消会保留部分指标并中止在途 fetch。
+
+### 边界
+
+- 首版只压单个 HTTP 请求，不自动放大多步骤业务流；暂不包含动态脚本、条件分支、分布式压测机、时间序列存储、APM 联动或 k6 / JMeter / Locust 脚本导入。
+
 ## [0.2.43] - 2026-12-20
 
 为 Lantern 增加原生 HTTP API 测试执行器，把结构化请求、变量、响应提取、确定性断言、脱敏证据和统一异步任务接入页面与 Codex MCP。

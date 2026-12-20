@@ -15,7 +15,7 @@ import {
   type ApiRunStep,
 } from '../../lib/api-runner';
 import { isPluginEnabled, onPluginEnabledChanged, pluginDisabledMessage } from '../../lib/plugins';
-import { readViewText, writeViewText } from '../../lib/view-prefs';
+import { readViewJson, writeViewJson } from '../../lib/view-prefs';
 import OverflowHint from './OverflowHint';
 import { showToast } from './Toast';
 
@@ -24,6 +24,13 @@ const BASE = import.meta.env.BASE_URL.endsWith('/')
   : `${import.meta.env.BASE_URL}/`;
 const SCENARIO_PREF = 'api-testing.scenario';
 const POLL_MS = 450;
+
+function initialScenarioText(): string {
+  const saved = readViewJson<Record<string, unknown> | null>(SCENARIO_PREF, null);
+  return saved && typeof saved === 'object' && !Array.isArray(saved)
+    ? JSON.stringify(saved, null, 2)
+    : API_RUNNER_SAMPLE_TEXT;
+}
 
 const CARD = 'rounded-2xl border border-stone-200 bg-white shadow-sm';
 const INPUT =
@@ -318,9 +325,7 @@ function RunDetail({
 
 export default function ApiTestingBoard() {
   const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [scenarioText, setScenarioText] = useState(() =>
-    readViewText(SCENARIO_PREF, API_RUNNER_SAMPLE_TEXT),
-  );
+  const [scenarioText, setScenarioText] = useState(initialScenarioText);
   const [runs, setRuns] = useState<ApiRun[]>([]);
   const [selectedRun, setSelectedRun] = useState<ApiRun | null>(null);
   const [busy, setBusy] = useState<'preview' | 'run' | 'cancel' | ''>('');
@@ -399,7 +404,13 @@ export default function ApiTestingBoard() {
 
   useEffect(() => {
     if (saveTimer.current) clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => writeViewText(SCENARIO_PREF, scenarioText), 250);
+    saveTimer.current = setTimeout(() => {
+      try {
+        writeViewJson(SCENARIO_PREF, parseApiScenarioText(scenarioText));
+      } catch {
+        // JSON 尚在编辑中时只保留当前输入，不用损坏内容覆盖已保存场景。
+      }
+    }, 250);
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
     };
@@ -471,7 +482,7 @@ export default function ApiTestingBoard() {
       const data = await submitApiRun(scenario, idempotencyKey);
       setSelectedRun(data.run);
       setRuns((current) => [data.run, ...current.filter((item) => item.id !== data.run.id)]);
-      writeViewText(SCENARIO_PREF, scenarioText);
+      writeViewJson(SCENARIO_PREF, scenario);
       showToast('API 场景已进入队列', 'success');
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : String(cause);

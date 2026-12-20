@@ -36,6 +36,7 @@
     "caseExecution": false,
     "uiAuto": false,
     "apiTesting": false,
+    "perfTesting": false,
     "reqAnalysis": false,
     "reqBreakdowns": false,
     "businessMap": false,

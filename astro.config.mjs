@@ -22,6 +22,7 @@ import { lhReportsPlugin } from './lh-plugins/lh-reports.mjs';
 import { lhStatsPlugin } from './lh-plugins/lh-stats.mjs';
 import { lhUiautoPlugin } from './lh-plugins/lh-uiauto.mjs';
 import { lhApiTestingPlugin } from './lh-plugins/lh-api-testing.mjs';
+import { lhPerfTestingPlugin } from './lh-plugins/lh-perf-testing.mjs';
 import { lhReqAnalysisPlugin } from './lh-plugins/lh-req-analysis.mjs';
 import { lhReqBreakdownLibraryPlugin } from './lh-plugins/lh-req-breakdown-library.mjs';
 import { lhBusinessMapPlugin } from './lh-plugins/lh-business-map.mjs';
@@ -103,6 +104,7 @@ export default defineConfig({
     plugins: [
       lhQueuePlugin(),
       lhApiTestingPlugin(),
+      lhPerfTestingPlugin(),
       lhOraclePlugin(),
       tailwindcss(),
       tbSessionRunsPlugin(),

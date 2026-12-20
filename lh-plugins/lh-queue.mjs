@@ -5,6 +5,7 @@ import { openQueueStore } from '../builtin/queue/store.mjs';
 import { runQueuedExecutionPlan } from './case-execution/plans.mjs';
 import { runQueuedAutomationBatch } from './case-automation/service.mjs';
 import { runQueuedApiRun } from './api-testing/service.mjs';
+import { runQueuedPerfRun } from './performance-testing/service.mjs';
 
 export { QUEUE_API };
 
@@ -44,6 +45,7 @@ function localWorkerHandlers(root) {
     case_execution_plan: (task, context) => runQueuedExecutionPlan(root, task, context),
     automation_batch: (task, context) => runQueuedAutomationBatch(root, task, context),
     api_run: (task, context) => runQueuedApiRun(root, task, context),
+    perf_run: (task, context) => runQueuedPerfRun(root, task, context),
   };
 }
 function stoppedWorkerStatus(root) {

@@ -1462,6 +1462,9 @@ html[data-plugin-off-test-reports] [data-plugin-nav='testReports'] {
 html[data-plugin-off-api-testing] [data-plugin-nav='apiTesting'] {
   display: none !important;
 }
+html[data-plugin-off-perf-testing] [data-plugin-nav='perfTesting'] {
+  display: none !important;
+}
 html[data-plugin-off-templates] [data-plugin-nav='templates'] {
   display: none;
 }

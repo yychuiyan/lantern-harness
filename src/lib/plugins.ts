@@ -34,6 +34,7 @@ export type PluginId =
   | 'caseExecution'
   | 'uiAuto'
   | 'apiTesting'
+  | 'perfTesting'
   | 'reqAnalysis'
   | 'reqBreakdowns'
   | 'businessMap'
@@ -306,6 +307,16 @@ export const PLUGIN_CATALOG: PluginMeta[] = [
     name: '接口测试执行',
     description:
       '侧栏进入「接口测试执行」：用结构化 JSON 场景串行执行 HTTP 请求，支持变量、环境引用、响应提取、状态码 / Header / JSON / 正文 / 耗时断言，并保存脱敏证据、统一 Job 与 Codex MCP 可读的运行结果。',
+    version: '0.1.0',
+    requiresDev: true,
+    defaultEnabled: false,
+  },
+  {
+    id: 'perfTesting',
+    category: '测试技能',
+    name: '性能测试执行',
+    description:
+      '侧栏进入「性能测试执行」：对单个 HTTP 请求执行受控固定并发负载，支持 ramp-up、持续时长、请求上限、取消、吞吐、延迟分位、状态码 / 错误分布和确定性阈值判定，并接入统一 Job、证据与 Codex MCP。',
     version: '0.1.0',
     requiresDev: true,
     defaultEnabled: false,
