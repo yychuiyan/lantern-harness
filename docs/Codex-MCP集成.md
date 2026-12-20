@@ -152,6 +152,12 @@
 | `lantern_uiauto_accessibility_scan`                                          | 扫描 WCAG、对比度和键盘焦点                 | 本地证据    |
 | `lantern_uiauto_accessibility_audits`                                        | 读取审计详情或分页历史                      | 否          |
 | `lantern_uiauto_accessibility_prune`                                         | 确认清理过期无障碍审计                      | 是          |
+| `lantern_uiauto_matrix_profiles`                                             | 读取浏览器、响应式视口和设备矩阵预设        | 否          |
+| `lantern_uiauto_matrix_run`                                                  | 启动独立目标串行矩阵运行                    | 是          |
+| `lantern_uiauto_matrix_runs` / `matrix_get`                                  | 分页读取矩阵摘要或逐目标测试详情            | 否          |
+| `lantern_uiauto_matrix_stop`                                                 | 停止当前矩阵目标并保留已完成证据            | 是          |
+| `lantern_uiauto_matrix_compare`                                              | 比较两轮矩阵的目标配置和测试结果变化        | 否          |
+| `lantern_uiauto_matrix_prune`                                                | 确认清理过期且非活动的矩阵运行              | 是          |
 | `lantern_uiauto_agent_observations` / `observation` / `observation_diff`     | 按 ID、运行、步骤读取或比较落盘页面观测     | 否          |
 | `lantern_uiauto_agent_observation_delete`                                    | 删除明确点名的历史观测                      | 是          |
 | `lantern_uiauto_agent_probe` / `save` / `emit` / `verify` / `write`          | 绑定定位器、预览、试跑并写入项目            | 写为是      |
@@ -159,7 +165,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 无障碍 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异和 WCAG / 键盘无障碍审计；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / accessibilityAudit=true`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 无障碍 / 浏览器矩阵 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、WCAG / 键盘无障碍审计和浏览器 / 设备矩阵；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / accessibilityAudit / browserMatrix=true`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受四类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
@@ -245,6 +251,16 @@ HTTP 对应 `/agent/visual/capture`、`/agent/visual/compare`、`/visual/baselin
 键盘审计只按 Tab，不发送 Enter / Space，也不填写或提交表单。它记录可聚焦数量、实际 Tab 顺序、正 `tabindex`、循环检测、可能焦点陷阱、焦点丢失和缺少焦点指示。`cycleDetected=true` 且访问数量小于可 Tab 控件数时标记 `keyboard-focus-trap`；无法把焦点带到全部候选或浏览器焦点跳出页面时记录 `keyboard-focus-lost`；获得 `:focus-visible` 但没有有效 outline、阴影或可见样式变化时记录 `focus-indicator-missing`。这些是确定性可访问性检查点，不是业务通过结论。
 
 审计保存到 `.lantern/local/uiauto/accessibility/audits/`，不随 7 天会话清理。`accessibility_audits` 支持详情和按状态 / 会话分页；`accessibility_prune` 必须传 `confirm=true` 和保留天数。HTTP 对应 `/agent/accessibility/scan`、`/accessibility/audits`、`/accessibility/audits/:id` 与 `/accessibility/prune`。视觉差异通过不会覆盖独立无障碍结果，二者必须分别报告。
+
+## 跨浏览器与响应式设备矩阵
+
+`lantern_uiauto_matrix_profiles` 返回三类内置预设：桌面三浏览器、Chromium 响应式视口和 Pixel 7 / iPhone 13 / iPad Pro 11 典型设备；显式 targets 可覆盖 browser、device、viewport、locale、timezoneId、colorScheme、reducedMotion、isMobile、hasTouch、deviceScaleFactor。`matrix_run` 接受 `projectId`、可选项目内 `file` / `grep`、预设或 targets 与 10–600 秒的单目标超时。当前只支持 Playwright；同一项目同时只允许一条矩阵，默认最多 24 个目标并串行执行。
+
+每个目标使用独立临时配置、进程、JSON 报告、日志和结果。临时配置继承项目顶层 `use`、单项目 `use`、`testDir`、`storageState`、全局 setup / teardown 和 webServer，再以矩阵目标覆盖浏览器与设备，并把 `projects` 重写为当前目标；项目正式配置不会被修改。缺失浏览器返回 `BROWSER_NOT_INSTALLED` 阻断和 `npx playwright install <browser>` 提示，不自动下载。某个目标阻断、失败、超时或停止不会覆盖其他目标证据。
+
+`matrix_runs` 与 `matrix_get` 返回目标级 `passed / failed / blocked / timed_out / stopped` 和测试级结果；`analysis` 将至少一个目标通过、至少一个目标失败的用例列为 `targetSpecificFailures`，把全部已执行目标均失败的用例列为 `consistentFailures`。`matrix_compare` 比较两轮矩阵的 target fingerprint 与测试结果，区分目标新增、移除、配置变化、状态变化，以及用例回归、新失败、恢复、移除失败和持续失败。`matrix_stop` 终止当前目标并保留已完成结果；`matrix_prune` 必须显式传 `confirm=true` 和保留天数，只删除非活动、已过期且结构有效的运行目录。
+
+运行记录和产物位于 `.lantern/local/uiauto/matrices/runs/<runId>/`，每个目标报告与日志位于其 `targets/<targetId>/` 下。HTTP 对应 `/matrix/profiles`、`/matrix/runs`、`/matrix/runs/:id`、`/matrix/runs/:id/stop`、`/matrix/compare?baseline=...&candidate=...` 与 `/matrix/prune`。能力清单报告 `features.browserMatrix=true` 和版本化 `contracts.matrix`。
 
 ## 触发策略、CI 与定时入口
 
@@ -440,6 +456,7 @@ UI 自动化闭环分为项目、原子评估、探索写盘、流程编排和�
 10. 需要判断 Flaky 或隔离时调用 `flaky_list / flaky_get`，根据真实批次历史、耗时、失败分类和定位器证据决定。隔离与恢复必须带原因和最新 revision；需要进一步确认时创建复核任务，最多重跑 1–5 次。复核批次只产生证据，不更新原关联或来源用例；即使重跑通过也必须由人工调用 `review_decide` 给出结论。
 11. 需要视觉回归时，先 `visual_capture` 并核对观察元数据，再由用户明确选择观察并 `visual_baseline_set`（首次携带最新 revision；替换传 `replaceExisting=true`）。后续使用 `visual_compare` 比较当前页面或已有观察；动态时间、广告位等噪声用 `ignoreRegions` 排除。分类只作为证据分流：`layout` 或 `content` 不能自动判业务通过，`noise` 也要结合差异图确认。需要看图时调用 `visual_image`，不得把图片地址当成已读取内容；清理旧证据使用独立的 `visual_prune` 与显式确认。
 12. 需要无障碍断言时，在已打开的页面上调用 `accessibility_scan`，先按 `failOnImpact` 报告状态，再列出具体规则、impact、帮助链接、对比度与键盘问题；`issues` 不能仅凭视觉通过忽略。检查 `skippedFrames`，不要把未扫描 frame 当成通过。键盘审计只做 Tab，不触发提交；若 `possibleTrap` 或 `focus-indicator-missing` 为真，应展示顺序与元素摘要，必要时人工复核。历史通过 `accessibility_audits` 回查，清理只使用显式确认的 `accessibility_prune`。
+13. 需要浏览器或响应式覆盖时，先用 `matrix_profiles` 选择预设或构造明确 targets，再以 `matrix_run` 对项目内测试文件启动矩阵。分别报告 `passed / failed / blocked / timed_out / stopped`，把 `BROWSER_NOT_INSTALLED` 作为未覆盖原因而不是测试失败或通过；不得声称未安装浏览器已被覆盖，也不得静默下载浏览器。用 `matrix_get` 查看浏览器 / 设备专属失败与日志，需要跨轮判断时调用 `matrix_compare`；停止长任务使用 `matrix_stop`，清理旧记录只使用显式确认的 `matrix_prune`，不要把单个目标通过当成整个矩阵通过。
 
 浏览器探索动作与边界：
 

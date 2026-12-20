@@ -155,6 +155,16 @@ import {
   saveAccessibilityAudit,
 } from './uiauto-explorer/accessibility.mjs';
 import {
+  compareMatrixRuns,
+  getMatrixRun,
+  listMatrixProfiles,
+  listMatrixRuns,
+  pruneMatrixRuns,
+  startMatrixRun,
+  stopAllMatrixRuns,
+  stopMatrixRun,
+} from './uiauto-explorer/matrix.mjs';
+import {
   deleteObservations,
   diffObservations,
   listObservations,
@@ -3340,6 +3350,7 @@ export function lhUiautoPlugin() {
       server.httpServer?.on('close', () => {
         stopAllExplorers();
         stopAllDebugSessions();
+        stopAllMatrixRuns();
         // 服务退出时别把安装进程留成孤儿
         for (const entry of SETUPS.values()) {
           try {
@@ -5003,6 +5014,20 @@ export function lhUiautoPlugin() {
             }
           };
 
+          const sendMatrix = async (res, action) => {
+            try {
+              return sendJson(res, 200, { ok: true, ...(await action()) });
+            } catch (error) {
+              const status = Number(error?.statusCode) || 400;
+              const payload = {
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+              };
+              if (error?.code) payload.code = String(error.code);
+              return sendJson(res, status, payload);
+            }
+          };
+
           const scanAccessibility = async (body = {}) => {
             const sessionId = text(body.sessionId, 64);
             if (!sessionId) {
@@ -5695,6 +5720,93 @@ export function lhUiautoPlugin() {
           if (method === 'POST' && tail === '/accessibility/prune') {
             const body = JSON.parse((await readBodyLimited(req)) || '{}');
             return sendAccessibility(res, async () => pruneAccessibilityAudits(agentBaseDir, body));
+          }
+
+          if (method === 'GET' && tail === '/matrix/profiles') {
+            return sendMatrix(res, async () => listMatrixProfiles());
+          }
+
+          if (method === 'POST' && tail === '/matrix/runs') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendMatrix(res, async () => {
+              const projectId = text(body.projectId, 64);
+              if (!projectId) {
+                throw Object.assign(new Error('缺少 projectId'), {
+                  statusCode: 400,
+                  code: 'MATRIX_PROJECT_REQUIRED',
+                });
+              }
+              const project = findProject(readStore(root).store, projectId);
+              if (!project) {
+                throw Object.assign(new Error('项目不存在'), {
+                  statusCode: 404,
+                  code: 'MATRIX_PROJECT_NOT_FOUND',
+                });
+              }
+              if ((project.framework || '') !== 'playwright') {
+                throw Object.assign(new Error('浏览器矩阵当前只支持 Playwright 项目'), {
+                  statusCode: 400,
+                  code: 'MATRIX_FRAMEWORK_UNSUPPORTED',
+                });
+              }
+              return startMatrixRun({
+                baseDir: path.join(agentBaseDir, 'matrices'),
+                project,
+                request: body,
+              });
+            });
+          }
+
+          if (method === 'GET' && tail === '/matrix/runs') {
+            return sendMatrix(res, async () =>
+              listMatrixRuns(path.join(agentBaseDir, 'matrices'), {
+                projectId: parsed.searchParams.get('projectId') || '',
+                status: parsed.searchParams.get('status') || '',
+                limit: parsed.searchParams.get('limit') || 20,
+                offset: parsed.searchParams.get('offset') || 0,
+              }),
+            );
+          }
+
+          if (method === 'POST' && tail.startsWith('/matrix/runs/') && tail.endsWith('/stop')) {
+            const runId = decodeURIComponent(tail.slice('/matrix/runs/'.length, -'/stop'.length));
+            return sendMatrix(res, async () =>
+              stopMatrixRun(path.join(agentBaseDir, 'matrices'), runId),
+            );
+          }
+
+          if (method === 'GET' && tail.startsWith('/matrix/runs/')) {
+            const runId = decodeURIComponent(tail.slice('/matrix/runs/'.length));
+            return sendMatrix(res, async () => ({
+              run: getMatrixRun(path.join(agentBaseDir, 'matrices'), runId),
+            }));
+          }
+
+          if (method === 'GET' && tail === '/matrix/compare') {
+            return sendMatrix(res, async () => {
+              const baseline = text(parsed.searchParams.get('baseline'), 80);
+              const candidate = text(parsed.searchParams.get('candidate'), 80);
+              if (!baseline || !candidate) {
+                throw Object.assign(new Error('缺少 baseline 或 candidate'), {
+                  statusCode: 400,
+                  code: 'MATRIX_COMPARE_IDS_REQUIRED',
+                });
+              }
+              const baseDir = path.join(agentBaseDir, 'matrices');
+              return {
+                comparison: compareMatrixRuns(
+                  getMatrixRun(baseDir, baseline),
+                  getMatrixRun(baseDir, candidate),
+                ),
+              };
+            });
+          }
+
+          if (method === 'POST' && tail === '/matrix/prune') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendMatrix(res, async () =>
+              pruneMatrixRuns(path.join(agentBaseDir, 'matrices'), body),
+            );
           }
 
           if (method === 'POST' && tail === '/agent/close') {

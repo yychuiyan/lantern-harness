@@ -375,6 +375,162 @@ export interface UiAccessibilityAudit {
   };
 }
 
+export interface UiMatrixTarget {
+  id?: string;
+  name?: string;
+  browser?: 'chromium' | 'firefox' | 'webkit';
+  device?: string;
+  viewport?: { width: number; height: number };
+  locale?: string;
+  timezoneId?: string;
+  colorScheme?: 'light' | 'dark' | 'no-preference';
+  reducedMotion?: 'reduce' | 'no-preference';
+  isMobile?: boolean;
+  hasTouch?: boolean;
+  deviceScaleFactor?: number;
+}
+
+export interface UiMatrixTargetResult {
+  targetId: string;
+  name: string;
+  browser: 'chromium' | 'firefox' | 'webkit';
+  device: string;
+  viewport: { width: number; height: number };
+  fingerprint: string;
+  status:
+    'pending' | 'running' | 'passed' | 'failed' | 'blocked' | 'timed_out' | 'stopped' | 'skipped';
+  exitCode: number | null;
+  durationMs: number;
+  startedAt: string;
+  finishedAt: string;
+  summary: {
+    total: number;
+    passed: number;
+    failed: number;
+    skipped: number;
+    flaky: number;
+    durationMs: number;
+  };
+  diagnostics: Array<{ code: string; message: string }>;
+  tests?: Array<{
+    key: string;
+    title: string;
+    file: string;
+    status: 'passed' | 'failed' | 'skipped' | 'flaky';
+    durationMs: number;
+    error: string;
+  }>;
+  artifacts?: { report?: string; log?: string; config?: string };
+  logTail?: string;
+}
+
+export interface UiMatrixRun {
+  version: number;
+  contractVersion: number;
+  id: string;
+  projectId: string;
+  projectName: string;
+  framework: string;
+  createdAt: string;
+  startedAt: string;
+  finishedAt: string;
+  status: 'running' | 'passed' | 'failed' | 'partial' | 'blocked' | 'stopped' | 'interrupted';
+  stopRequested: boolean;
+  file: string;
+  grep: string;
+  timeoutMs: number;
+  profileIds: string[];
+  targets: Array<
+    Required<Pick<UiMatrixTarget, 'id' | 'name' | 'browser' | 'device' | 'viewport'>> & {
+      fingerprint: string;
+      locale: string;
+      timezoneId: string;
+      colorScheme: string;
+      reducedMotion: string;
+      isMobile: boolean;
+      hasTouch: boolean;
+      deviceScaleFactor: number;
+      userAgent: string;
+    }
+  >;
+  results: UiMatrixTargetResult[];
+  summary: {
+    targets: number;
+    passedTargets: number;
+    failedTargets: number;
+    timedOutTargets: number;
+    blockedTargets: number;
+    stoppedTargets: number;
+    skippedTargets: number;
+    tests: number;
+    passedTests: number;
+    failedTests: number;
+    skippedTests: number;
+    flakyTests: number;
+    durationMs: number;
+  } | null;
+  analysis: {
+    summary: {
+      executedTargets: number;
+      passedEverywhere: number;
+      consistentFailures: number;
+      targetSpecificFailures: number;
+      incompleteFailures: number;
+    };
+  } | null;
+}
+
+export interface UiMatrixRunSummary extends UiMatrixRun {
+  results: UiMatrixTargetResult[];
+}
+
+export interface UiMatrixComparison {
+  contractVersion: number;
+  baseline: {
+    id: string;
+    status: UiMatrixRun['status'];
+    createdAt: string;
+    file: string;
+    grep: string;
+  };
+  candidate: {
+    id: string;
+    status: UiMatrixRun['status'];
+    createdAt: string;
+    file: string;
+    grep: string;
+  };
+  summary: {
+    addedTargets: number;
+    removedTargets: number;
+    changedTargets: number;
+    regressedTests: number;
+    newFailureTests: number;
+    recoveredTests: number;
+    removedFailureTests: number;
+    stillFailingTests: number;
+  };
+  targetChanges: Array<{
+    targetId: string;
+    name: string;
+    browser: string;
+    classification:
+      'added_target' | 'removed_target' | 'configuration_changed' | 'status_changed' | 'unchanged';
+    baselineStatus: string;
+    candidateStatus: string;
+    configurationChanged: boolean;
+  }>;
+  testTransitions: Array<{
+    targetId: string;
+    key: string;
+    title: string;
+    file: string;
+    classification: 'regressed' | 'new_failure' | 'recovered' | 'removed_failure' | 'still_failing';
+    baselineStatus: string;
+    candidateStatus: string;
+  }>;
+}
+
 export interface UiGenSession {
   id: string;
   projectId: string;
@@ -1030,6 +1186,90 @@ export async function pruneAccessibilityAudits(params: {
   removed: number;
 }> {
   return request('/accessibility/prune', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listMatrixProfiles(): Promise<{
+  contractVersion: number;
+  browsers: Array<'chromium' | 'firefox' | 'webkit'>;
+  limits: { maxTargets: number; timeoutMs: { min: number; max: number } };
+  profiles: Array<{
+    id: string;
+    name: string;
+    description: string;
+    targets: UiMatrixRun['targets'];
+  }>;
+}> {
+  return request('/matrix/profiles');
+}
+
+export async function startMatrixRun(params: {
+  projectId: string;
+  file?: string;
+  grep?: string;
+  profileIds?: string[];
+  targets?: UiMatrixTarget[];
+  timeoutMs?: number;
+}): Promise<{ run: UiMatrixRunSummary }> {
+  return request('/matrix/runs', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listMatrixRuns(
+  params: {
+    projectId?: string;
+    status?: UiMatrixRun['status'];
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  runs: UiMatrixRunSummary[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.projectId) query.set('projectId', params.projectId);
+  if (params.status) query.set('status', params.status);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/matrix/runs${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getMatrixRun(runId: string): Promise<{ run: UiMatrixRun }> {
+  return request(`/matrix/runs/${encodeURIComponent(runId)}`);
+}
+
+export async function stopMatrixRun(
+  runId: string,
+): Promise<{ stopped: boolean; run: UiMatrixRunSummary }> {
+  return request(`/matrix/runs/${encodeURIComponent(runId)}/stop`, {
+    method: 'POST',
+    body: '{}',
+  });
+}
+
+export async function compareMatrixRuns(
+  baseline: string,
+  candidate: string,
+): Promise<{ comparison: UiMatrixComparison }> {
+  const query = new URLSearchParams({ baseline, candidate });
+  return request(`/matrix/compare?${query.toString()}`);
+}
+
+export async function pruneMatrixRuns(params: { retainDays: number; confirm: true }): Promise<{
+  retainDays: number;
+  cutoff: string;
+  removed: number;
+  skippedActive: number;
+  skippedInvalid: number;
+}> {
+  return request('/matrix/prune', {
     method: 'POST',
     body: JSON.stringify(params),
   });

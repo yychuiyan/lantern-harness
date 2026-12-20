@@ -70,6 +70,7 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.features.selfHealGovernance, true);
     assert.equal(manifest.features.visualDiff, true);
     assert.equal(manifest.features.accessibilityAudit, true);
+    assert.equal(manifest.features.browserMatrix, true);
     assert.equal(manifest.contracts.automation.version, 1);
     assert.equal(manifest.contracts.observation.version, 1);
     assert.equal(manifest.contracts.artifact.version, 1);
@@ -79,6 +80,11 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.contracts.accessibility.version, 1);
     assert.ok(manifest.contracts.accessibility.tags.includes('wcag22aa'));
     assert.ok(manifest.contracts.accessibility.keyboardChecks.includes('focus-indicator-missing'));
+    assert.equal(manifest.contracts.matrix.version, 1);
+    assert.ok(manifest.contracts.matrix.browsers.includes('webkit'));
+    assert.ok(
+      manifest.contracts.matrix.profiles.some((profile: any) => profile.id === 'device-matrix'),
+    );
     assert.equal(manifest.contracts.job.version, 1);
     assert.equal(manifest.contracts.queue.version, 1);
     assert.ok(manifest.contracts.queue.states.includes('cancelling'));

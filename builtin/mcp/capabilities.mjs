@@ -3,6 +3,7 @@ import {
   ARTIFACT_VERSION,
 } from '../../lh-plugins/uiauto-explorer/artifacts.mjs';
 import { accessibilityContractSummary } from '../../lh-plugins/uiauto-explorer/accessibility.mjs';
+import { matrixContractSummary } from '../../lh-plugins/uiauto-explorer/matrix.mjs';
 import { automationContractSummary } from '../../lh-plugins/uiauto-explorer/contracts.mjs';
 import {
   OBSERVATION_KIND,
@@ -152,6 +153,7 @@ export function mcpCapabilityManifest(options = {}) {
       selfHealGovernance: true,
       visualDiff: true,
       accessibilityAudit: true,
+      browserMatrix: true,
     },
     contracts: {
       automation: automationContractSummary(),
@@ -165,6 +167,7 @@ export function mcpCapabilityManifest(options = {}) {
       },
       visual: visualContractSummary(),
       accessibility: accessibilityContractSummary(),
+      matrix: matrixContractSummary(),
       job: jobContractSummary(),
       queue: queueContractSummary(),
       evidence: {

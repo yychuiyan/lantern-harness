@@ -517,3 +517,160 @@ describe('视觉观察与截图差异 API', () => {
     }
   });
 });
+
+describe('跨浏览器与响应式设备矩阵 API', () => {
+  it('隔离运行 Chromium / Firefox / WebKit，阻断缺失浏览器并可停止和比较', async () => {
+    const matrixProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lantern-matrix-api-project-'));
+    try {
+      fs.mkdirSync(path.join(matrixProjectDir, 'tests'), { recursive: true });
+      fs.writeFileSync(
+        path.join(matrixProjectDir, 'package.json'),
+        JSON.stringify({ name: 'matrix-project', type: 'module' }),
+      );
+      fs.symlinkSync(
+        path.resolve('node_modules'),
+        path.join(matrixProjectDir, 'node_modules'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      fs.writeFileSync(
+        path.join(matrixProjectDir, 'playwright.config.mjs'),
+        "export default { testDir: 'tests', use: { baseURL: 'http://127.0.0.1' } };\n",
+      );
+      fs.writeFileSync(
+        path.join(matrixProjectDir, 'tests/matrix-smoke.spec.mjs'),
+        `import { test, expect } from 'playwright/test';
+test('响应式矩阵固定页', async ({ page }) => {
+  await page.setContent('<main><h1>矩阵通过</h1></main>');
+  await expect(page.getByRole('heading', { name: '矩阵通过' })).toBeVisible();
+});\n`,
+      );
+      fs.writeFileSync(
+        path.join(matrixProjectDir, 'tests/matrix-stop.spec.mjs'),
+        `import { test } from 'playwright/test';
+test('等待停止信号', async () => {
+  await new Promise((resolve) => setTimeout(resolve, 30000));
+});\n`,
+      );
+      const createdProject = await request<{ project: { id: string } }>('/projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          dir: matrixProjectDir,
+          name: '浏览器矩阵项目',
+          framework: 'playwright',
+        }),
+      });
+      assert.equal(createdProject.status, 200, JSON.stringify(createdProject.data));
+      const projectId = createdProject.data.project.id;
+
+      const profiles = await request<{
+        profiles: Array<{ id: string; targets: Array<{ browser: string }> }>;
+      }>('/matrix/profiles');
+      assert.equal(profiles.status, 200);
+      assert.equal(profiles.data.profiles.length, 3);
+
+      const started = await request<{ run: { id: string; status: string } }>('/matrix/runs', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId,
+          file: 'tests/matrix-smoke.spec.mjs',
+          targets: [
+            { id: 'chromium', browser: 'chromium', viewport: { width: 1280, height: 800 } },
+            { id: 'firefox', browser: 'firefox', viewport: { width: 1280, height: 800 } },
+            { id: 'webkit', browser: 'webkit', viewport: { width: 1280, height: 800 } },
+          ],
+          timeoutMs: 60_000,
+        }),
+      });
+      assert.equal(started.status, 200, JSON.stringify(started.data));
+      const runId = started.data.run.id;
+      let completed: any;
+      for (let attempt = 0; attempt < 600; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+        const detail = await request<{ run: any }>(`/matrix/runs/${runId}`);
+        assert.equal(detail.status, 200, JSON.stringify(detail.data));
+        completed = detail.data.run;
+        if (completed.status !== 'running') break;
+      }
+      assert.ok(completed && completed.status !== 'running', '矩阵运行应在超时前结束');
+      const chromium = completed.results.find((item: any) => item.targetId === 'chromium');
+      assert.equal(chromium.status, 'passed');
+      assert.equal(chromium.summary.passed, 1);
+      assert.equal(chromium.tests[0].status, 'passed');
+      const runRoot = path.join(space, '.lantern', 'local', 'uiauto', 'matrices', 'runs', runId);
+      assert.equal(fs.existsSync(path.join(runRoot, chromium.artifacts.report)), true);
+      assert.equal(fs.existsSync(path.join(runRoot, chromium.artifacts.log)), true);
+      assert.equal(fs.existsSync(path.join(runRoot, chromium.artifacts.config)), true);
+      for (const targetId of ['firefox', 'webkit']) {
+        const target = completed.results.find((item: any) => item.targetId === targetId);
+        assert.ok(['passed', 'blocked'].includes(target.status), JSON.stringify(target));
+        if (target.status === 'blocked') {
+          assert.equal(target.diagnostics[0].code, 'BROWSER_NOT_INSTALLED');
+        } else {
+          assert.equal(target.summary.passed, 1);
+        }
+      }
+      const hasBlocked = completed.results.some((item: any) => item.status === 'blocked');
+      assert.equal(completed.status, hasBlocked ? 'partial' : 'passed');
+      assert.equal(completed.summary.passedTargets >= 1, true);
+      assert.equal(completed.analysis.summary.consistentFailures, 0);
+
+      const list = await request<{ total: number; runs: Array<{ id: string }> }>(
+        `/matrix/runs?projectId=${projectId}&limit=10`,
+      );
+      assert.equal(list.status, 200);
+      assert.equal(list.data.total, 1);
+      assert.equal(list.data.runs[0].id, runId);
+      const unconfirmedPrune = await request('/matrix/prune', {
+        method: 'POST',
+        body: JSON.stringify({ retainDays: 30 }),
+      });
+      assert.equal(unconfirmedPrune.status, 400);
+      assert.equal(unconfirmedPrune.data.code, 'MATRIX_PRUNE_CONFIRM_REQUIRED');
+      const pruned = await request<{ removed: number }>('/matrix/prune', {
+        method: 'POST',
+        body: JSON.stringify({ retainDays: 30, confirm: true }),
+      });
+      assert.equal(pruned.status, 200);
+      assert.equal(pruned.data.removed, 0);
+      const comparison = await request<{
+        comparison: { summary: { regressedTests: number }; targetChanges: unknown[] };
+      }>(`/matrix/compare?baseline=${runId}&candidate=${runId}`);
+      assert.equal(comparison.status, 200, JSON.stringify(comparison.data));
+      assert.equal(comparison.data.comparison.summary.regressedTests, 0);
+      assert.equal(comparison.data.comparison.targetChanges.length, 3);
+
+      const stopStart = await request<{ run: { id: string } }>('/matrix/runs', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId,
+          file: 'tests/matrix-stop.spec.mjs',
+          targets: [{ id: 'chromium', browser: 'chromium' }],
+          timeoutMs: 60_000,
+        }),
+      });
+      assert.equal(stopStart.status, 200, JSON.stringify(stopStart.data));
+      const stopRunId = stopStart.data.run.id;
+      const stopped = await request<{ stopped: boolean }>(`/matrix/runs/${stopRunId}/stop`, {
+        method: 'POST',
+        body: '{}',
+      });
+      assert.equal(stopped.status, 200, JSON.stringify(stopped.data));
+      assert.equal(stopped.data.stopped, true);
+      let stoppedRun: any;
+      for (let attempt = 0; attempt < 100; attempt += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+        const detail = await request<{ run: any }>(`/matrix/runs/${stopRunId}`);
+        stoppedRun = detail.data.run;
+        if (stoppedRun.status !== 'running') break;
+      }
+      assert.equal(stoppedRun.status, 'stopped');
+      assert.ok(
+        stoppedRun.results.every((item: any) =>
+          ['stopped', 'passed', 'failed', 'blocked'].includes(item.status),
+        ),
+      );
+    } finally {
+      fs.rmSync(matrixProjectDir, { recursive: true, force: true });
+    }
+  });
+});

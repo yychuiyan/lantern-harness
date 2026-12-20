@@ -1,5 +1,28 @@
 # 版本日志
 
+## [0.2.38] - 2026-12-20
+
+为 Playwright UI 自动化增加跨浏览器、响应式视口与设备矩阵，让同一用例的不同运行目标拥有独立证据，并能识别目标专属失败与跨轮变化。
+
+### 新增
+
+- **浏览器与设备矩阵预设**：内置桌面三浏览器、Chromium 响应式视口和 Pixel 7 / iPhone 13 / iPad Pro 11 典型设备；也可显式传入 browser、device、viewport、locale、timezoneId、colorScheme、reducedMotion、isMobile、hasTouch 与 deviceScaleFactor。
+- **隔离的逐目标运行**：每个目标使用独立临时 Playwright 配置、进程、JSON 报告、日志和测试级结果，单次最多 24 个目标并串行执行；临时配置继承项目顶层与单项目 use、testDir、storageState、全局 setup / teardown 和 webServer。
+- **缺失浏览器阻断**：运行前检查项目 Playwright 的 browser executable；Firefox / WebKit 等未安装时返回 `BROWSER_NOT_INSTALLED` 与显式安装命令，不自动下载，阻断不会被误报为脚本通过或失败。
+- **矩阵差异分析**：单轮运行区分至少一个目标失败且另一个目标通过的 `targetSpecificFailures` 与所有已执行目标都失败的 `consistentFailures`；跨轮比较目标新增、移除、配置 / 状态变化以及用例回归、新失败、恢复、移除失败和持续失败。
+- **持久化与停止协议**：运行记录、临时配置、逐目标报告和日志保存在 `.lantern/local/uiauto/matrices/`；支持分页查询、详情读取、单目标超时、终止当前目标并保留已完成证据，服务重启后把遗留运行标为 interrupted，确认后按保留天数清理非活动旧记录。
+- **HTTP 与 Codex MCP 闭环**：新增 profiles、run、runs、get、stop、compare、prune 接口和 7 个 MCP 工具；能力清单报告 `browserMatrix=true` 与版本化矩阵契约。
+
+### 优化
+
+- **失败归因边界清晰**：结果把 passed / failed / blocked / timed_out / stopped 分开汇总，浏览器未覆盖、超时和主动停止不会混入普通失败数量，也不会被当作已覆盖目标。
+- **项目配置兼容**：矩阵不改写项目正式 Playwright 配置；只有单个原 Playwright project 时会继承其 use，多 project 配置保留顶层公共 use 后统一替换为矩阵目标。
+
+### 边界
+
+- 本阶段矩阵只支持 Playwright 项目，每次目标使用单 worker 串行运行；不以并发浏览器换取吞吐。
+- 矩阵不会自动安装浏览器，也不替代真实设备、云真机或浏览器厂商云服务；`targetSpecificFailures` 是证据分流，不能脱离日志直接认定为产品缺陷。
+
 ## [0.2.37] - 2026-12-19
 
 为 UI 自动化增加 WCAG、对比度和键盘焦点审计，让无障碍问题成为独立、可回查的检查点，不被视觉差异通过掩盖。

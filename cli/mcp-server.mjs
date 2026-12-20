@@ -68,6 +68,25 @@ const businessDependencyInput = z
     }),
   )
   .optional();
+const matrixTargetInput = z.object({
+  id: z.string().max(64).optional(),
+  name: z.string().max(100).optional(),
+  browser: z.enum(['chromium', 'firefox', 'webkit']).optional(),
+  device: z.string().max(120).optional(),
+  viewport: z
+    .object({
+      width: z.number().int().min(240).max(3840),
+      height: z.number().int().min(240).max(2160),
+    })
+    .optional(),
+  locale: z.string().max(40).optional(),
+  timezoneId: z.string().max(80).optional(),
+  colorScheme: z.enum(['light', 'dark', 'no-preference']).optional(),
+  reducedMotion: z.enum(['reduce', 'no-preference']).optional(),
+  isMobile: z.boolean().optional(),
+  hasTouch: z.boolean().optional(),
+  deviceScaleFactor: z.number().min(1).max(4).optional(),
+});
 
 class BridgeError extends Error {
   constructor(message, status = 0, details = null) {
@@ -5162,6 +5181,153 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     protectedTool(async (args) =>
       toolResult(
         await apiRequest(apiBase, `${UI_AUTO_API}/accessibility/prune`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_matrix_profiles',
+    {
+      title: '查看浏览器与响应式设备矩阵预设',
+      description:
+        '返回 Playwright 支持的浏览器、桌面三浏览器 / 响应式视口 / 典型设备预设及目标数量与超时限制。',
+      inputSchema: {},
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async () =>
+      toolResult(await apiRequest(apiBase, `${UI_AUTO_API}/matrix/profiles`)),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_matrix_run',
+    {
+      title: '启动跨浏览器与设备矩阵运行',
+      description:
+        '按预设或显式 targets 在同一 Playwright 测试文件上串行运行多个浏览器 / 视口 / 设备目标；每个目标独立保存结果与日志，缺失浏览器返回阻断而不自动下载。',
+      inputSchema: {
+        projectId: z.string(),
+        file: z.string().max(1024).optional(),
+        grep: z.string().max(500).optional(),
+        profileIds: z.array(z.string()).min(1).max(3).optional(),
+        targets: z.array(matrixTargetInput).min(1).max(24).optional(),
+        timeoutMs: z.number().int().min(10_000).max(600_000).optional(),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/matrix/runs`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_matrix_runs',
+    {
+      title: '列出浏览器矩阵运行',
+      description:
+        '按项目与状态分页查看矩阵运行摘要；完整逐目标测试结果使用 lantern_uiauto_matrix_get 读取。',
+      inputSchema: {
+        projectId: z.string().optional(),
+        status: z
+          .enum(['running', 'passed', 'failed', 'partial', 'blocked', 'stopped', 'interrupted'])
+          .optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ projectId, status, limit, offset }) => {
+      const query = new URLSearchParams();
+      if (projectId) query.set('projectId', projectId);
+      if (status) query.set('status', status);
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (offset !== undefined) query.set('offset', String(offset));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${UI_AUTO_API}/matrix/runs${query.size ? `?${query.toString()}` : ''}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_matrix_get',
+    {
+      title: '读取浏览器矩阵运行详情',
+      description:
+        '读取一次矩阵运行的目标结果、测试级状态、浏览器专属失败分析、阻断诊断与产物相对路径。',
+      inputSchema: { runId: z.string() },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ runId }) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/matrix/runs/${encodeURIComponent(runId)}`),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_matrix_stop',
+    {
+      title: '停止浏览器矩阵运行',
+      description: '请求停止正在运行的矩阵任务并终止当前目标进程；已完成目标的结果会保留。',
+      inputSchema: { runId: z.string() },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ runId }) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/matrix/runs/${encodeURIComponent(runId)}/stop`, {
+          method: 'POST',
+          body: {},
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_matrix_compare',
+    {
+      title: '比较两次浏览器矩阵运行',
+      description:
+        '比较 baseline 与 candidate 的矩阵目标变化，并列出浏览器专属失败中的回归、恢复、新增失败与持续失败。',
+      inputSchema: {
+        baseline: z.string(),
+        candidate: z.string(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ baseline, candidate }) => {
+      const query = new URLSearchParams({ baseline, candidate });
+      return toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/matrix/compare?${query.toString()}`),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_matrix_prune',
+    {
+      title: '清理过期浏览器矩阵记录',
+      description:
+        '按保留天数删除已完成且超过期限的矩阵运行目录；必须显式确认 confirm=true，活动运行、未过期记录和损坏记录不会删除。',
+      inputSchema: {
+        retainDays: z.number().int().min(1).max(3650),
+        confirm: z.literal(true),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/matrix/prune`, {
           method: 'POST',
           body: args,
         }),
