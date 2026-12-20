@@ -131,6 +131,7 @@ describe('upsertNavGroup / removeNavGroup', () => {
         'caseExecution',
         'uiAutoProjects',
         'uiAuto',
+        'apiTesting',
         'reqAnalysis',
         'reqBreakdowns',
         'businessMap',
@@ -187,6 +188,7 @@ describe('buildNavRenderList', () => {
         'caseExecution',
         'uiAutoProjects',
         'uiAuto',
+        'apiTesting',
         'reqAnalysis',
         'reqBreakdowns',
         'businessMap',
@@ -238,6 +240,7 @@ describe('nav order helpers', () => {
       'item:caseExecution',
       'item:uiAutoProjects',
       'item:uiAuto',
+      'item:apiTesting',
       'item:reqAnalysis',
       'item:reqBreakdowns',
       'item:businessMap',
@@ -299,6 +302,7 @@ describe('nav order helpers', () => {
         'caseExecution',
         'uiAutoProjects',
         'uiAuto',
+        'apiTesting',
         'reqAnalysis',
         'reqBreakdowns',
         'businessMap',
@@ -355,6 +359,7 @@ describe('nav order helpers', () => {
         'caseExecution',
         'uiAutoProjects',
         'uiAuto',
+        'apiTesting',
         'reqAnalysis',
         'reqBreakdowns',
         'businessMap',
@@ -407,6 +412,7 @@ describe('nav order helpers', () => {
       'item:caseExecution',
       'item:uiAutoProjects',
       'item:uiAuto',
+      'item:apiTesting',
       'item:reqAnalysis',
       'item:reqBreakdowns',
       'item:businessMap',
@@ -465,6 +471,7 @@ describe('nav order helpers', () => {
         'caseExecution',
         'uiAutoProjects',
         'uiAuto',
+        'apiTesting',
         'reqAnalysis',
         'reqBreakdowns',
         'businessMap',
@@ -514,6 +521,7 @@ describe('路径命中的菜单项', () => {
 
   it('自动化项目与自动化执行按子路径分开高亮', () => {
     assert.equal(navEntryForPath('/test-automation/')?.id, 'uiAuto');
+    assert.equal(navEntryForPath('/api-testing/')?.id, 'apiTesting');
     assert.equal(navEntryForPath('/test-automation/projects/')?.id, 'uiAutoProjects');
     assert.equal(navEntryForPath('/test-automation/projects')?.id, 'uiAutoProjects');
   });

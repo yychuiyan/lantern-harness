@@ -186,6 +186,18 @@ export function jobEvidenceResources(job, sourceKind, source, options = {}) {
       }),
     );
   }
+  if (sourceKind === 'queue_task' && source.kind === 'api_run' && source.payload?.runId) {
+    resources.push(
+      ref(jobId, {
+        id: 'api-run-record',
+        kind: 'run-record',
+        title: 'API 场景运行记录',
+        mediaType: 'application/json',
+        uri: `/__tb_api_runner/runs/${encodeURIComponent(String(source.payload.runId))}`,
+        metadata: { runId: String(source.payload.runId).slice(0, 80) },
+      }),
+    );
+  }
   return resources;
 }
 

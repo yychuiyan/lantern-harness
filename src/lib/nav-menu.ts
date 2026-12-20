@@ -22,6 +22,7 @@ export type NavEntryId =
   | 'caseExecution'
   | 'uiAutoProjects'
   | 'uiAuto'
+  | 'apiTesting'
   | 'reqAnalysis'
   | 'reqBreakdowns'
   | 'businessMap'
@@ -63,6 +64,7 @@ export interface NavEntryDef {
     | 'nav.caseExecution'
     | 'nav.uiAutoProjects'
     | 'nav.uiAuto'
+    | 'nav.apiTesting'
     | 'nav.reqAnalysis'
     | 'nav.reqBreakdowns'
     | 'nav.businessMap'
@@ -95,6 +97,7 @@ export interface NavEntryDef {
     | 'caseExec'
     | 'caseExecution'
     | 'uiAuto'
+    | 'apiTesting'
     | 'reqAnalysis'
     | 'reqBreakdowns'
     | 'businessMap'
@@ -248,6 +251,13 @@ export const NAV_ENTRIES: readonly NavEntryDef[] = [
     i18n: 'nav.uiAuto',
     plugin: 'uiAuto',
     match: 'test-automation',
+  },
+  {
+    id: 'apiTesting',
+    href: 'api-testing/',
+    i18n: 'nav.apiTesting',
+    plugin: 'apiTesting',
+    match: 'api-testing',
   },
   {
     id: 'reqAnalysis',
@@ -565,6 +575,7 @@ export const DEFAULT_NAV_ICONS: Record<NavEntryId, NavIconId> = {
   caseExecution: 'terminal',
   uiAutoProjects: 'layers',
   uiAuto: 'terminal',
+  apiTesting: 'link',
   reqAnalysis: 'fileText',
   reqBreakdowns: 'layers',
   businessMap: 'map',
@@ -860,6 +871,7 @@ const LATE_ADDED_NAV_IDS = new Set<NavEntryId>([
   'caseOther',
   'testReportApi',
   'testReportPerformance',
+  'apiTesting',
 ]);
 
 export function normalizeNavOrder(raw: unknown, groups: NavMenuGroup[]): NavOrderKey[] {

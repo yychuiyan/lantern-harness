@@ -1,0 +1,14 @@
+---
+import Base from '../layouts/Base.astro';
+import HydrateCache from '../components/HydrateCache.astro';
+import ApiTestingBoard from '../components/islands/ApiTestingBoard';
+---
+
+<Base title="接口测试执行 · Lantern Harness">
+  <div class="tw-library-page tw-library-wide p-4">
+    <div class="tw-hydrate-host">
+      <ApiTestingBoard client:only="react" />
+      <HydrateCache host=".tw-hydrate-host" name="api-testing" capture />
+    </div>
+  </div>
+</Base>

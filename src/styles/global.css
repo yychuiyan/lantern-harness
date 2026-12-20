@@ -1459,6 +1459,9 @@ html[data-plugin-off-requirements] [data-plugin-nav='requirements'],
 html[data-plugin-off-test-reports] [data-plugin-nav='testReports'] {
   display: none !important;
 }
+html[data-plugin-off-api-testing] [data-plugin-nav='apiTesting'] {
+  display: none !important;
+}
 html[data-plugin-off-templates] [data-plugin-nav='templates'] {
   display: none;
 }

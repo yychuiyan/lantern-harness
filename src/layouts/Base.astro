@@ -178,6 +178,8 @@ const navItem = (active: boolean) =>
             if (plugins.caseExec !== true) document.documentElement.dataset.pluginOffCaseExec = '1';
             if (plugins.caseExecution !== true)
               document.documentElement.dataset.pluginOffCaseExecution = '1';
+            if (plugins.apiTesting !== true)
+              document.documentElement.dataset.pluginOffApiTesting = '1';
             if (plugins.dashboard !== true)
               document.documentElement.dataset.pluginOffDashboard = '1';
             if (plugins.knowledgeLib === false)
@@ -909,6 +911,7 @@ const navItem = (active: boolean) =>
               'nav.caseExecution': 'Case Runs',
               'nav.uiAutoProjects': 'Automation Projects',
               'nav.uiAuto': 'Automation Runs',
+              'nav.apiTesting': 'API Runs',
               'nav.reqAnalysis': 'Requirement Analysis',
               'nav.reqBreakdowns': 'Requirement Breakdowns',
               'nav.caseManage': 'Test Cases',

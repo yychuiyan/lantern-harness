@@ -43,6 +43,7 @@ const DOC_API = `${API_PREFIX}requirements`;
 const REQ_API = `${API_PREFIX}reqanalysis`;
 const SKILL_API = `${API_PREFIX}fs/skill-store`;
 const CONFIG_API = `/${API_PREFIX.slice(1)}config`;
+const API_RUN_API = '/__tb_api_runner';
 const BUSINESS_MAP_API = `/${API_PREFIX.slice(1)}business_map`;
 const REQ_BREAKDOWN_API = `/${API_PREFIX.slice(1)}req_breakdowns`;
 const CASE_EXECUTION_API = `/${API_PREFIX.slice(1)}case_run`;
@@ -1385,7 +1386,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '提交 Lantern 异步任务',
       description:
-        '按统一 Job 信封提交可持久化任务；支持 automation_batch、agent_run、queue_batch 和持久队列 queue_task，并使用幂等键避免重复执行。',
+        '按统一 Job 信封提交可持久化任务；支持 automation_batch、agent_run、queue_batch 和持久队列 queue_task（含 api_run），并使用幂等键避免重复执行。',
       inputSchema: {
         kind: z.enum(['automation_batch', 'agent_run', 'queue_batch', 'queue_task']),
         idempotencyKey: z.string().min(1).max(120),
@@ -1441,7 +1442,14 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           })
           .optional(),
         queueKind: z
-          .enum(['agent_run', 'automation_batch', 'case_item', 'case_execution_plan', 'custom'])
+          .enum([
+            'agent_run',
+            'automation_batch',
+            'api_run',
+            'case_item',
+            'case_execution_plan',
+            'custom',
+          ])
           .optional(),
         payload: z.record(z.string(), z.unknown()).optional(),
         requirements: z
@@ -1579,6 +1587,20 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           plan = started.plan || plan;
         }
         job = casePlanToJob(plan, { spaceId });
+      } else if (args.queueKind === 'api_run') {
+        if (!args.payload?.scenario || typeof args.payload.scenario !== 'object') {
+          throw new BridgeError('提交 api_run 必须在 payload.scenario 提供 API 场景对象', 400);
+        }
+        const data = await apiRequest(apiBase, `${API_RUN_API}/runs`, {
+          method: 'POST',
+          body: {
+            idempotencyKey: args.idempotencyKey,
+            scenario: args.payload.scenario,
+          },
+          timeoutMs: 30_000,
+        });
+        if (!data.task) throw new BridgeError('API 运行任务创建失败', 502);
+        job = queueTaskToJob(data.task, { spaceId });
       } else {
         const data = await apiRequest(apiBase, `${QUEUE_API}/tasks`, {
           method: 'POST',
@@ -1604,6 +1626,109 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         { ok: true, job },
         '任务已提交；后续用 lantern_job_get / events / wait / cancel 管理。',
       );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_api_run_preview',
+    {
+      title: '预览 API 测试场景',
+      description:
+        '只校验和规范化 HTTP API 场景，不执行网络请求。场景包含 baseURL、allowedOrigins、variables、requests、assertions 和 extract；凭据使用 {{env:NAME}} 引用。',
+      inputSchema: {
+        scenario: z.record(z.string(), z.unknown()),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ scenario }) => {
+      const data = await apiRequest(apiBase, `${API_RUN_API}/preview`, {
+        method: 'POST',
+        body: scenario,
+        timeoutMs: 30_000,
+      });
+      return toolResult({ ok: true, scenario: data.scenario });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_api_run_submit',
+    {
+      title: '提交 API 测试运行',
+      description:
+        '将 HTTP API 场景提交为持久化队列任务并返回运行与统一 Job。每个请求至少包含确定性断言；只向 allowlist 中的 origin 发请求，环境变量只在执行内存中解析且不返回。',
+      inputSchema: {
+        scenario: z.record(z.string(), z.unknown()),
+        idempotencyKey: z.string().min(1).max(120),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async ({ scenario, idempotencyKey }) => {
+      const spaceId = await currentSpaceId(apiBase);
+      const data = await apiRequest(apiBase, `${API_RUN_API}/runs`, {
+        method: 'POST',
+        body: { scenario, idempotencyKey },
+        timeoutMs: 30_000,
+      });
+      if (!data.run || !data.task) throw new BridgeError('API 运行任务创建失败', 502);
+      return toolResult({
+        ok: true,
+        run: data.run,
+        job: queueTaskToJob(data.task, { spaceId }),
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_api_run_list',
+    {
+      title: '查看 API 测试运行',
+      description: '按状态分页读取当前空间的 API 场景运行摘要。',
+      inputSchema: {
+        status: z.string().max(40).optional(),
+        limit: z.number().int().min(1).max(500).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ status, limit }) => {
+      const query = new URLSearchParams();
+      if (status) query.set('status', status);
+      if (limit) query.set('limit', String(limit));
+      const suffix = query.toString() ? `?${query}` : '';
+      const data = await apiRequest(apiBase, `${API_RUN_API}/runs${suffix}`);
+      return toolResult({ ok: true, runs: data.runs || [] });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_api_run_get',
+    {
+      title: '读取 API 测试运行详情',
+      description:
+        '读取场景快照、步骤、脱敏请求、响应摘要、断言结果和状态。环境变量值、Authorization、Cookie、密码与敏感响应字段不会返回。',
+      inputSchema: { runId: z.string().min(1).max(80) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ runId }) => {
+      const data = await apiRequest(apiBase, `${API_RUN_API}/runs/${encodeURIComponent(runId)}`);
+      return toolResult({ ok: true, run: data.run });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_api_run_cancel',
+    {
+      title: '停止 API 测试运行',
+      description: '停止排队或运行中的 API 场景，保留已完成步骤与证据。',
+      inputSchema: { runId: z.string().min(1).max(80) },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ runId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${API_RUN_API}/runs/${encodeURIComponent(runId)}/cancel`,
+        { method: 'POST', body: {}, timeoutMs: 30_000 },
+      );
+      return toolResult({ ok: true, run: data.run });
     }),
   );
 

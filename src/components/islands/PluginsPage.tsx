@@ -29,6 +29,7 @@ import { fetchTasksHealth } from '../../lib/tasks';
 import { fetchTodosHealth } from '../../lib/todos';
 import { fetchTestStatsHealth } from '../../lib/test-stats';
 import { fetchCaseExecHealth } from '../../lib/case-exec';
+import { fetchApiTestingHealth } from '../../lib/api-runner';
 import { fetchBusinessMapHealth, syncBusinessMapPrompt } from '../../lib/business-map';
 import { ensureCasePromptSkills } from '../../lib/case-prompt';
 import { ensureTestReportPromptSkills } from '../../lib/test-reports';
@@ -62,6 +63,7 @@ type BoardPluginId =
   | 'bugs'
   | 'testStats'
   | 'caseExec'
+  | 'apiTesting'
   | 'businessMap'
   | 'dashboard';
 
@@ -74,6 +76,7 @@ const BOARD_DETAIL: Record<BoardPluginId, string> = {
   bugs: '侧栏「缺陷管理」记录严重程度 / 重现步骤与修复状态；工作台可直接增删改',
   testStats: '侧栏「测试统计」按维度记录每天的统计数量',
   caseExec: '侧栏「用例执行统计」按项目记录用例执行情况',
+  apiTesting: '侧栏「接口测试执行」运行 HTTP API 场景并查看脱敏断言证据',
   businessMap: '侧栏「业务地图」维护系统功能与业务流程，并审核 AI 识别提案',
   dashboard: '侧栏「仪表盘」聚合待办 / 任务 / 测试统计；卡片可拖动排序、拖角改宽高，右上角编辑组件',
 };
@@ -87,6 +90,7 @@ const BOARD_PROBES: Record<BoardPluginId, () => Promise<boolean>> = {
   bugs: fetchPmHealth,
   testStats: fetchTestStatsHealth,
   caseExec: fetchCaseExecHealth,
+  apiTesting: fetchApiTestingHealth,
   businessMap: fetchBusinessMapHealth,
   dashboard: fetchTodosHealth,
 };
@@ -161,6 +165,7 @@ export default function PluginsPage({ embedded = false }: Props) {
         bugs,
         testStats,
         caseExec,
+        apiTesting,
         businessMap,
         dashboard,
       ] = await Promise.all([
@@ -174,6 +179,7 @@ export default function PluginsPage({ embedded = false }: Props) {
         BOARD_PROBES.bugs(),
         BOARD_PROBES.testStats(),
         BOARD_PROBES.caseExec(),
+        BOARD_PROBES.apiTesting(),
         BOARD_PROBES.businessMap(),
         BOARD_PROBES.dashboard(),
       ]);
@@ -188,6 +194,7 @@ export default function PluginsPage({ embedded = false }: Props) {
         bugs,
         testStats,
         caseExec,
+        apiTesting,
         businessMap,
         dashboard,
       });
@@ -261,6 +268,7 @@ export default function PluginsPage({ embedded = false }: Props) {
       id === 'bugs' ||
       id === 'testStats' ||
       id === 'caseExec' ||
+      id === 'apiTesting' ||
       id === 'dashboard'
     ) {
       const ok = boards?.[id];

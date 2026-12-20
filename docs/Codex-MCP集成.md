@@ -50,6 +50,8 @@
 | `lantern_mcp_tools` / `lantern_mcp_call`                                     | 发现并复用当前空间外接 MCP 工具             | 调用可写    |
 | `lantern_capabilities`                                                       | 查询版本、能力域、功能开关和契约版本        | 否          |
 | `lantern_model_status`                                                       | 查询脱敏模型能力与本机 Ollama 健康状态      | 否          |
+| `lantern_api_run_preview`                                                    | 校验并规范化 API 场景，不执行请求           | 否          |
+| `lantern_api_run_submit` / `list` / `get` / `cancel`                         | 提交、查询和停止 HTTP API 场景运行          | 是          |
 | `lantern_job_submit` / `get` / `events` / `wait` / `cancel`                  | 提交、观察和取消统一异步 Job                | 提交/取消是 |
 | `lantern_job_pause` / `handoff` / `resume`                                   | 暂停、人工接管和从检查点恢复 Job            | 是          |
 | `lantern_agent_trajectory_export`                                            | 将人工确认通过的 Agent 轨迹预览为脚本       | 否          |
@@ -176,7 +178,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / 模型 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵、跨平台适配和本机模型能力发现；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / visualAnchors / visualObjects / accessibilityAudit / browserMatrix / platformAdapters / localModels=true`，`contracts.model` 返回 Ollama 原生端点、loopback 边界和 OpenAI-compatible 聊天协议。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、11 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / 模型 / 接口测试 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵、跨平台适配、本机模型和 HTTP API 场景执行能力；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / visualAnchors / visualObjects / accessibilityAudit / browserMatrix / platformAdapters / localModels / apiTesting=true`，`contracts.model` 返回 Ollama 原生端点与边界，`contracts.api` 返回 HTTP 场景、断言语义、限额和安全边界。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 `lantern_model_status` 只返回提供商 ID / 名称 / 类型、模型、脱敏主机、配置状态、声明的上下文窗口与工具 / 视觉能力，以及本机 Ollama 健康摘要；不会返回 API Key、Cookie、密码或原始私有配置。默认 `probe=true` 时会只读探测 Ollama 版本和已安装模型，传 `probe=false` 可关闭探测。原生探测只允许 loopback，不跟随重定向；远程 Ollama 按 OpenAI-compatible 提供商接入。
 
@@ -214,6 +216,16 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 本地 Worker 默认随 `lantern web` 或 `pnpm dev` 自动启动，默认并发 2。设置 `LANTERN_QUEUE_WORKER_AUTOSTART=0` 可关闭自动启动，`LANTERN_QUEUE_WORKER_CONCURRENCY=4` 可调整初始并发。还可通过 `GET /__tb_queue/worker/local` 查询状态，通过 `POST /__tb_queue/worker/local/start` / `stop` 显式控制；启动请求可传 `maxConcurrency`，停止请求可传 `abortInFlight`。切换数据空间后，可对新空间再调用一次启动接口。面板直接触发的旧式自动化运行继续使用原有并发保护，队列托管运行则由 Worker 并发与资源键控制。
 
 当前边界：定时触发当前为固定间隔并带可选首次时间，不解析 cron 表达式；本地 Worker 先行，远程 Worker 继续复用同一队列协议。
+
+## HTTP API 测试执行
+
+先开启「接口测试执行」插件，再用 `lantern_api_run_preview` 校验场景，或直接通过 `lantern_api_run_submit` / `lantern_job_submit(queueKind="api_run")` 提交。场景由 `baseURL`、可选 `allowedOrigins / variables`、顺序 `requests` 组成；每个请求必须包含至少一条 `assertions`。变量支持 `{{name}}`，凭据使用 `{{env:NAME}}`，从进程环境或空间 `.env` 读取且不返回。
+
+提交返回 `runId` 和统一 `queue_task` Job。后续可用 `lantern_job_get / events / wait / cancel` 观察队列生命周期，用 `lantern_api_run_get` 读取逐步请求、状态码、耗时、断言和脱敏响应，用 `lantern_api_run_cancel` 停止；`lantern_job_evidence` 对 `api_run` 提供 `api-run-record`，可纳入 Run Bundle。
+
+默认从 `baseURL` 自动授权一个 origin；绝对 URL 与重定向目标都必须显式列入 `allowedOrigins`。跨 origin 重定向会移除 Authorization，未授权跳转阻断运行。敏感请求头 / query / body 字段和变量只接受环境引用或敏感名称的响应提取变量，直接明文在预览或提交时拒绝。响应正文最多读取 2MB，运行证据裁剪为 64KB；Authorization、Cookie、Set-Cookie、API Key、Token、密码、敏感查询参数和敏感 JSON 字段均不返回。
+
+当前只执行顺序 HTTP 请求；首版不包含 multipart 文件上传、GraphQL / gRPC、脚本钩子、循环 / 条件分支、并行压测或性能指标。性能测试执行器仍是后续阶段。
 
 ## 自动化批次分片、重跑与汇总
 
@@ -690,7 +702,7 @@ Lantern 对需求分析内容计算稳定的 `revision` 指纹。所有修改已
 
 ## 当前范围
 
-当前覆盖需求文档、需求分析、测试点、需求拆解 XMind、模型能力与本机 Ollama 健康、按功能 / 接口 / 性能 / 自动化类型分派的用例生成与审查、UI 自动化项目准备、功能用例转 UI 自动化、受控页面探索与脚本写入、自动化正式运行、单条用例执行与写回、缺陷规则与提交、业务地图读写 / 登录 / 本地资料 / AI 识别，以及当前空间外接 MCP 的通用发现与调用。外接 MCP 与工作台使用同一份连接配置；这不等于将所有内置插件或所有 HTTP API 都当作稳定的 MCP 契约，后续能力仍通过同一 Bridge 模式扩展。
+当前覆盖需求文档、需求分析、测试点、需求拆解 XMind、模型能力与本机 Ollama 健康、原生 HTTP API 场景执行、按功能 / 接口 / 性能 / 自动化类型分派的用例生成与审查、UI 自动化项目准备、功能用例转 UI 自动化、受控页面探索与脚本写入、自动化正式运行、单条用例执行与写回、缺陷规则与提交、业务地图读写 / 登录 / 本地资料 / AI 识别，以及当前空间外接 MCP 的通用发现与调用。外接 MCP 与工作台使用同一份连接配置；这不等于将所有内置插件或所有 HTTP API 都当作稳定的 MCP 契约，后续能力仍通过同一 Bridge 模式扩展。
 
 ## 缺陷提交
 

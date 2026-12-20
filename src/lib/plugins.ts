@@ -33,6 +33,7 @@ export type PluginId =
   | 'caseExec'
   | 'caseExecution'
   | 'uiAuto'
+  | 'apiTesting'
   | 'reqAnalysis'
   | 'reqBreakdowns'
   | 'businessMap'
@@ -295,6 +296,16 @@ export const PLUGIN_CATALOG: PluginMeta[] = [
     name: '自动化测试',
     description:
       '侧栏出现「自动化项目」「自动化执行」两个入口：项目页管理已加入 / 生成的项目，并能用固定模板从零生成 Playwright + TypeScript 企业级基础框架（生成前先做结构与选项体检，再按「自动化项目创建」技能让 AI 审一遍骨架）；执行页自动使用「自动化生成与执行」技能，一键运行 / 停止用例并查看日志与报告。打开开关时会准备两份默认技能，已有内容不覆盖。关闭后入口隐藏，项目记录与报告仍保留。',
+    version: '0.1.0',
+    requiresDev: true,
+    defaultEnabled: false,
+  },
+  {
+    id: 'apiTesting',
+    category: '测试技能',
+    name: '接口测试执行',
+    description:
+      '侧栏进入「接口测试执行」：用结构化 JSON 场景串行执行 HTTP 请求，支持变量、环境引用、响应提取、状态码 / Header / JSON / 正文 / 耗时断言，并保存脱敏证据、统一 Job 与 Codex MCP 可读的运行结果。',
     version: '0.1.0',
     requiresDev: true,
     defaultEnabled: false,

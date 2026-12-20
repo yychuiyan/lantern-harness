@@ -19,6 +19,7 @@ import {
   RUN_BUNDLE_CONTRACT_VERSION,
 } from '../jobs/evidence-resources.mjs';
 import { jobContractSummary } from '../jobs/job-contract.mjs';
+import { apiRunnerContractSummary } from '../api-runner/contracts.mjs';
 import { createOracleContractSummary } from '../oracle/contracts.mjs';
 import { queueContractSummary } from '../queue/contracts.mjs';
 import { FAILURE_DIAGNOSTICS_VERSION } from '../trace/diagnostics.mjs';
@@ -48,6 +49,7 @@ const DOMAINS = Object.freeze([
     toolPrefixes: ['lantern_uiauto_', 'lantern_case_automation_'],
   },
   { id: 'case-execution', status: 'stable', toolPrefixes: ['lantern_case_execution_'] },
+  { id: 'api-testing', status: 'stable', toolPrefixes: ['lantern_api_run_'] },
   { id: 'business-map', status: 'stable', toolPrefixes: ['lantern_business_'] },
   { id: 'defects', status: 'stable', toolPrefixes: ['lantern_defect_'] },
   { id: 'statistics', status: 'stable', toolPrefixes: ['lantern_test_stats_'] },
@@ -160,6 +162,7 @@ export function mcpCapabilityManifest(options = {}) {
       browserMatrix: true,
       platformAdapters: true,
       localModels: true,
+      apiTesting: true,
     },
     contracts: {
       automation: automationContractSummary(),
@@ -176,6 +179,7 @@ export function mcpCapabilityManifest(options = {}) {
       matrix: matrixContractSummary(),
       platform: platformAdapterContractSummary(),
       model: ollamaContractSummary(),
+      api: apiRunnerContractSummary(),
       job: jobContractSummary(),
       queue: queueContractSummary(),
       evidence: {

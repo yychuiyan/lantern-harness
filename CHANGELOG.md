@@ -1,5 +1,23 @@
 # 版本日志
 
+## [0.2.43] - 2026-12-20
+
+为 Lantern 增加原生 HTTP API 测试执行器，把结构化请求、变量、响应提取、确定性断言、脱敏证据和统一异步任务接入页面与 Codex MCP。
+
+### 新增
+
+- **接口测试执行插件**：新增默认关闭的 `apiTesting` 插件与 `/api-testing/` 页面，场景 JSON 可校验后提交到本地队列，实时查看请求、HTTP 状态、耗时、断言结果与响应证据。
+- **原生 HTTP 场景引擎**：支持 GET / POST / PUT / PATCH / DELETE / HEAD / OPTIONS、query / headers / JSON 或文本 body、顺序请求、变量 `{{name}}`、环境引用 `{{env:NAME}}`、响应提取与后续请求引用。
+- **确定性断言**：支持 status / header / json / text / responseTime，以及 equals、not_equals、contains、matches、exists、truthy/falsy、数值比较、in 和 length_equals；每个请求至少一条断言，模型解释不能替代规则判定。
+- **脱敏运行记录**：敏感请求头 / query / body 字段和变量强制使用环境引用或敏感响应提取变量，拒绝直接写明文；运行快照、请求头、URL 敏感查询参数、JSON 敏感字段、Set-Cookie、Authorization 和环境变量值均不落盘；响应正文读取上限 2MB，证据正文裁剪为 64KB。
+- **统一队列与 MCP**：新增 `api_run` 队列任务，仍映射为统一 `queue_task` Job；新增 `lantern_api_run_preview / submit / list / get / cancel`，并支持 `lantern_job_submit(queueKind="api_run")`、任务事件、取消和 Run Bundle evidence 引用。
+
+### 优化
+
+- **目标安全边界**：baseURL、绝对请求 URL 和重定向目标必须属于显式允许的 origin；重定向逐跳校验，跨 origin 时移除 Authorization，默认不跟随未授权跳转。
+- **独立运行持久化**：API 场景和运行结果保存在当前空间 `.lantern/local/api-runner/runs/`，队列中断、取消、断言失败和安全阻断分别记录，不把请求发出或 2xx 响应直接等同于通过。
+- **插件入口与能力发现**：插件仓库、动态导航和 MCP 能力清单加入接口测试执行；`lantern_capabilities` 报告 `features.apiTesting=true` 与版本化 `contracts.api`。
+
 ## [0.2.42] - 2026-12-20
 
 为 Lantern 增加原生 Ollama 本地模型能力：本机服务无需 API Key，即可发现模型、检查版本与健康状态并执行最小连接测试，同时通过 MCP 向 Codex 等客户端提供脱敏后的模型能力摘要。
