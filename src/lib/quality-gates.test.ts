@@ -104,6 +104,8 @@ describe('质量门禁契约', () => {
       'case_execution_plan',
       'automation_batch',
       'case_execution_run',
+      'platform_run',
+      'platform_batch',
       'manual_check',
     ]);
     assert.equal(contract.security.deterministicOnly, true);

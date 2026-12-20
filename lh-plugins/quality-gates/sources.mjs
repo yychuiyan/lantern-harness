@@ -5,6 +5,7 @@ import { getPerfRun } from '../performance-testing/service.mjs';
 import { getBatch } from '../case-automation/service.mjs';
 import { getExecutionPlan } from '../case-execution/plans.mjs';
 import { getRun } from '../case-execution/service.mjs';
+import { getPlatformRun, getPlatformBatch } from '../uiauto-explorer/platform-runs.mjs';
 
 function clean(value, max = 500) {
   return String(value ?? '')
@@ -105,6 +106,43 @@ export function mapPerfRunQualityItem(item, run) {
     evidenceSummary: metrics
       ? `完成 ${Number(metrics.completedRequests) || 0} 次，成功率 ${((Number(metrics.successRate) || 0) * 100).toFixed(2)}%，P95 ${Number(metrics.p95LatencyMs) || 0}ms，未通过阈值 ${failedThresholds} 条`
       : '尚无性能指标',
+  });
+}
+
+export function mapPlatformRunQualityItem(item, run) {
+  const mapped =
+    run.status === 'pending_confirmation'
+      ? { state: 'pending', reason: '运行完成但缺少业务断言，等待确认' }
+      : mapRunStatus(run.status);
+  return result(item, {
+    ...mapped,
+    sourceStatus: run.status,
+    observedAt: run.finishedAt || run.startedAt || run.createdAt,
+    evidenceCount: Array.isArray(run.evidence) ? run.evidence.length : 0,
+    evidenceSummary: `原生平台运行 ${run.status}，证据 ${run.evidence?.length || 0} 项`,
+  });
+}
+
+export function mapPlatformBatchQualityItem(item, batch) {
+  const items = Array.isArray(batch.items) ? batch.items : [];
+  const statuses = items.map((entry) => entry.status);
+  let mapped;
+  if (statuses.some((status) => status === 'failed')) mapped = { state: 'failed' };
+  else if (statuses.some((status) => ['blocked', 'cancelled', 'interrupted'].includes(status)))
+    mapped = { state: 'blocked', reason: '批次包含阻断、取消或中断的运行' };
+  else if (!items.length || statuses.some((status) => status !== 'passed'))
+    mapped = { state: 'pending', reason: '批次尚未全部通过业务断言' };
+  else mapped = { state: 'passed' };
+  return result(item, {
+    ...mapped,
+    sourceStatus: `${batch.status}:${statuses.join(',')}`,
+    observedAt:
+      items
+        .map((entry) => entry.finishedAt || '')
+        .sort()
+        .at(-1) || batch.createdAt,
+    evidenceCount: items.reduce((sum, entry) => sum + (Number(entry.evidenceCount) || 0), 0),
+    evidenceSummary: `平台运行 ${statuses.filter((status) => status === 'passed').length}/${items.length} 通过`,
   });
 }
 
@@ -215,6 +253,10 @@ export function loadQualitySourceItem(root, item) {
     if (item.source === 'perf_run') {
       return mapPerfRunQualityItem(item, getPerfRun(root, item.refId));
     }
+    if (item.source === 'platform_run')
+      return mapPlatformRunQualityItem(item, getPlatformRun(root, item.refId));
+    if (item.source === 'platform_batch')
+      return mapPlatformBatchQualityItem(item, getPlatformBatch(root, item.refId));
     if (item.source === 'case_execution_plan') {
       return mapCaseExecutionPlanQualityItem(item, getExecutionPlan(root, item.refId));
     }

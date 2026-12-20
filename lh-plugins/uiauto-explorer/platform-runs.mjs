@@ -16,12 +16,20 @@ export const PLATFORM_RUN_STATES = Object.freeze([
   'running',
   'cancelling',
   'passed',
+  'pending_confirmation',
   'failed',
   'blocked',
   'cancelled',
   'interrupted',
 ]);
-const TERMINAL = new Set(['passed', 'failed', 'blocked', 'cancelled', 'interrupted']);
+const TERMINAL = new Set([
+  'passed',
+  'pending_confirmation',
+  'failed',
+  'blocked',
+  'cancelled',
+  'interrupted',
+]);
 const SAFE_ID = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,159}$/;
 const SENSITIVE_KEY =
   /(?:password|passwd|pwd|token|api[-_]?key|secret|authorization|cookie|credential|private[-_]?key)/i;
@@ -217,8 +225,13 @@ function normalizePlan(input) {
     if (ids.has(id)) fail(`步骤 ID 重复：${id}`);
     ids.add(id);
     const type = clean(raw?.type, 40);
-    if (!['snapshot', 'screenshot', 'action'].includes(type)) {
+    if (!['snapshot', 'screenshot', 'action', 'assert_text'].includes(type)) {
       fail(`不支持的平台步骤类型：${type}`);
+    }
+    if (type === 'assert_text') {
+      const expected = clean(raw?.expected, 500);
+      if (!expected) fail(`步骤 ${id} 缺少断言文本 expected`);
+      return { id, type, title: clean(raw?.title, 200), expected, status: 'pending' };
     }
     if (type !== 'action') {
       return { id, type, title: clean(raw?.title, 200), status: 'pending' };
@@ -269,6 +282,9 @@ function normalizePlan(input) {
 function normalizeDraft(input = {}) {
   const target = normalizeTarget(input.target || input);
   const plan = normalizePlan(input.plan || input.steps);
+  const lastAssertion = plan.findLastIndex((step) => step.type === 'assert_text');
+  const lastAction = plan.findLastIndex((step) => step.type === 'action');
+  if (lastAssertion >= 0 && lastAction > lastAssertion) fail('最后一个动作之后必须有业务断言');
   const caseKey = input.caseKey
     ? clean(input.caseKey, 160)
     : `${target.implementation}-${crypto.randomUUID().slice(0, 8)}`;
@@ -399,6 +415,12 @@ export function publicPlatformRun(run) {
 
 function reconcile(root, input) {
   const run = structuredClone(input);
+  // 历史版本只验证动作是否执行，不能当作业务断言通过。
+  if (run.status === 'passed' && !run.plan?.some((step) => step.type === 'assert_text')) {
+    run.status = 'pending_confirmation';
+    run.error = '历史运行缺少业务断言，需重新验证';
+    return run;
+  }
   if (!run.queueTaskId || TERMINAL.has(run.status)) return run;
   const task = getQueueTask(root, run.queueTaskId);
   if (!task) return run;
@@ -747,13 +769,41 @@ export async function runQueuedPlatformRun(root, task, context = {}, options = {
         step.type,
         `执行步骤 ${index + 1}/${run.plan.length}`,
       );
-      if (step.type === 'snapshot') {
+      if (step.type === 'snapshot' || step.type === 'assert_text') {
         const snapshot = await adapter.snapshot();
         const item = snapshotEvidence(root, run, step, index, snapshot);
         run.evidence.push(item);
         entry.evidenceId = item.id;
         entry.evidenceKind = item.platformEvidenceKind;
         entry.bytes = item.bytes;
+        if (step.type === 'assert_text') {
+          if (snapshot?.truncated) {
+            fail('平台快照已截断，无法可靠判定断言', 409, 'PLATFORM_ASSERT_BLOCKED');
+          }
+          const text =
+            snapshot?.kind === 'ui-hierarchy'
+              ? [
+                  ...String(snapshot.content || '').matchAll(
+                    /(?:^|\s)(?:text|label|content-desc|name|value)="([^"]*)"/g,
+                  ),
+                ]
+                  .map((match) =>
+                    match[1]
+                      .replaceAll('&quot;', '"')
+                      .replaceAll('&apos;', "'")
+                      .replaceAll('&lt;', '<')
+                      .replaceAll('&gt;', '>')
+                      .replaceAll('&amp;', '&'),
+                  )
+                  .join('\n')
+              : Array.isArray(snapshot?.nodes)
+                ? snapshot.nodes.map((node) => String(node.text || '')).join('\n')
+                : '';
+          if (!text.includes(step.expected)) {
+            fail('平台页面未包含预期文本', 409, 'PLATFORM_ASSERT_FAILED');
+          }
+          entry.result = { assertion: 'text_contains', passed: true };
+        }
       } else if (step.type === 'screenshot') {
         const screenshot = await adapter.screenshot();
         const item = screenshotEvidence(root, run, step, index, screenshot);
@@ -768,6 +818,7 @@ export async function runQueuedPlatformRun(root, task, context = {}, options = {
           input.text = String(resolveOracleCredential(root, step.textRef));
         }
         const result = await adapter.action({ ...input, action: step.action });
+        if (result?.ok === false) fail('平台动作返回失败', 409, 'PLATFORM_ACTION_FAILED');
         entry.result = cloneJson({
           action: result?.action || step.action,
           ok: result?.ok !== false,
@@ -783,7 +834,12 @@ export async function runQueuedPlatformRun(root, task, context = {}, options = {
     }
     await closeRunAdapter(run, adapter);
     adapter = null;
-    run.status = run.cleanup?.closed === false ? 'blocked' : 'passed';
+    run.status =
+      run.cleanup?.closed === false
+        ? 'blocked'
+        : run.plan.some((step) => step.type === 'assert_text')
+          ? 'passed'
+          : 'pending_confirmation';
     run.failureCategory = run.status === 'blocked' ? 'environment' : '';
     run.error = run.status === 'blocked' ? '平台会话清理失败' : '';
     run.progress = 100;
@@ -796,7 +852,7 @@ export async function runQueuedPlatformRun(root, task, context = {}, options = {
       run,
       100,
       'completed',
-      `平台运行${run.status === 'passed' ? '通过' : '被阻断'}`,
+      `平台运行${run.status === 'passed' ? '通过' : run.status === 'pending_confirmation' ? '完成，待确认' : '被阻断'}`,
     );
     return {
       state: run.status === 'blocked' ? 'blocked' : 'succeeded',
@@ -911,6 +967,7 @@ function batchSummary(items = []) {
     blocked: count('blocked'),
     cancelled: count('cancelled'),
     interrupted: count('interrupted'),
+    pendingConfirmation: count('pending_confirmation'),
     running: count('running') + count('cancelling'),
     queued: count('queued'),
   };
@@ -1144,9 +1201,9 @@ export function loadPlatformExecutionRecords(root, options = {}) {
       generation: 0,
       runKind: run.runKind || 'standard',
       runId: run.id,
-      status: run.status === 'passed' ? 'passed' : 'failed',
-      outcome: run.status === 'passed' ? 'passed' : 'failed',
-      failureCategory: run.failureCategory || (run.status === 'passed' ? '' : 'unknown'),
+      status: run.status,
+      outcome: run.status,
+      failureCategory: run.failureCategory || (run.status === 'failed' ? 'unknown' : ''),
       startedAt: run.startedAt || run.createdAt,
       finishedAt: run.finishedAt || run.updatedAt,
       durationMs: Number(run.durationMs) || 0,

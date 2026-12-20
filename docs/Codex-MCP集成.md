@@ -267,7 +267,7 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 
 ## 质量门禁
 
-先开启「质量门禁」插件。该能力适用于个人使用，模式为 `personal-single-user`，`teamMode=false`，不创建团队成员、角色权限、多人审批或组织视图。`lantern_quality_plan_preview` 只校验计划；`lantern_quality_plan_create` 使用幂等键保存，`update` 必须匹配 `expectedRevision`。计划项可引用当前空间真实的 `api_run / perf_run / case_execution_plan / automation_batch / case_execution_run`，或用 `manual_check` 加入发布说明、风险和回滚核对。
+先开启「质量门禁」插件。该能力适用于个人使用，模式为 `personal-single-user`，`teamMode=false`，不创建团队成员、角色权限、多人审批或组织视图。`lantern_quality_plan_preview` 只校验计划；`lantern_quality_plan_create` 使用幂等键保存，`update` 必须匹配 `expectedRevision`。计划项可引用当前空间真实的 `api_run / perf_run / case_execution_plan / automation_batch / case_execution_run / platform_run / platform_batch`，或用 `manual_check` 加入发布说明、风险和回滚核对。
 
 门禁由 `minimumPassRate / maxFailed / maxBlocked / maxPending / maxSkipped / requireEvidence` 确定性计算。阻塞和缺失合并计入阻塞上限；模型已经产出结果但单条执行仍处于 `awaiting_confirmation` 时只算 pending，不能直接通过。`lantern_quality_manual_check` 更新手工核对并增加 revision；失败或阻塞必须填写说明。`lantern_quality_evaluate` 重新读取真实源、保存归档快照并返回 `passed / failed / blocked / pending` 与 `go / no_go / hold`。
 
@@ -851,3 +851,5 @@ Codex 可依次完成需求导入与分析、需求结构拆解、用户故事�
 自动化闭环可创建或挂载 UI 项目，评估功能用例、生成 UI Plan 和脚本、草稿验证、写入 iteration、正式运行并读取报告。当前完整出码链路为 Playwright + TypeScript；API / App 执行需要对应项目、运行环境与工具，不能仅凭存在用例文件认定已经完成测试。性能执行本轮不纳入。
 
 用例执行统计与通用测试统计各自维护数据：前者先预览再同步实际执行数量，后者按用户指定维度记录工作量。数量汇总不能代替需求覆盖率、执行通过率或验收结论。执行中发现平台能力缺口，可按明确需求补充功能，并在修复后回到原用例复测；外部业务系统的问题按缺陷处理。
+
+原生平台计划可在最后一个动作之后使用 `{"type":"assert_text","expected":"订单完成"}` 验证层级文本。截断快照阻断判定；无断言的新旧运行显示 `pending_confirmation`，质量门禁计为待确认。取消、中断和阻塞不计入 Flaky 失败。

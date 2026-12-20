@@ -66,6 +66,11 @@ const SOURCE_META: Record<string, { label: string; className: string }> = {
     label: '单条执行',
     className: 'border-cyan-200 bg-cyan-50 text-cyan-700',
   },
+  platform_run: { label: '原生平台运行', className: 'border-sky-200 bg-sky-50 text-sky-700' },
+  platform_batch: {
+    label: '原生平台批次',
+    className: 'border-violet-200 bg-violet-50 text-violet-700',
+  },
   manual_check: { label: '手工核对', className: 'border-stone-200 bg-stone-100 text-stone-600' },
 };
 
@@ -1011,8 +1016,9 @@ export default function QualityGatesBoard() {
               <p>
                 <strong className="font-medium text-stone-700">真实结果源：</strong>
                 <code>api_run</code> / <code>perf_run</code> / <code>case_execution_plan</code> /{' '}
-                <code>automation_batch</code> / <code>case_execution_run</code> 使用本机真实记录
-                ID；<code>manual_check</code> 用于发布说明、风险确认等手工核对。
+                <code>automation_batch</code> / <code>case_execution_run</code> /{' '}
+                <code>platform_run</code> / <code>platform_batch</code> 使用本机真实记录 ID；
+                <code>manual_check</code> 用于发布说明、风险确认等手工核对。
               </p>
               <p>
                 <strong className="font-medium text-stone-700">确定性口径：</strong>

@@ -8,6 +8,8 @@ export const QUALITY_SOURCE_TYPES = Object.freeze([
   'case_execution_plan',
   'automation_batch',
   'case_execution_run',
+  'platform_run',
+  'platform_batch',
   'manual_check',
 ]);
 
@@ -44,6 +46,8 @@ export const QUALITY_SOURCE_LABELS = Object.freeze({
   case_execution_plan: '用例执行计划',
   automation_batch: '自动化批次',
   case_execution_run: '单条用例执行',
+  platform_run: '原生平台运行',
+  platform_batch: '原生平台批次',
   manual_check: '手工核对',
 });
 

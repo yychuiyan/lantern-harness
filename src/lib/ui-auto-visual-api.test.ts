@@ -257,6 +257,7 @@ describe('视觉观察与截图差异 API', () => {
       body: JSON.stringify({
         projectId: createdProject.data.project.id,
         title: '订单卡片视觉回归',
+        headed: false,
         target: 'ts',
         baseURL: targetBase,
         source: '验证固定区域视觉变化',
@@ -432,6 +433,7 @@ describe('视觉观察与截图差异 API', () => {
         body: JSON.stringify({
           projectId: createdProject.data.project.id,
           title: '页面无障碍审计',
+          headed: false,
           target: 'ts',
           baseURL: targetBase,
           source: '扫描 WCAG 与键盘焦点',
@@ -603,6 +605,7 @@ describe('视觉观察与截图差异 API', () => {
         body: JSON.stringify({
           projectId: createdProject.data.project.id,
           title: '视觉锚点辅助定位',
+          headed: false,
           target: 'ts',
           baseURL: targetBase,
           source: '元素名称变化后通过视觉锚点重新绑定语义定位器',
@@ -769,6 +772,7 @@ describe('视觉观察与截图差异 API', () => {
         body: JSON.stringify({
           projectId: createdProject.data.project.id,
           title: 'Canvas 图表证据',
+          headed: false,
           target: 'ts',
           baseURL: targetBase,
           source: '保存图表对象并判断空白和外观变化',

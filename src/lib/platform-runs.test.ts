@@ -71,6 +71,7 @@ function appiumPlan() {
       action: 'tap',
       locator: { strategy: 'accessibility id', value: 'submit' },
     },
+    { id: 'verify', type: 'assert_text', expected: '订单提交' },
   ];
 }
 
@@ -187,7 +188,7 @@ describe('原生平台持久运行、统一 Job 与稳定性治理', () => {
       finished.steps.every((step: { status: string }) => step.status === 'passed'),
       true,
     );
-    assert.equal(finished.evidence.length, 2);
+    assert.equal(finished.evidence.length, 3);
     assert.equal(finished.evidence[0].platformEvidenceKind, 'ui-hierarchy');
     assert.equal(finished.evidence[1].kind, 'screenshot');
     const snapshot = readPlatformRunEvidence(root, finished.id, finished.evidence[0].id);
@@ -227,7 +228,7 @@ describe('原生平台持久运行、统一 Job 与稳定性治理', () => {
         {
           caseKey: 'stable-case',
           title: '稳定原生用例',
-          plan: [{ id: 'snapshot', type: 'snapshot' }],
+          plan: [{ id: 'verify', type: 'assert_text', expected: '订单提交' }],
         },
         {
           caseKey: 'flaky-case',
@@ -240,6 +241,7 @@ describe('原生平台持久运行、统一 Job 与稳定性治理', () => {
               action: 'tap',
               locator: { strategy: 'accessibility id', value: 'submit' },
             },
+            { id: 'verify', type: 'assert_text', expected: '订单提交' },
           ],
         },
       ],
@@ -268,6 +270,7 @@ describe('原生平台持久运行、统一 Job 与稳定性治理', () => {
           action: 'tap',
           locator: { strategy: 'accessibility id', value: 'submit' },
         },
+        { id: 'verify', type: 'assert_text', expected: '订单提交' },
       ],
       caseKey: 'flaky-case',
       title: '波动原生用例',

@@ -2384,7 +2384,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '创建质量门禁计划',
       description:
-        '保存质量门禁测试计划，质量项引用当前空间的接口、性能、用例计划、自动化批次、单条执行记录或手工核对。使用幂等键避免重复创建。',
+        '保存质量门禁测试计划，质量项引用当前空间的接口、性能、用例计划、自动化批次、单条执行、原生平台运行 / 批次记录或手工核对。使用幂等键避免重复创建。',
       inputSchema: {
         plan: z.record(z.string(), z.unknown()),
         idempotencyKey: z.string().min(1).max(120),
@@ -7347,7 +7347,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '预览原生平台持久运行',
       description:
-        '校验 Appium 或小程序的长期运行计划，返回脱敏目标、用例 ID 和互斥资源键；不会探测运行时或执行动作。明文输入文本必须改为 textRef 环境引用。',
+        '校验 Appium 或小程序的长期运行计划，返回脱敏目标、用例 ID 和互斥资源键；不会探测运行时或执行动作。最后一个动作后可使用 assert_text 的 expected 验证层级文本，无断言为待确认。明文输入文本必须改为 textRef 环境引用。',
       inputSchema: platformRunShape,
       annotations: { readOnlyHint: true },
     },

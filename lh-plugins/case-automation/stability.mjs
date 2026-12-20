@@ -236,7 +236,7 @@ export function computeFlakyMetrics(records = [], options = {}) {
   const failed = window.filter((record) => record.outcome === 'failed').length;
   const skipped = window.filter((record) => record.outcome === 'skipped').length;
   const executed = passed + failed;
-  const effective = window.filter((record) => record.outcome !== 'skipped');
+  const effective = window.filter((record) => ['passed', 'failed'].includes(record.outcome));
   let transitions = 0;
   for (let index = 1; index < effective.length; index += 1) {
     if (effective[index - 1].outcome !== effective[index].outcome) transitions += 1;
@@ -472,9 +472,14 @@ function reviewAttemptView(root, task, rawAttempt) {
         error: '平台复核运行不存在',
       };
     }
-    const terminal = ['passed', 'failed', 'blocked', 'cancelled', 'interrupted'].includes(
-      run.status,
-    );
+    const terminal = [
+      'passed',
+      'failed',
+      'blocked',
+      'cancelled',
+      'interrupted',
+      'pending_confirmation',
+    ].includes(run.status);
     return {
       ...rawAttempt,
       status: terminal
@@ -485,9 +490,9 @@ function reviewAttemptView(root, task, rawAttempt) {
       outcome: terminal
         ? run.status === 'passed'
           ? 'passed'
-          : run.status === 'cancelled'
-            ? 'incomplete'
-            : 'failed'
+          : run.status === 'failed'
+            ? 'failed'
+            : 'incomplete'
         : '',
       runId: run.id,
       platformRunId: run.id,

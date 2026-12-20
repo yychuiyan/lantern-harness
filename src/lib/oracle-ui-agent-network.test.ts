@@ -104,6 +104,7 @@ describe('UI Agent 网络模拟设置', () => {
       body: JSON.stringify({
         projectId: createdProject.data.project.id,
         title: '订单网络模拟',
+        headed: false,
         target: 'ts',
         baseURL: targetBase,
         source: '打开订单页并读取状态',
