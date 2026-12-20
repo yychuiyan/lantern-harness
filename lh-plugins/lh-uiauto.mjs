@@ -194,6 +194,14 @@ import {
   readVisualAnchorImageData,
   saveVisualAnchor,
 } from './uiauto-explorer/visual-anchor.mjs';
+import {
+  compareVisualObjectEvidence,
+  getVisualObject,
+  listVisualObjects,
+  pruneVisualObjects,
+  readVisualObjectImageData,
+  saveVisualObject,
+} from './uiauto-explorer/visual-object.mjs';
 
 function normalizeNetworkRules(value) {
   try {
@@ -4894,6 +4902,14 @@ export function lhUiautoPlugin() {
                 }
               : null;
 
+          const visualObjectView = (object) =>
+            object
+              ? {
+                  ...object,
+                  imageUrl: `${PREFIX}/visual/objects/${encodeURIComponent(object.id)}/image`,
+                }
+              : null;
+
           const visualComparisonView = (comparison) => ({
             ...comparison,
             images: {
@@ -5130,6 +5146,86 @@ export function lhUiautoPlugin() {
                 ...resolution,
                 coordinateActionAllowed: false,
               },
+            };
+          };
+
+          const captureVisualObject = async (body = {}) => {
+            const sessionId = text(body.sessionId, 64);
+            if (!sessionId) {
+              throw Object.assign(new Error('缺少 sessionId'), {
+                statusCode: 400,
+                code: 'VISUAL_OBJECT_SESSION_REQUIRED',
+              });
+            }
+            let record = readGeneratedSession(agentBaseDir, sessionId);
+            if (!record) {
+              throw Object.assign(new Error('生成会话不存在'), {
+                statusCode: 404,
+                code: 'VISUAL_OBJECT_SESSION_NOT_FOUND',
+              });
+            }
+            if (!hasExplorer(sessionId)) {
+              throw Object.assign(new Error('视觉对象采集需要已打开的探索页面'), {
+                statusCode: 409,
+                code: 'VISUAL_OBJECT_BROWSER_NOT_OPEN',
+              });
+            }
+            if (!record.runId) {
+              record = saveGeneratedSession(agentBaseDir, {
+                id: sessionId,
+                runId: newExplorationRunId(),
+              });
+            }
+            const result = await callExplorer(
+              sessionId,
+              'visualObjectCapture',
+              {
+                ref: text(body.ref, 160),
+                kindHint: text(body.kindHint, 40),
+                frameRef: text(body.frameRef, 80),
+              },
+              60_000,
+            );
+            const shots = sessionShotsDir(agentBaseDir, sessionId);
+            const source = path.resolve(shots, result.file);
+            if (!isPathInside(shots, source)) {
+              throw Object.assign(new Error('视觉对象截图路径不合法'), {
+                statusCode: 400,
+                code: 'VISUAL_OBJECT_SOURCE_INVALID',
+              });
+            }
+            const saved = await saveVisualObject(agentBaseDir, source, {
+              sessionId,
+              runId: record.runId,
+              stepId: text(body.stepId, 80),
+              key: text(body.key, 160),
+              url: result.url,
+              title: result.title,
+              viewport: result.viewport,
+              region: result.region,
+              frameId: result.frameId,
+              pageId: result.pageId,
+              kindHint: result.kindHint,
+              tag: result.tag,
+              role: result.role,
+              name: result.name,
+              testId: result.testId,
+              hintText: result.hintText,
+              containsCanvas: result.containsCanvas,
+              containsSvg: result.containsSvg,
+              containsImg: result.containsImg,
+              ancestorHint: result.ancestorHint,
+            });
+            return {
+              ...saved,
+              object: visualObjectView(saved.object),
+              source: {
+                file: result.file,
+                url: `${PREFIX}/agent/shot/${encodeURIComponent(sessionId)}/${encodeURIComponent(
+                  result.file,
+                )}`,
+              },
+              coordinateActionAllowed: false,
             };
           };
 
@@ -5698,6 +5794,11 @@ export function lhUiautoPlugin() {
             return sendVisual(res, () => resolveVisualAnchor(body));
           }
 
+          if (method === 'POST' && tail === '/agent/visual/object/capture') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, () => captureVisualObject(body));
+          }
+
           if (method === 'GET' && tail === '/visual/observations') {
             return sendVisual(res, async () => {
               const result = listVisualObservations(agentBaseDir, {
@@ -5734,6 +5835,22 @@ export function lhUiautoPlugin() {
               return {
                 ...result,
                 anchors: result.anchors.map(visualAnchorView),
+              };
+            });
+          }
+
+          if (method === 'GET' && tail === '/visual/objects') {
+            return sendVisual(res, async () => {
+              const result = listVisualObjects(agentBaseDir, {
+                key: parsed.searchParams.get('key') || '',
+                sessionId: parsed.searchParams.get('sessionId') || '',
+                kind: parsed.searchParams.get('kind') || '',
+                limit: parsed.searchParams.get('limit') || '',
+                offset: parsed.searchParams.get('offset') || '',
+              });
+              return {
+                ...result,
+                objects: result.objects.map(visualObjectView),
               };
             });
           }
@@ -5848,6 +5965,42 @@ export function lhUiautoPlugin() {
             }));
           }
 
+          if (method === 'GET' && tail.startsWith('/visual/objects/')) {
+            if (tail.endsWith('/image')) {
+              const id = decodeURIComponent(
+                tail.slice('/visual/objects/'.length, -'/image'.length),
+              );
+              try {
+                const image = readVisualObjectImageData(agentBaseDir, { objectId: id });
+                res.statusCode = 200;
+                res.setHeader('Content-Type', image.mediaType);
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(image.data);
+                return;
+              } catch (error) {
+                return sendVisualError(res, error);
+              }
+            }
+            const id = decodeURIComponent(tail.slice('/visual/objects/'.length));
+            return sendVisual(res, async () => ({
+              object: visualObjectView(getVisualObject(agentBaseDir, id)),
+            }));
+          }
+
+          if (method === 'POST' && tail === '/visual/objects/compare') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, async () => {
+              const result = compareVisualObjectEvidence(agentBaseDir, body);
+              return {
+                comparison: {
+                  ...result,
+                  baseline: visualObjectView(result.baseline),
+                  candidate: visualObjectView(result.candidate),
+                },
+              };
+            });
+          }
+
           if (method === 'POST' && tail === '/visual/image') {
             const body = JSON.parse((await readBodyLimited(req)) || '{}');
             return sendVisual(res, async () => {
@@ -5856,14 +6009,19 @@ export function lhUiautoPlugin() {
                   ? readVisualAnchorImageData(agentBaseDir, body, {
                       forModel: body.forModel === true,
                     })
-                  : readVisualImageData(agentBaseDir, body, {
-                      forModel: body.forModel === true,
-                    });
+                  : body.kind === 'object'
+                    ? readVisualObjectImageData(agentBaseDir, body, {
+                        forModel: body.forModel === true,
+                      })
+                    : readVisualImageData(agentBaseDir, body, {
+                        forModel: body.forModel === true,
+                      });
               return {
                 kind: image.kind,
                 comparisonId: image.comparisonId,
                 observationId: image.observationId,
                 anchorId: image.anchorId,
+                objectId: image.objectId,
                 mediaType: image.mediaType,
                 bytes: image.bytes,
                 sha256: image.sha256,
@@ -5877,6 +6035,11 @@ export function lhUiautoPlugin() {
           if (method === 'POST' && tail === '/visual/anchors/prune') {
             const body = JSON.parse((await readBodyLimited(req)) || '{}');
             return sendVisual(res, async () => pruneVisualAnchors(agentBaseDir, body));
+          }
+
+          if (method === 'POST' && tail === '/visual/objects/prune') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, async () => pruneVisualObjects(agentBaseDir, body));
           }
 
           if (method === 'POST' && tail === '/visual/prune') {

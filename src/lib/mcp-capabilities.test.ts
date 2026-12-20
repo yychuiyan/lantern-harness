@@ -70,6 +70,7 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.features.selfHealGovernance, true);
     assert.equal(manifest.features.visualDiff, true);
     assert.equal(manifest.features.visualAnchors, true);
+    assert.equal(manifest.features.visualObjects, true);
     assert.equal(manifest.features.accessibilityAudit, true);
     assert.equal(manifest.features.browserMatrix, true);
     assert.equal(manifest.contracts.automation.version, 1);
@@ -81,6 +82,9 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.contracts.visual.anchor.version, 1);
     assert.equal(manifest.contracts.visual.anchor.signatureVersion, 1);
     assert.ok(manifest.contracts.visual.anchor.scopes.includes('region'));
+    assert.equal(manifest.contracts.visual.object.version, 1);
+    assert.ok(manifest.contracts.visual.object.kinds.includes('chart'));
+    assert.equal(manifest.contracts.visual.object.evidenceOnly, true);
     assert.equal(manifest.contracts.accessibility.version, 1);
     assert.ok(manifest.contracts.accessibility.tags.includes('wcag22aa'));
     assert.ok(manifest.contracts.accessibility.keyboardChecks.includes('focus-indicator-missing'));

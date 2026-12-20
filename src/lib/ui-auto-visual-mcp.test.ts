@@ -24,6 +24,7 @@ test('MCP 暴露视觉观察、锚点、基线、比较与按需读图工具', a
           kind: body.kind,
           comparisonId: body.comparisonId,
           anchorId: body.anchorId,
+          objectId: body.objectId,
           mediaType: 'image/png',
           bytes: 5,
           sha256: 'a'.repeat(64),
@@ -69,6 +70,10 @@ test('MCP 暴露视觉观察、锚点、基线、比较与按需读图工具', a
       'lantern_uiauto_visual_anchor_resolve',
       'lantern_uiauto_visual_anchors',
       'lantern_uiauto_visual_anchor_prune',
+      'lantern_uiauto_visual_object_capture',
+      'lantern_uiauto_visual_object_compare',
+      'lantern_uiauto_visual_objects',
+      'lantern_uiauto_visual_object_prune',
       'lantern_uiauto_visual_baselines',
       'lantern_uiauto_visual_baseline_get',
       'lantern_uiauto_visual_baseline_set',
@@ -93,6 +98,10 @@ test('MCP 暴露视觉观察、锚点、基线、比较与按需读图工具', a
     assert.ok(
       (imageTool?.inputSchema as { properties?: Record<string, any> }).properties?.anchorId,
       '视觉图片工具必须支持锚点图片',
+    );
+    assert.ok(
+      (imageTool?.inputSchema as { properties?: Record<string, any> }).properties?.objectId,
+      '视觉图片工具必须支持对象图片',
     );
 
     await call('lantern_uiauto_visual_capture', {
@@ -124,6 +133,28 @@ test('MCP 暴露视觉观察、锚点、基线、比较与按需读图工具', a
     });
     await call('lantern_uiauto_visual_anchors', { anchorId: 'anc_demo' });
     await call('lantern_uiauto_visual_anchor_prune', {
+      retainDays: 30,
+      confirm: true,
+    });
+    await call('lantern_uiauto_visual_object_capture', {
+      sessionId: 'session-1',
+      ref: 'pg1-d1-e7',
+      kindHint: 'chart',
+      key: 'dashboard/sales-chart',
+    });
+    await call('lantern_uiauto_visual_object_compare', {
+      baselineId: 'vobj_a',
+      candidateId: 'vobj_b',
+      threshold: 0.98,
+    });
+    await call('lantern_uiauto_visual_objects', {
+      sessionId: 'session-1',
+      key: 'dashboard/sales-chart',
+      kind: 'chart',
+      limit: 10,
+    });
+    await call('lantern_uiauto_visual_objects', { objectId: 'vobj_a' });
+    await call('lantern_uiauto_visual_object_prune', {
       retainDays: 30,
       confirm: true,
     });
@@ -184,6 +215,21 @@ test('MCP 暴露视觉观察、锚点、基线、比较与按需读图工具', a
       ),
       true,
     );
+    const objectImageResult = await client.callTool({
+      name: 'lantern_uiauto_visual_image',
+      arguments: { objectId: 'vobj_a', kind: 'object' },
+    });
+    assert.notEqual(objectImageResult.isError, true, JSON.stringify(objectImageResult));
+    assert.equal(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_uiauto/visual/image' &&
+          call.body?.kind === 'object' &&
+          call.body?.objectId === 'vobj_a',
+      ),
+      true,
+    );
 
     assert.ok(
       calls.some(
@@ -191,6 +237,45 @@ test('MCP 暴露视觉观察、锚点、基线、比较与按需读图工具', a
           call.method === 'POST' &&
           call.path === '/__tb_uiauto/agent/visual/capture' &&
           call.body?.clip?.width === 220,
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_uiauto/agent/visual/object/capture' &&
+          call.body?.ref === 'pg1-d1-e7' &&
+          call.body?.kindHint === 'chart',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_uiauto/visual/objects/compare' &&
+          call.body?.baselineId === 'vobj_a' &&
+          call.body?.candidateId === 'vobj_b',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.path ===
+            '/__tb_uiauto/visual/objects?sessionId=session-1&key=dashboard%2Fsales-chart&kind=chart&limit=10',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) => call.method === 'GET' && call.path === '/__tb_uiauto/visual/objects/vobj_a',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_uiauto/visual/objects/prune' &&
+          call.body?.confirm === true,
       ),
     );
     assert.ok(

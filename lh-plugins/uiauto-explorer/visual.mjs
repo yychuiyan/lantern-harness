@@ -13,6 +13,7 @@ import sharp from 'sharp';
 
 import { redactObservationText } from './observations.mjs';
 import { visualAnchorContractSummary } from './visual-anchor.mjs';
+import { visualObjectContractSummary } from './visual-object.mjs';
 
 export const VISUAL_CONTRACT_VERSION = 1;
 export const VISUAL_OBSERVATION_VERSION = 1;
@@ -1217,5 +1218,6 @@ export function visualContractSummary() {
     regionKinds: [...VISUAL_REGION_KINDS],
     imageKinds: [...VISUAL_IMAGE_KINDS],
     anchor: visualAnchorContractSummary(),
+    object: visualObjectContractSummary(),
   };
 }

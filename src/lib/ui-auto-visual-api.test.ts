@@ -37,6 +37,36 @@ async function request<T>(
 }
 
 function targetHtml(mode: string) {
+  if (mode.startsWith('object-')) {
+    const color =
+      mode === 'object-red' ? '#dc2626' : mode === 'object-blank' ? 'transparent' : '#2563eb';
+    const draw =
+      mode === 'object-blank'
+        ? "ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, 180, 100);"
+        : `ctx.fillStyle = '#f8fafc'; ctx.fillRect(0, 0, 180, 100);
+           ctx.fillStyle = '${color}';
+           ctx.fillRect(18, 58, 24, 28);
+           ctx.fillRect(56, 38, 24, 48);
+           ctx.fillRect(94, 22, 24, 64);
+           ctx.strokeStyle = '${color}'; ctx.lineWidth = 6;
+           ctx.beginPath(); ctx.moveTo(16, 48); ctx.lineTo(64, 24);
+           ctx.lineTo(104, 36); ctx.lineTo(164, 12); ctx.stroke();`;
+    return `<!doctype html>
+      <html lang="zh-CN">
+        <head><meta charset="utf-8" /><title>视觉对象页面</title></head>
+        <body style="margin:0;background:#fff">
+          <canvas id="sales-chart" role="img" tabindex="0"
+            aria-label="销售趋势图" data-testid="sales-chart"
+            width="180" height="100" style="position:absolute;left:40px;top:80px;width:180px;height:100px"
+            onclick="void 0"></canvas>
+          <script>
+            const canvas = document.getElementById('sales-chart');
+            const ctx = canvas.getContext('2d');
+            ${draw}
+          </script>
+        </body>
+      </html>`;
+  }
   if (mode === 'anchor-a' || mode === 'anchor-b') {
     const name = mode === 'anchor-a' ? '保存订单' : '继续提交';
     return `<!doctype html>
@@ -710,6 +740,182 @@ describe('视觉观察与截图差异 API', () => {
       });
     } finally {
       fs.rmSync(anchorProjectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('用真实 Chromium 捕获 Canvas 视觉对象、识别空白并比较对象变化', async () => {
+    const objectProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lantern-object-project-'));
+    try {
+      fs.writeFileSync(
+        path.join(objectProjectDir, 'package.json'),
+        JSON.stringify({ name: 'object-project', devDependencies: { playwright: '*' } }),
+      );
+      fs.symlinkSync(
+        path.resolve('node_modules'),
+        path.join(objectProjectDir, 'node_modules'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      const createdProject = await request<{ project: { id: string } }>('/projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          dir: objectProjectDir,
+          name: '视觉对象项目',
+          framework: 'playwright',
+        }),
+      });
+      assert.equal(createdProject.status, 200, JSON.stringify(createdProject.data));
+      const prepared = await request<{ session: { id: string } }>('/agent/prepare', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: createdProject.data.project.id,
+          title: 'Canvas 图表证据',
+          target: 'ts',
+          baseURL: targetBase,
+          source: '保存图表对象并判断空白和外观变化',
+          strictRefs: true,
+        }),
+      });
+      assert.equal(prepared.status, 200, JSON.stringify(prepared.data));
+      const sessionId = prepared.data.session.id;
+      const captureCanvas = async (mode: string, key: string) => {
+        const opened = await request<{ snapshot: string }>('/agent/open', {
+          method: 'POST',
+          body: JSON.stringify({ sessionId, url: `/?mode=${mode}`, settle: 50 }),
+        });
+        assert.equal(opened.status, 200, JSON.stringify(opened.data));
+        const ref = /img "销售趋势图"[^\n]*\[ref=([^\]]+)\]/.exec(opened.data.snapshot)?.[1];
+        assert.ok(ref, `快照应包含图表 ref：${opened.data.snapshot}`);
+        const captured = await request<{
+          revision: number;
+          object: {
+            id: string;
+            kind: string;
+            kindSource: string;
+            name: string;
+            imageUrl: string;
+            analysis: {
+              blank: boolean;
+              edgeDensity: number;
+              contentCoverage: number;
+            };
+          };
+          coordinateActionAllowed: boolean;
+        }>('/agent/visual/object/capture', {
+          method: 'POST',
+          body: JSON.stringify({
+            sessionId,
+            ref,
+            key,
+            kindHint: 'chart',
+            stepId: 'p1',
+          }),
+        });
+        assert.equal(captured.status, 200, JSON.stringify(captured.data));
+        return captured.data;
+      };
+
+      const blue = await captureCanvas('object-blue', 'dashboard/chart-blue');
+      assert.equal(blue.revision, 1);
+      assert.equal(blue.object.kind, 'chart');
+      assert.equal(blue.object.kindSource, 'explicit');
+      assert.equal(blue.object.name, '销售趋势图');
+      assert.equal(blue.object.analysis.blank, false);
+      assert.equal(blue.object.analysis.edgeDensity > 0, true);
+      assert.equal(blue.object.analysis.contentCoverage > 0, true);
+      assert.match(blue.object.imageUrl, /\/visual\/objects\/vobj_.*\/image/);
+      assert.equal(blue.coordinateActionAllowed, false);
+
+      const blueAgain = await captureCanvas('object-blue', 'dashboard/chart-blue-2');
+      const red = await captureCanvas('object-red', 'dashboard/chart-red');
+      const blank = await captureCanvas('object-blank', 'dashboard/chart-blank');
+      assert.equal(blank.object.analysis.blank, true);
+      assert.equal(blank.object.analysis.edgeDensity, 0);
+
+      const identical = await request<{
+        comparison: {
+          status: string;
+          exact: boolean;
+          comparable: boolean;
+          metrics: { score: number };
+        };
+      }>('/visual/objects/compare', {
+        method: 'POST',
+        body: JSON.stringify({
+          baselineId: blue.object.id,
+          candidateId: blueAgain.object.id,
+        }),
+      });
+      assert.equal(identical.status, 200, JSON.stringify(identical.data));
+      assert.equal(identical.data.comparison.status, 'identical');
+      assert.equal(identical.data.comparison.exact, true);
+      assert.equal(identical.data.comparison.metrics.score, 1);
+
+      const changed = await request<{
+        comparison: { status: string; exact: boolean; metrics: { colorScore: number } };
+      }>('/visual/objects/compare', {
+        method: 'POST',
+        body: JSON.stringify({
+          baselineId: blue.object.id,
+          candidateId: red.object.id,
+        }),
+      });
+      assert.equal(changed.status, 200, JSON.stringify(changed.data));
+      assert.equal(changed.data.comparison.status, 'changed');
+      assert.equal(changed.data.comparison.exact, false);
+      assert.equal(changed.data.comparison.metrics.colorScore < 1, true);
+
+      const listed = await request<{
+        total: number;
+        objects: Array<{ id: string; kind: string }>;
+      }>('/visual/objects?sessionId=' + sessionId + '&kind=chart');
+      assert.equal(listed.status, 200);
+      assert.equal(listed.data.total, 4);
+      assert.equal(
+        listed.data.objects.every((item) => item.kind === 'chart'),
+        true,
+      );
+      const detail = await request(`/visual/objects/${blue.object.id}`);
+      assert.equal(detail.status, 200);
+      const image = await request<{
+        kind: string;
+        objectId: string;
+        width: number;
+        height: number;
+        data: string;
+      }>('/visual/image', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'object',
+          objectId: blue.object.id,
+          forModel: true,
+        }),
+      });
+      assert.equal(image.status, 200, JSON.stringify(image.data));
+      assert.equal(image.data.kind, 'object');
+      assert.equal(image.data.objectId, blue.object.id);
+      assert.equal(image.data.width, 180);
+      assert.equal(image.data.height, 100);
+      assert.equal(Buffer.from(image.data.data, 'base64').subarray(1, 4).toString(), 'PNG');
+
+      const unconfirmed = await request('/visual/objects/prune', {
+        method: 'POST',
+        body: JSON.stringify({ retainDays: 30 }),
+      });
+      assert.equal(unconfirmed.status, 400);
+      assert.equal(unconfirmed.data.code, 'VISUAL_OBJECT_CONFIRM_REQUIRED');
+      const pruned = await request<{ removed: number }>('/visual/objects/prune', {
+        method: 'POST',
+        body: JSON.stringify({ retainDays: 30, confirm: true }),
+      });
+      assert.equal(pruned.status, 200);
+      assert.equal(pruned.data.removed, 0);
+
+      await request('/agent/close', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId }),
+      });
+    } finally {
+      fs.rmSync(objectProjectDir, { recursive: true, force: true });
     }
   });
 });

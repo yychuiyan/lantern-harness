@@ -4972,6 +4972,118 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_uiauto_visual_object_capture',
+    {
+      title: '捕获视觉对象证据',
+      description:
+        '对已打开探索页面中 canvas / svg / img / video 或包含视觉子节点的 ref 保存裁剪图、类型推断、视口 / 区域、视觉签名及空白 / 内容指标；仅作证据，不返回点击动作或语义定位器。',
+      inputSchema: {
+        sessionId: z.string(),
+        ref: z.string(),
+        kindHint: z.enum(['canvas', 'chart', 'map', 'upload-preview', 'generic']).optional(),
+        key: z.string().min(1).max(160).optional(),
+        stepId: z.string().optional(),
+        frameRef: z.string().optional(),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/visual/object/capture`, {
+          method: 'POST',
+          body: args,
+          timeoutMs: 90_000,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_object_compare',
+    {
+      title: '比较两次视觉对象捕获',
+      description:
+        '比较同一类型视觉对象的两次不可变捕获，返回 exact、尺寸变化、配色 / 结构 / 宽高比分数和 identical / changed / incomparable；不可比类型不会强行给出一致结论。',
+      inputSchema: {
+        baselineId: z.string(),
+        candidateId: z.string(),
+        threshold: z.number().min(0.7).max(1).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/visual/objects/compare`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_objects',
+    {
+      title: '查询视觉对象证据',
+      description:
+        '读取一个视觉对象详情，或按会话 / key / 类型分页列出对象、推断来源、图片哈希、空白 / 内容指标和最新 revision；不返回图片本体。',
+      inputSchema: {
+        objectId: z.string().optional(),
+        sessionId: z.string().optional(),
+        key: z.string().max(160).optional(),
+        kind: z.enum(['canvas', 'chart', 'map', 'upload-preview', 'generic']).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ objectId, sessionId, key, kind, limit, offset }) => {
+      if (objectId) {
+        return toolResult(
+          await apiRequest(
+            apiBase,
+            `${UI_AUTO_API}/visual/objects/${encodeURIComponent(objectId)}`,
+          ),
+        );
+      }
+      const query = new URLSearchParams();
+      if (sessionId) query.set('sessionId', sessionId);
+      if (key) query.set('key', key);
+      if (kind) query.set('kind', kind);
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (offset !== undefined) query.set('offset', String(offset));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${UI_AUTO_API}/visual/objects${query.size ? `?${query.toString()}` : ''}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_object_prune',
+    {
+      title: '清理过期视觉对象证据',
+      description:
+        '按保留天数删除过期视觉对象图片及记录；必须显式确认 confirm=true，不影响视觉观察、基线、锚点或比较。',
+      inputSchema: {
+        retainDays: z.number().int().min(1).max(3650),
+        confirm: z.literal(true),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/visual/objects/prune`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
     'lantern_uiauto_visual_baselines',
     {
       title: '列出视觉基线',
@@ -5149,21 +5261,31 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '按需读取视觉证据图片',
       description:
-        '显式读取某次比较的 baseline / actual / diff、指定 observationId 或视觉锚点图片。服务端复核哈希并限制模型读取为 8MB；读图不会修改基线或执行动作。',
+        '显式读取某次比较的 baseline / actual / diff、指定 observationId、视觉锚点或视觉对象图片。服务端复核哈希并限制模型读取为 8MB；读图不会修改基线或执行动作。',
       inputSchema: {
         comparisonId: z.string().optional(),
         observationId: z.string().optional(),
         anchorId: z.string().optional(),
-        kind: z.enum(['baseline', 'actual', 'diff', 'anchor']).optional(),
+        objectId: z.string().optional(),
+        kind: z.enum(['baseline', 'actual', 'diff', 'anchor', 'object']).optional(),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     protectedTool(async (args) => {
-      if (!args.comparisonId && !args.observationId && !args.anchorId) {
-        throw new BridgeError('读取视觉图片需要 comparisonId、observationId 或 anchorId', 400);
+      if (!args.comparisonId && !args.observationId && !args.anchorId && !args.objectId) {
+        throw new BridgeError(
+          '读取视觉图片需要 comparisonId、observationId、anchorId 或 objectId',
+          400,
+        );
       }
-      if ([args.comparisonId, args.observationId, args.anchorId].filter(Boolean).length > 1) {
-        throw new BridgeError('comparisonId、observationId 与 anchorId 只能提供一个', 400);
+      if (
+        [args.comparisonId, args.observationId, args.anchorId, args.objectId].filter(Boolean)
+          .length > 1
+      ) {
+        throw new BridgeError(
+          'comparisonId、observationId、anchorId 与 objectId 只能提供一个',
+          400,
+        );
       }
       if (args.comparisonId && !['baseline', 'actual', 'diff'].includes(String(args.kind))) {
         throw new BridgeError('按 comparisonId 读图时必须指定 kind', 400);
@@ -5174,9 +5296,19 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
       if (!args.anchorId && args.kind === 'anchor') {
         throw new BridgeError('kind=anchor 时必须提供 anchorId', 400);
       }
+      if (args.objectId && args.kind && args.kind !== 'object') {
+        throw new BridgeError('读取视觉对象图片时 kind 只能是 object', 400);
+      }
+      if (!args.objectId && args.kind === 'object') {
+        throw new BridgeError('kind=object 时必须提供 objectId', 400);
+      }
       const image = await apiRequest(apiBase, `${UI_AUTO_API}/visual/image`, {
         method: 'POST',
-        body: { ...args, kind: args.anchorId ? 'anchor' : args.kind, forModel: true },
+        body: {
+          ...args,
+          kind: args.anchorId ? 'anchor' : args.objectId ? 'object' : args.kind,
+          forModel: true,
+        },
         timeoutMs: 30_000,
       });
       const { data, ...meta } = image;

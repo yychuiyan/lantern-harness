@@ -373,6 +373,76 @@ export interface UiVisualAnchorResolution {
   coordinateActionAllowed: false;
 }
 
+export type UiVisualObjectKind = 'canvas' | 'chart' | 'map' | 'upload-preview' | 'generic';
+
+export interface UiVisualObject {
+  version: number;
+  contractVersion: number;
+  kindRecord: 'visual-object';
+  id: string;
+  createdAt: string;
+  sessionId: string;
+  runId: string;
+  stepId: string;
+  key: string;
+  kind: UiVisualObjectKind;
+  kindSource: 'explicit' | 'inferred' | 'fallback';
+  kindReason: string;
+  tag: string;
+  role: string;
+  name: string;
+  testId: string;
+  url: string;
+  title: string;
+  viewport: { width: number; height: number };
+  region: { x: number; y: number; width: number; height: number };
+  frameId: string;
+  pageId: string;
+  image: {
+    mediaType: 'image/png';
+    width: number;
+    height: number;
+    bytes: number;
+    sha256: string;
+  };
+  signature: {
+    version: number;
+    width: number;
+    height: number;
+    aspectRatio: number;
+  };
+  analysis: {
+    blank: boolean;
+    entropy: number;
+    uniqueColors: number;
+    edgeDensity: number;
+    contentCoverage: number;
+    meanLuma: number;
+    contrast: number;
+  };
+  imageUrl: string;
+}
+
+export interface UiVisualObjectComparison {
+  contractVersion: number;
+  comparedAt: string;
+  threshold: number;
+  baseline: UiVisualObject;
+  candidate: UiVisualObject;
+  status: 'identical' | 'changed' | 'incomparable';
+  comparable: boolean;
+  reason: string;
+  message: string;
+  exact: boolean;
+  dimensionsChanged: boolean;
+  metrics: {
+    score: number;
+    colorScore: number;
+    structureScore: number;
+    aspectScore: number;
+  } | null;
+}
+
 export interface UiAccessibilityRule {
   id: string;
   impact: 'minor' | 'moderate' | 'serious' | 'critical' | null;
@@ -1165,6 +1235,77 @@ export async function pruneVisualAnchors(params: { retainDays: number; confirm: 
   });
 }
 
+export async function captureVisualObject(params: {
+  sessionId: string;
+  ref: string;
+  kindHint?: UiVisualObjectKind;
+  key?: string;
+  stepId?: string;
+  frameRef?: string;
+}): Promise<{
+  revision: number;
+  object: UiVisualObject;
+  source: { file: string; url: string };
+  coordinateActionAllowed: false;
+}> {
+  return request('/agent/visual/object/capture', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listVisualObjects(
+  params: {
+    sessionId?: string;
+    key?: string;
+    kind?: UiVisualObjectKind;
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  revision: number;
+  objects: UiVisualObject[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.sessionId) query.set('sessionId', params.sessionId);
+  if (params.key) query.set('key', params.key);
+  if (params.kind) query.set('kind', params.kind);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/visual/objects${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getVisualObject(objectId: string): Promise<{ object: UiVisualObject }> {
+  return request(`/visual/objects/${encodeURIComponent(objectId)}`);
+}
+
+export async function compareVisualObjects(params: {
+  baselineId: string;
+  candidateId: string;
+  threshold?: number;
+}): Promise<{ comparison: UiVisualObjectComparison }> {
+  return request('/visual/objects/compare', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function pruneVisualObjects(params: { retainDays: number; confirm: true }): Promise<{
+  retainDays: number;
+  cutoff: string;
+  removed: number;
+  revision: number;
+}> {
+  return request('/visual/objects/prune', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
 export async function listVisualBaselines(): Promise<{
   revision: number;
   baselines: UiVisualBaseline[];
@@ -1268,13 +1409,15 @@ export async function readVisualImage(params: {
   comparisonId?: string;
   observationId?: string;
   anchorId?: string;
-  kind?: 'baseline' | 'actual' | 'diff' | 'anchor';
+  objectId?: string;
+  kind?: 'baseline' | 'actual' | 'diff' | 'anchor' | 'object';
   forModel?: boolean;
 }): Promise<{
   kind: string;
   comparisonId?: string;
   observationId?: string;
   anchorId?: string;
+  objectId?: string;
   mediaType: string;
   bytes: number;
   sha256: string;

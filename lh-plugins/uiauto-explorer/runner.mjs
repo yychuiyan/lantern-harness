@@ -41,6 +41,7 @@ import {
   normalizeVisualAnchorMatchOptions,
   visualAnchorSemanticMatches,
 } from './visual-anchor.mjs';
+import { normalizeVisualObjectKindHint } from './visual-object.mjs';
 import { installNavigationGuard, normalizeAllowedOrigins } from './navigation-guard.mjs';
 import { createNetworkSimulationController } from './network-simulation.mjs';
 import { requireRuntimeAction } from './actions.mjs';
@@ -1002,6 +1003,141 @@ const handlers = {
         })
         .catch(() => undefined);
       await collection.dispose().catch(() => undefined);
+    }
+  },
+
+  async visualObjectCapture(args) {
+    await ensurePage();
+    const frame = executionFrame(args.frameRef);
+    if (frame !== page.mainFrame()) {
+      throw new Error('视觉对象当前只支持主文档，不支持 iframe 内对象');
+    }
+    const ref = String(args.ref || '');
+    if (!ref) throw new Error('视觉对象采集缺少 ref');
+    const kindHint = normalizeVisualObjectKindHint(args.kindHint || '');
+    const element = await resolveRef(ref, frame);
+    try {
+      const info = await describeElement(frame, element);
+      const context = await element.evaluate((node) => {
+        const ancestors = [];
+        let parent = node.parentElement;
+        for (let depth = 0; parent && depth < 4; depth += 1) {
+          ancestors.push(
+            [
+              parent.id,
+              parent.getAttribute('class') || '',
+              parent.getAttribute('data-testid') || '',
+              parent.getAttribute('aria-label') || '',
+            ]
+              .filter(Boolean)
+              .join(' '),
+          );
+          parent = parent.parentElement;
+        }
+        return {
+          containsCanvas: Boolean(node.querySelector('canvas')),
+          containsSvg: Boolean(node.querySelector('svg')),
+          containsImg: Boolean(node.querySelector('img')),
+          containsVideo: Boolean(node.querySelector('video')),
+          containsObject: Boolean(node.querySelector('object, embed')),
+          id: node.id || '',
+          className: node.getAttribute('class') || '',
+          role: node.getAttribute('role') || '',
+          title: node.getAttribute('title') || '',
+          ancestorHint: ancestors.join(' ').slice(0, 800),
+        };
+      });
+      const tag = String(info.tag || '').toLowerCase();
+      const directVisual = ['canvas', 'svg', 'img', 'video', 'object', 'embed'].includes(tag);
+      const containsVisual =
+        context.containsCanvas ||
+        context.containsSvg ||
+        context.containsImg ||
+        context.containsVideo ||
+        context.containsObject;
+      if (!directVisual && !containsVisual && info.role !== 'img' && !kindHint) {
+        throw new Error(
+          '该 ref 不是 canvas / svg / img / video 等视觉节点，也不包含视觉子节点；可显式提供 kindHint',
+        );
+      }
+      await element.scrollIntoViewIfNeeded().catch(() => undefined);
+      await frame
+        .evaluate(async () => {
+          if (document.fonts?.ready) {
+            await Promise.race([
+              document.fonts.ready,
+              new Promise((resolve) => setTimeout(resolve, 1500)),
+            ]);
+          }
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+        })
+        .catch(() => undefined);
+      const box = await element.boundingBox();
+      const viewport = page.viewportSize();
+      if (!box || !viewport) {
+        throw new Error('视觉对象无法读取对象区域或视口');
+      }
+      const region = {
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        width: Math.round(box.width),
+        height: Math.round(box.height),
+      };
+      if (
+        region.width < 4 ||
+        region.height < 4 ||
+        region.x < -1 ||
+        region.y < -1 ||
+        region.x + region.width > viewport.width + 1 ||
+        region.y + region.height > viewport.height + 1
+      ) {
+        throw new Error('视觉对象必须完整位于当前视口内，且尺寸至少为 4×4');
+      }
+      shotSeq += 1;
+      const fileName = `${String(shotSeq).padStart(2, '0')}-visual-object-${crypto
+        .randomBytes(3)
+        .toString('hex')}.png`;
+      const abs = path.join(shotDir, fileName);
+      await element.screenshot({
+        path: abs,
+        animations: 'disabled',
+        caret: 'hide',
+        scale: 'css',
+        timeout: 15000,
+      });
+      return {
+        file: fileName,
+        viewport,
+        region,
+        frameId: registerFrame(frame),
+        pageId: currentPageId(),
+        url: page.url(),
+        title: await page.title(),
+        tag,
+        role: info.role || '',
+        name: info.name || '',
+        testId: info.testId || '',
+        kindHint,
+        hintText: [
+          context.id,
+          context.className,
+          context.role,
+          context.title,
+          info.name,
+          info.testId,
+          context.ancestorHint,
+        ]
+          .filter(Boolean)
+          .join(' '),
+        containsCanvas: context.containsCanvas,
+        containsSvg: context.containsSvg,
+        containsImg: context.containsImg,
+        ancestorHint: context.ancestorHint,
+      };
+    } finally {
+      await element.dispose().catch(() => undefined);
     }
   },
 
