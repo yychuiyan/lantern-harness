@@ -69,6 +69,7 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.features.reexploration, true);
     assert.equal(manifest.features.selfHealGovernance, true);
     assert.equal(manifest.features.visualDiff, true);
+    assert.equal(manifest.features.visualAnchors, true);
     assert.equal(manifest.features.accessibilityAudit, true);
     assert.equal(manifest.features.browserMatrix, true);
     assert.equal(manifest.contracts.automation.version, 1);
@@ -77,6 +78,9 @@ describe('MCP 能力清单', () => {
     assert.equal(manifest.contracts.visual.version, 1);
     assert.ok(manifest.contracts.visual.classifications.includes('layout'));
     assert.ok(manifest.contracts.visual.imageKinds.includes('diff'));
+    assert.equal(manifest.contracts.visual.anchor.version, 1);
+    assert.equal(manifest.contracts.visual.anchor.signatureVersion, 1);
+    assert.ok(manifest.contracts.visual.anchor.scopes.includes('region'));
     assert.equal(manifest.contracts.accessibility.version, 1);
     assert.ok(manifest.contracts.accessibility.tags.includes('wcag22aa'));
     assert.ok(manifest.contracts.accessibility.keyboardChecks.includes('focus-indicator-missing'));

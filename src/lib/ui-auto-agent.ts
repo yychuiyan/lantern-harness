@@ -281,6 +281,98 @@ export interface UiVisualComparison {
   };
 }
 
+export interface UiVisualAnchor {
+  version: number;
+  contractVersion: number;
+  kind: 'visual-anchor';
+  id: string;
+  createdAt: string;
+  sessionId: string;
+  runId: string;
+  stepId: string;
+  key: string;
+  url: string;
+  title: string;
+  viewport: { width: number; height: number };
+  region: { x: number; y: number; width: number; height: number };
+  frameId: string;
+  pageId: string;
+  locator: UiTestLocator;
+  alternatives: Array<{
+    locator: UiTestLocator;
+    source: string;
+    stability: 'strong' | 'medium' | 'order-dependent' | 'fragile';
+    score: number;
+  }>;
+  semantic: {
+    tag: string;
+    role: string;
+    name: string;
+    testId: string;
+    strong: boolean;
+  };
+  identity: {
+    tag: string;
+    role: string;
+    testId: string;
+    nameDigest: string;
+    strong: boolean;
+  };
+  image: {
+    mediaType: 'image/png';
+    width: number;
+    height: number;
+    bytes: number;
+    sha256: string;
+  };
+  signature: {
+    version: number;
+    width: number;
+    height: number;
+    aspectRatio: number;
+  };
+  imageUrl: string;
+}
+
+export interface UiVisualAnchorResolution {
+  matched: boolean;
+  reason: string;
+  message: string;
+  scope: 'region' | 'viewport';
+  searchRegion: { x: number; y: number; width: number; height: number };
+  viewport: { width: number; height: number };
+  scannedCandidates: number;
+  evaluatedCandidates: number;
+  truncated: boolean;
+  margin: number;
+  visual?: {
+    score: number;
+    colorScore: number;
+    structureScore: number;
+    aspectScore: number;
+  };
+  semantic?: UiVisualAnchor['semantic'];
+  nameChanged?: boolean;
+  recommended?: UiTestLocator;
+  alternatives?: UiVisualAnchor['alternatives'];
+  confidence?: 'high' | 'medium' | 'low';
+  warning?: string;
+  candidates: Array<{
+    tag: string;
+    role: string;
+    name: string;
+    testId: string;
+    visual: {
+      score: number;
+      colorScore: number;
+      structureScore: number;
+      aspectScore: number;
+    };
+    nameChanged: boolean;
+  }>;
+  coordinateActionAllowed: false;
+}
+
 export interface UiAccessibilityRule {
   id: string;
   impact: 'minor' | 'moderate' | 'serious' | 'critical' | null;
@@ -1000,6 +1092,79 @@ export async function captureVisualObservation(params: {
   });
 }
 
+export async function captureVisualAnchor(params: {
+  sessionId: string;
+  ref: string;
+  key?: string;
+  stepId?: string;
+  frameRef?: string;
+}): Promise<{
+  revision: number;
+  anchor: UiVisualAnchor;
+  source: { file: string; url: string };
+  coordinateActionAllowed: false;
+}> {
+  return request('/agent/visual/anchor/capture', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function resolveVisualAnchor(params: {
+  sessionId: string;
+  anchorId: string;
+  frameRef?: string;
+  scope?: 'region' | 'viewport';
+  threshold?: number;
+  margin?: number;
+  regionPadding?: number;
+  maxCandidates?: number;
+}): Promise<{ anchor: UiVisualAnchor; resolution: UiVisualAnchorResolution }> {
+  return request('/agent/visual/anchor/resolve', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
+export async function listVisualAnchors(
+  params: {
+    sessionId?: string;
+    key?: string;
+    limit?: number;
+    offset?: number;
+  } = {},
+): Promise<{
+  revision: number;
+  anchors: UiVisualAnchor[];
+  total: number;
+  limit: number;
+  offset: number;
+  nextOffset: number | null;
+}> {
+  const query = new URLSearchParams();
+  if (params.sessionId) query.set('sessionId', params.sessionId);
+  if (params.key) query.set('key', params.key);
+  if (params.limit !== undefined) query.set('limit', String(params.limit));
+  if (params.offset !== undefined) query.set('offset', String(params.offset));
+  return request(`/visual/anchors${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getVisualAnchor(anchorId: string): Promise<{ anchor: UiVisualAnchor }> {
+  return request(`/visual/anchors/${encodeURIComponent(anchorId)}`);
+}
+
+export async function pruneVisualAnchors(params: { retainDays: number; confirm: true }): Promise<{
+  retainDays: number;
+  cutoff: string;
+  removed: number;
+  revision: number;
+}> {
+  return request('/visual/anchors/prune', {
+    method: 'POST',
+    body: JSON.stringify(params),
+  });
+}
+
 export async function listVisualBaselines(): Promise<{
   revision: number;
   baselines: UiVisualBaseline[];
@@ -1102,10 +1267,14 @@ export async function getVisualComparison(
 export async function readVisualImage(params: {
   comparisonId?: string;
   observationId?: string;
-  kind?: 'baseline' | 'actual' | 'diff';
+  anchorId?: string;
+  kind?: 'baseline' | 'actual' | 'diff' | 'anchor';
   forModel?: boolean;
 }): Promise<{
   kind: string;
+  comparisonId?: string;
+  observationId?: string;
+  anchorId?: string;
   mediaType: string;
   bytes: number;
   sha256: string;

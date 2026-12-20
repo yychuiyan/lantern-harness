@@ -37,6 +37,36 @@ async function request<T>(
 }
 
 function targetHtml(mode: string) {
+  if (mode === 'anchor-a' || mode === 'anchor-b') {
+    const name = mode === 'anchor-a' ? '保存订单' : '继续提交';
+    return `<!doctype html>
+      <html lang="zh-CN">
+        <head>
+          <meta charset="utf-8" />
+          <title>视觉锚点页面</title>
+          <style>
+            html, body { margin: 0; background: #fff; font-family: sans-serif; }
+            .primary, .decoy {
+              position: absolute; top: 96px; width: 180px; height: 56px;
+              border: 0; border-radius: 10px; color: #fff; font-size: 24px;
+              display: grid; place-items: center;
+            }
+            .primary { left: 80px; background: #2563eb; }
+            .decoy { left: 520px; background: #dc2626; }
+          </style>
+        </head>
+        <body>
+          <main>
+            <button class="primary" id="anchor-primary" type="button" aria-label="${name}" aria-hidden="false">
+              <span aria-hidden="true">→</span>
+            </button>
+            <button class="decoy" id="anchor-decoy" type="button" aria-label="删除订单">
+              <span aria-hidden="true">×</span>
+            </button>
+          </main>
+        </body>
+      </html>`;
+  }
   if (mode === 'a11y-good') {
     return `<!doctype html>
       <html lang="zh-CN">
@@ -514,6 +544,172 @@ describe('视觉观察与截图差异 API', () => {
       assert.equal(closed.data.code, 'ACCESSIBILITY_BROWSER_NOT_OPEN');
     } finally {
       fs.rmSync(a11yProjectDir, { recursive: true, force: true });
+    }
+  });
+
+  it('用真实 Chromium 捕获视觉锚点并只返回更新后的语义定位器', async () => {
+    const anchorProjectDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lantern-anchor-project-'));
+    try {
+      fs.writeFileSync(
+        path.join(anchorProjectDir, 'package.json'),
+        JSON.stringify({ name: 'anchor-project', devDependencies: { playwright: '*' } }),
+      );
+      fs.symlinkSync(
+        path.resolve('node_modules'),
+        path.join(anchorProjectDir, 'node_modules'),
+        process.platform === 'win32' ? 'junction' : 'dir',
+      );
+      const createdProject = await request<{ project: { id: string } }>('/projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          dir: anchorProjectDir,
+          name: '视觉锚点项目',
+          framework: 'playwright',
+        }),
+      });
+      assert.equal(createdProject.status, 200, JSON.stringify(createdProject.data));
+      const prepared = await request<{ session: { id: string } }>('/agent/prepare', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectId: createdProject.data.project.id,
+          title: '视觉锚点辅助定位',
+          target: 'ts',
+          baseURL: targetBase,
+          source: '元素名称变化后通过视觉锚点重新绑定语义定位器',
+          strictRefs: true,
+        }),
+      });
+      assert.equal(prepared.status, 200, JSON.stringify(prepared.data));
+      const sessionId = prepared.data.session.id;
+      const opened = await request<{ snapshot: string }>('/agent/open', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, url: '/?mode=anchor-a', settle: 50 }),
+      });
+      assert.equal(opened.status, 200, JSON.stringify(opened.data));
+      const targetRef = /button "保存订单"[^\n]*\[ref=([^\]]+)\]/.exec(opened.data.snapshot)?.[1];
+      assert.ok(targetRef, '初始快照应包含主按钮的临时 ref');
+      const captured = await request<{
+        revision: number;
+        anchor: {
+          id: string;
+          locator: { kind: string; role: string; name: string };
+          semantic: { name: string; strong: boolean };
+          viewport: { width: number; height: number };
+          region: { x: number; y: number; width: number; height: number };
+          imageUrl: string;
+          signature: { width: number; height: number };
+        };
+        coordinateActionAllowed: boolean;
+      }>('/agent/visual/anchor/capture', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId,
+          ref: targetRef,
+          key: 'orders/primary',
+          stepId: 'p1',
+        }),
+      });
+      assert.equal(captured.status, 200, JSON.stringify(captured.data));
+      assert.equal(captured.data.revision, 1);
+      assert.equal(captured.data.coordinateActionAllowed, false);
+      assert.equal(captured.data.anchor.locator.kind, 'role');
+      assert.equal(captured.data.anchor.semantic.name, '保存订单');
+      assert.equal(captured.data.anchor.semantic.strong, true);
+      assert.equal(captured.data.anchor.region.width, 180);
+      assert.match(captured.data.anchor.imageUrl, /\/visual\/anchors\/anc_.*\/image/);
+
+      const renamed = await request('/agent/open', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId, url: '/?mode=anchor-b', settle: 50 }),
+      });
+      assert.equal(renamed.status, 200, JSON.stringify(renamed.data));
+      const resolved = await request<{
+        anchor: { id: string };
+        resolution: {
+          matched: boolean;
+          scope: string;
+          nameChanged: boolean;
+          visual: { score: number };
+          recommended: Record<string, unknown>;
+          alternatives: Array<{ locator: Record<string, unknown> }>;
+          coordinateActionAllowed: boolean;
+        };
+      }>('/agent/visual/anchor/resolve', {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId,
+          anchorId: captured.data.anchor.id,
+          scope: 'region',
+          threshold: 0.86,
+          margin: 0.04,
+        }),
+      });
+      assert.equal(resolved.status, 200, JSON.stringify(resolved.data));
+      assert.equal(
+        resolved.data.resolution.matched,
+        true,
+        JSON.stringify(resolved.data.resolution),
+      );
+      assert.equal(resolved.data.resolution.scope, 'region');
+      assert.equal(resolved.data.resolution.nameChanged, true);
+      assert.equal(resolved.data.resolution.visual.score, 1);
+      assert.equal(resolved.data.resolution.recommended.kind, 'role');
+      assert.equal(resolved.data.resolution.recommended.role, 'button');
+      assert.equal(resolved.data.resolution.recommended.name, '继续提交');
+      assert.equal('x' in resolved.data.resolution.recommended, false);
+      assert.equal('y' in resolved.data.resolution.recommended, false);
+      assert.equal(resolved.data.resolution.coordinateActionAllowed, false);
+
+      const listed = await request<{
+        total: number;
+        revision: number;
+        anchors: Array<{ id: string }>;
+      }>('/visual/anchors?sessionId=' + sessionId);
+      assert.equal(listed.status, 200);
+      assert.equal(listed.data.total, 1);
+      assert.equal(listed.data.anchors[0].id, captured.data.anchor.id);
+      const detail = await request(`/visual/anchors/${captured.data.anchor.id}`);
+      assert.equal(detail.status, 200);
+      const image = await request<{
+        kind: string;
+        anchorId: string;
+        width: number;
+        height: number;
+        data: string;
+      }>('/visual/image', {
+        method: 'POST',
+        body: JSON.stringify({
+          kind: 'anchor',
+          anchorId: captured.data.anchor.id,
+          forModel: true,
+        }),
+      });
+      assert.equal(image.status, 200, JSON.stringify(image.data));
+      assert.equal(image.data.kind, 'anchor');
+      assert.equal(image.data.anchorId, captured.data.anchor.id);
+      assert.equal(image.data.width, 180);
+      assert.equal(image.data.height, 56);
+      assert.equal(Buffer.from(image.data.data, 'base64').subarray(1, 4).toString(), 'PNG');
+
+      const unconfirmed = await request('/visual/anchors/prune', {
+        method: 'POST',
+        body: JSON.stringify({ retainDays: 30 }),
+      });
+      assert.equal(unconfirmed.status, 400);
+      assert.equal(unconfirmed.data.code, 'VISUAL_ANCHOR_CONFIRM_REQUIRED');
+      const pruned = await request<{ removed: number }>('/visual/anchors/prune', {
+        method: 'POST',
+        body: JSON.stringify({ retainDays: 30, confirm: true }),
+      });
+      assert.equal(pruned.status, 200);
+      assert.equal(pruned.data.removed, 0);
+
+      await request('/agent/close', {
+        method: 'POST',
+        body: JSON.stringify({ sessionId }),
+      });
+    } finally {
+      fs.rmSync(anchorProjectDir, { recursive: true, force: true });
     }
   });
 });

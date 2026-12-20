@@ -10,6 +10,7 @@
  *   父 → 子：{ id, cmd, args }
  *   子 → 父：{ type: 'ready' } / { type: 'closed' } / { id, ok, result } / { id, ok: false, error }
  */
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
@@ -27,7 +28,19 @@ import {
   nextSnapshotGeneration,
   refMatchesSnapshotGeneration,
 } from './snapshot.mjs';
-import { probeLocators } from './locators.mjs';
+import { buildCandidateLocators, probeLocators, verifyCandidates } from './locators.mjs';
+import {
+  buildLocatorSemantic,
+  isSelfHealEligible,
+  locatorStability,
+  normalizeLocatorAlternatives,
+} from './locator-metadata.mjs';
+import {
+  compareVisualAnchorSignatures,
+  createVisualAnchorSignature,
+  normalizeVisualAnchorMatchOptions,
+  visualAnchorSemanticMatches,
+} from './visual-anchor.mjs';
 import { installNavigationGuard, normalizeAllowedOrigins } from './navigation-guard.mjs';
 import { createNetworkSimulationController } from './network-simulation.mjs';
 import { requireRuntimeAction } from './actions.mjs';
@@ -624,6 +637,372 @@ const handlers = {
         stability: item.stability,
       })),
     };
+  },
+
+  async visualAnchorCapture(args) {
+    await ensurePage();
+    const frame = executionFrame(args.frameRef);
+    if (frame !== page.mainFrame()) {
+      throw new Error('视觉锚点当前只支持主文档，不支持 iframe 内元素');
+    }
+    const ref = String(args.ref || '');
+    if (!ref) throw new Error('视觉锚点采集缺少 ref');
+    const element = await resolveRef(ref, frame);
+    try {
+      const probe = await probeLocators(frame, { describeElement }, ref);
+      if (!probe.recommended || !probe.semantic?.strong) {
+        throw new Error('视觉锚点需要已验证的唯一语义定位器和强语义指纹');
+      }
+      await element.scrollIntoViewIfNeeded().catch(() => undefined);
+      await frame
+        .evaluate(async () => {
+          if (document.fonts?.ready) {
+            await Promise.race([
+              document.fonts.ready,
+              new Promise((resolve) => setTimeout(resolve, 1500)),
+            ]);
+          }
+          await new Promise((resolve) =>
+            requestAnimationFrame(() => requestAnimationFrame(resolve)),
+          );
+        })
+        .catch(() => undefined);
+      const box = await element.boundingBox();
+      const viewport = page.viewportSize();
+      if (!box || !viewport) {
+        throw new Error('视觉锚点无法读取元素区域或视口');
+      }
+      const region = {
+        x: Math.round(box.x),
+        y: Math.round(box.y),
+        width: Math.round(box.width),
+        height: Math.round(box.height),
+      };
+      if (
+        region.width < 4 ||
+        region.height < 4 ||
+        region.x < -1 ||
+        region.y < -1 ||
+        region.x + region.width > viewport.width + 1 ||
+        region.y + region.height > viewport.height + 1
+      ) {
+        throw new Error('视觉锚点元素必须完整位于当前视口内，且尺寸至少为 4×4');
+      }
+      shotSeq += 1;
+      const fileName = `${String(shotSeq).padStart(2, '0')}-visual-anchor-${crypto
+        .randomBytes(3)
+        .toString('hex')}.png`;
+      const abs = path.join(shotDir, fileName);
+      await element.screenshot({
+        path: abs,
+        animations: 'disabled',
+        caret: 'hide',
+        scale: 'css',
+        timeout: 15000,
+      });
+      return {
+        file: fileName,
+        viewport,
+        region,
+        frameId: registerFrame(frame),
+        pageId: currentPageId(),
+        url: page.url(),
+        title: await page.title(),
+        element: probe.element,
+        recommended: probe.recommended,
+        alternatives: probe.alternatives || [],
+        semantic: probe.semantic,
+        confidence: probe.confidence,
+      };
+    } finally {
+      await element.dispose().catch(() => undefined);
+    }
+  },
+
+  async visualAnchorResolve(args) {
+    await ensurePage();
+    const frame = executionFrame(args.frameRef);
+    if (frame !== page.mainFrame()) {
+      throw new Error('视觉锚点解析当前只支持主文档，不支持 iframe 内元素');
+    }
+    const viewport = page.viewportSize();
+    if (!viewport) throw new Error('视觉锚点解析要求页面具有固定视口');
+    const anchor = args.anchor && typeof args.anchor === 'object' ? args.anchor : null;
+    if (!anchor?.viewport || !anchor?.region || !anchor?.semantic) {
+      throw new Error('视觉锚点解析缺少锚点记录');
+    }
+    if (
+      viewport.width !== Number(anchor.viewport.width) ||
+      viewport.height !== Number(anchor.viewport.height)
+    ) {
+      return {
+        matched: false,
+        reason: 'VIEWPORT_MISMATCH',
+        message: `当前视口 ${viewport.width}×${viewport.height} 与锚点 ${anchor.viewport.width}×${anchor.viewport.height} 不一致`,
+        viewport,
+        anchorViewport: anchor.viewport,
+      };
+    }
+    const referenceFile = path.resolve(String(args.referenceFile || ''));
+    let referenceBuffer;
+    try {
+      referenceBuffer = fs.readFileSync(referenceFile);
+    } catch {
+      throw new Error('视觉锚点参考图片不存在');
+    }
+    const reference = await createVisualAnchorSignature(referenceBuffer);
+    const options = normalizeVisualAnchorMatchOptions(args.options || {});
+    const region =
+      options.scope === 'region'
+        ? {
+            x: Math.max(0, anchor.region.x - options.regionPadding),
+            y: Math.max(0, anchor.region.y - options.regionPadding),
+            width: Math.min(
+              viewport.width - Math.max(0, anchor.region.x - options.regionPadding),
+              anchor.region.width + options.regionPadding * 2,
+            ),
+            height: Math.min(
+              viewport.height - Math.max(0, anchor.region.y - options.regionPadding),
+              anchor.region.height + options.regionPadding * 2,
+            ),
+          }
+        : { x: 0, y: 0, width: viewport.width, height: viewport.height };
+    const expectedTag = String(anchor.semantic.tag || '').toLowerCase();
+    const collection = await frame.evaluateHandle(
+      ({ searchRegion, expectedTag: tag, maxCandidates }) => {
+        const selector = [
+          'button',
+          'a[href]',
+          'input',
+          'select',
+          'textarea',
+          'summary',
+          '[role]',
+          '[tabindex]',
+          '[data-testid]',
+          '[contenteditable="true"]',
+          'canvas',
+          'img',
+        ].join(',');
+        const centerX = searchRegion.x + searchRegion.width / 2;
+        const centerY = searchRegion.y + searchRegion.height / 2;
+        const seen = new Set();
+        const candidates = [];
+        for (const element of document.querySelectorAll(selector)) {
+          if (seen.has(element)) continue;
+          seen.add(element);
+          const elementTag = element.tagName.toLowerCase();
+          if (tag && elementTag !== tag) continue;
+          const style = getComputedStyle(element);
+          if (
+            style.display === 'none' ||
+            style.visibility === 'hidden' ||
+            Number(style.opacity) === 0
+          ) {
+            continue;
+          }
+          const rect = element.getBoundingClientRect();
+          if (
+            rect.width < 4 ||
+            rect.height < 4 ||
+            rect.left < -1 ||
+            rect.top < -1 ||
+            rect.right > window.innerWidth + 1 ||
+            rect.bottom > window.innerHeight + 1
+          ) {
+            continue;
+          }
+          if (
+            rect.right < searchRegion.x ||
+            rect.left > searchRegion.x + searchRegion.width ||
+            rect.bottom < searchRegion.y ||
+            rect.top > searchRegion.y + searchRegion.height
+          ) {
+            continue;
+          }
+          const cx = rect.left + rect.width / 2;
+          const cy = rect.top + rect.height / 2;
+          candidates.push({
+            element,
+            distance: Math.hypot(cx - centerX, cy - centerY),
+          });
+        }
+        candidates.sort((left, right) => left.distance - right.distance);
+        const selected = candidates.slice(0, maxCandidates).map((item) => item.element);
+        window.__lanternVisualAnchorCandidates = selected;
+        return {
+          total: candidates.length,
+          selected: selected.length,
+          truncated: candidates.length > selected.length,
+        };
+      },
+      {
+        searchRegion: region,
+        expectedTag,
+        maxCandidates: options.maxCandidates,
+      },
+    );
+    const collectionInfo = await collection.jsonValue();
+    const scored = [];
+    try {
+      for (let index = 0; index < collectionInfo.selected; index += 1) {
+        const handle = await frame.evaluateHandle((candidateIndex) => {
+          return window.__lanternVisualAnchorCandidates?.[candidateIndex] || null;
+        }, index);
+        const element = handle.asElement();
+        if (!element) {
+          await handle.dispose().catch(() => undefined);
+          continue;
+        }
+        const info = await describeElement(frame, element);
+        const semantic = buildLocatorSemantic(info);
+        const compatibility = visualAnchorSemanticMatches(anchor, semantic);
+        if (!compatibility.compatible) {
+          await handle.dispose().catch(() => undefined);
+          continue;
+        }
+        let signature;
+        try {
+          const screenshot = await element.screenshot({
+            animations: 'disabled',
+            caret: 'hide',
+            scale: 'css',
+            timeout: 5000,
+          });
+          signature = await createVisualAnchorSignature(screenshot);
+        } catch {
+          await handle.dispose().catch(() => undefined);
+          continue;
+        }
+        const visual = compareVisualAnchorSignatures(reference, signature);
+        scored.push({
+          index,
+          handle,
+          element,
+          info,
+          semantic,
+          compatibility,
+          visual,
+        });
+      }
+      scored.sort((left, right) => right.visual.score - left.visual.score);
+      const best = scored[0] || null;
+      const runnerUp = scored[1] || null;
+      const margin = best && runnerUp ? best.visual.score - runnerUp.visual.score : 1;
+      const summary = scored.slice(0, 5).map((item) => ({
+        tag: item.semantic.tag,
+        role: item.semantic.role,
+        name: item.semantic.name,
+        testId: item.semantic.testId,
+        visual: item.visual,
+        nameChanged: item.compatibility.nameChanged,
+      }));
+      const baseResult = {
+        scope: options.scope,
+        searchRegion: region,
+        viewport,
+        options,
+        scannedCandidates: collectionInfo.total,
+        evaluatedCandidates: scored.length,
+        truncated: collectionInfo.truncated,
+        margin: Math.round(margin * 1_000_000) / 1_000_000,
+        candidates: summary,
+      };
+      if (!best) {
+        return {
+          ...baseResult,
+          matched: false,
+          reason: 'NO_COMPATIBLE_CANDIDATE',
+          message: '区域内没有 tag / role / testid 兼容的可见候选',
+        };
+      }
+      if (best.visual.score < options.threshold) {
+        return {
+          ...baseResult,
+          matched: false,
+          reason: 'BELOW_THRESHOLD',
+          message: `最佳视觉分数 ${best.visual.score} 低于门槛 ${options.threshold}`,
+        };
+      }
+      if (margin < options.margin) {
+        return {
+          ...baseResult,
+          matched: false,
+          reason: 'AMBIGUOUS_MATCH',
+          message: `最佳候选领先边际 ${margin} 低于 ${options.margin}`,
+        };
+      }
+      const built = buildCandidateLocators(best.info);
+      const verified = await verifyCandidates(frame, best.element, built);
+      const safeBest = verified.candidates.find(
+        (item) => item.unique && item.same && isSelfHealEligible(item.locator),
+      );
+      const recommended = safeBest?.locator || null;
+      if (!recommended || !isSelfHealEligible(recommended)) {
+        return {
+          ...baseResult,
+          matched: false,
+          reason: 'NO_SAFE_SEMANTIC_LOCATOR',
+          message: '视觉候选已匹配，但没有唯一且不依赖顺序 / 脆弱 CSS 的语义定位器',
+          semantic: best.semantic,
+          visual: best.visual,
+          nameChanged: best.compatibility.nameChanged,
+          locatorCandidates: verified.candidates.slice(0, 6).map((item) => ({
+            locator: item.locator,
+            source: item.source,
+            count: item.count,
+            unique: item.unique,
+            same: item.same,
+            stability: item.stability,
+            error: item.error || '',
+          })),
+        };
+      }
+      const primaryKey = JSON.stringify(recommended);
+      const alternatives = normalizeLocatorAlternatives(
+        verified.candidates
+          .filter(
+            (item) =>
+              item.unique &&
+              item.same &&
+              isSelfHealEligible(item.locator) &&
+              JSON.stringify(item.locator) !== primaryKey,
+          )
+          .map((item) => ({
+            locator: item.locator,
+            source: item.source,
+            stability: item.stability,
+            score: item.score,
+          })),
+      );
+      return {
+        ...baseResult,
+        matched: true,
+        reason: '',
+        message: '视觉候选已通过唯一语义定位校验',
+        semantic: best.semantic,
+        nameChanged: best.compatibility.nameChanged,
+        visual: best.visual,
+        recommended,
+        alternatives,
+        confidence: locatorStability(recommended) === 'strong' ? 'high' : 'medium',
+        warning:
+          verified.warning ||
+          (JSON.stringify(verified.recommended) !== JSON.stringify(recommended)
+            ? '已跳过顺序依赖或脆弱的首选候选，改用更安全的唯一语义定位器。'
+            : ''),
+      };
+    } finally {
+      for (const item of scored) {
+        await item.handle.dispose().catch(() => undefined);
+      }
+      await frame
+        .evaluate(() => {
+          delete window.__lanternVisualAnchorCandidates;
+        })
+        .catch(() => undefined);
+      await collection.dispose().catch(() => undefined);
+    }
   },
 
   async waitFor(args) {

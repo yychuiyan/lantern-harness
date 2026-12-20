@@ -4857,6 +4857,121 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_uiauto_visual_anchor_capture',
+    {
+      title: '捕获语义元素的视觉锚点',
+      description:
+        '对已打开探索页面的临时 ref 元素保存视口内裁剪截图、已有语义定位器、强语义指纹和 16×16 视觉签名；仅支持主文档，不执行点击，不自动把图片送入模型。',
+      inputSchema: {
+        sessionId: z.string(),
+        ref: z.string(),
+        key: z.string().min(1).max(160).optional(),
+        stepId: z.string().optional(),
+        frameRef: z.string().optional(),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/visual/anchor/capture`, {
+          method: 'POST',
+          body: args,
+          timeoutMs: 90_000,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_anchor_resolve',
+    {
+      title: '用视觉锚点辅助解析语义定位器',
+      description:
+        '只在锚点捕获时的相同视口和限定区域内比较可见候选；视觉分数只筛选候选，结果仍要求 tag / role / testid 兼容、唯一且返回既有语义定位器，不允许坐标点击或坐标落盘。',
+      inputSchema: {
+        sessionId: z.string(),
+        anchorId: z.string(),
+        frameRef: z.string().optional(),
+        scope: z.enum(['region', 'viewport']).optional(),
+        threshold: z.number().min(0.7).max(1).optional(),
+        margin: z.number().min(0).max(0.5).optional(),
+        regionPadding: z.number().int().min(0).max(512).optional(),
+        maxCandidates: z.number().int().min(1).max(80).optional(),
+      },
+      annotations: { destructiveHint: false, openWorldHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/agent/visual/anchor/resolve`, {
+          method: 'POST',
+          body: args,
+          timeoutMs: 150_000,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_anchors',
+    {
+      title: '查询视觉锚点',
+      description:
+        '读取一个视觉锚点详情，或按会话 / key 分页列出锚点、语义定位器、视口、区域、图片哈希和最新 revision；不返回图片本体或签名网格。',
+      inputSchema: {
+        anchorId: z.string().optional(),
+        sessionId: z.string().optional(),
+        key: z.string().max(160).optional(),
+        limit: z.number().int().min(1).max(100).optional(),
+        offset: z.number().int().min(0).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ anchorId, sessionId, key, limit, offset }) => {
+      if (anchorId) {
+        return toolResult(
+          await apiRequest(
+            apiBase,
+            `${UI_AUTO_API}/visual/anchors/${encodeURIComponent(anchorId)}`,
+          ),
+        );
+      }
+      const query = new URLSearchParams();
+      if (sessionId) query.set('sessionId', sessionId);
+      if (key) query.set('key', key);
+      if (limit !== undefined) query.set('limit', String(limit));
+      if (offset !== undefined) query.set('offset', String(offset));
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${UI_AUTO_API}/visual/anchors${query.size ? `?${query.toString()}` : ''}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_visual_anchor_prune',
+    {
+      title: '清理过期视觉锚点',
+      description:
+        '按保留天数删除过期视觉锚点及图片；必须显式确认 confirm=true，不影响视觉观察、基线、比较或项目脚本。',
+      inputSchema: {
+        retainDays: z.number().int().min(1).max(3650),
+        confirm: z.literal(true),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, `${UI_AUTO_API}/visual/anchors/prune`, {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
     'lantern_uiauto_visual_baselines',
     {
       title: '列出视觉基线',
@@ -5034,27 +5149,34 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '按需读取视觉证据图片',
       description:
-        '显式读取某次比较的 baseline / actual / diff，或指定 observationId 的图片。服务端复核哈希并限制模型读取为 8MB；读图不会修改基线。',
+        '显式读取某次比较的 baseline / actual / diff、指定 observationId 或视觉锚点图片。服务端复核哈希并限制模型读取为 8MB；读图不会修改基线或执行动作。',
       inputSchema: {
         comparisonId: z.string().optional(),
         observationId: z.string().optional(),
-        kind: z.enum(['baseline', 'actual', 'diff']).optional(),
+        anchorId: z.string().optional(),
+        kind: z.enum(['baseline', 'actual', 'diff', 'anchor']).optional(),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
     protectedTool(async (args) => {
-      if (!args.comparisonId && !args.observationId) {
-        throw new BridgeError('读取视觉图片需要 comparisonId 或 observationId', 400);
+      if (!args.comparisonId && !args.observationId && !args.anchorId) {
+        throw new BridgeError('读取视觉图片需要 comparisonId、observationId 或 anchorId', 400);
       }
-      if (args.comparisonId && args.observationId) {
-        throw new BridgeError('comparisonId 与 observationId 不能同时提供', 400);
+      if ([args.comparisonId, args.observationId, args.anchorId].filter(Boolean).length > 1) {
+        throw new BridgeError('comparisonId、observationId 与 anchorId 只能提供一个', 400);
       }
-      if (args.comparisonId && !args.kind) {
+      if (args.comparisonId && !['baseline', 'actual', 'diff'].includes(String(args.kind))) {
         throw new BridgeError('按 comparisonId 读图时必须指定 kind', 400);
+      }
+      if (args.anchorId && args.kind && args.kind !== 'anchor') {
+        throw new BridgeError('读取视觉锚点图片时 kind 只能是 anchor', 400);
+      }
+      if (!args.anchorId && args.kind === 'anchor') {
+        throw new BridgeError('kind=anchor 时必须提供 anchorId', 400);
       }
       const image = await apiRequest(apiBase, `${UI_AUTO_API}/visual/image`, {
         method: 'POST',
-        body: { ...args, forModel: true },
+        body: { ...args, kind: args.anchorId ? 'anchor' : args.kind, forModel: true },
         timeoutMs: 30_000,
       });
       const { data, ...meta } = image;

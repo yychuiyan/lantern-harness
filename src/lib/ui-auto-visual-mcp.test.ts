@@ -7,7 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 
 import { createLanternMcpServer } from '../../cli/mcp-server.mjs';
 
-test('MCP 暴露受控视觉观察、基线、比较与按需读图工具', async () => {
+test('MCP 暴露视觉观察、锚点、基线、比较与按需读图工具', async () => {
   const calls: Array<{ method: string; path: string; body: Record<string, any> | null }> = [];
   const server = http.createServer(async (request, response) => {
     const chunks: Buffer[] = [];
@@ -21,8 +21,9 @@ test('MCP 暴露受控视觉观察、基线、比较与按需读图工具', asyn
       response.end(
         JSON.stringify({
           ok: true,
-          kind: 'diff',
+          kind: body.kind,
           comparisonId: body.comparisonId,
+          anchorId: body.anchorId,
           mediaType: 'image/png',
           bytes: 5,
           sha256: 'a'.repeat(64),
@@ -37,6 +38,8 @@ test('MCP 暴露受控视觉观察、基线、比较与按需读图工具', asyn
       JSON.stringify({
         ok: true,
         revision: 1,
+        anchor: { id: 'anc_demo', signature: { version: 1, width: 180, height: 56 } },
+        resolution: { matched: true, reason: '', coordinateActionAllowed: false },
         observation: { id: 'vis_demo', width: 220, height: 90 },
         baseline: { key: 'orders/card', observationId: 'vis_demo' },
         comparison: { id: 'cmp_demo', classification: 'content', status: 'different' },
@@ -62,6 +65,10 @@ test('MCP 暴露受控视觉观察、基线、比较与按需读图工具', asyn
     const tools = await client.listTools();
     for (const name of [
       'lantern_uiauto_visual_capture',
+      'lantern_uiauto_visual_anchor_capture',
+      'lantern_uiauto_visual_anchor_resolve',
+      'lantern_uiauto_visual_anchors',
+      'lantern_uiauto_visual_anchor_prune',
       'lantern_uiauto_visual_baselines',
       'lantern_uiauto_visual_baseline_get',
       'lantern_uiauto_visual_baseline_set',
@@ -82,6 +89,11 @@ test('MCP 暴露受控视觉观察、基线、比较与按需读图工具', asyn
         ?.ignoreRegions,
       '视觉比较必须支持忽略区域',
     );
+    const imageTool = tools.tools.find((tool) => tool.name === 'lantern_uiauto_visual_image');
+    assert.ok(
+      (imageTool?.inputSchema as { properties?: Record<string, any> }).properties?.anchorId,
+      '视觉图片工具必须支持锚点图片',
+    );
 
     await call('lantern_uiauto_visual_capture', {
       sessionId: 'session-1',
@@ -89,6 +101,31 @@ test('MCP 暴露受控视觉观察、基线、比较与按需读图工具', asyn
       label: '订单卡片',
       clip: { x: 0, y: 0, width: 220, height: 90 },
       stepId: 'p1',
+    });
+    await call('lantern_uiauto_visual_anchor_capture', {
+      sessionId: 'session-1',
+      ref: 'pg1-d1-e3',
+      key: 'orders/primary-button',
+      stepId: 'p1',
+    });
+    await call('lantern_uiauto_visual_anchor_resolve', {
+      sessionId: 'session-1',
+      anchorId: 'anc_demo',
+      scope: 'region',
+      threshold: 0.88,
+      margin: 0.05,
+      regionPadding: 48,
+      maxCandidates: 30,
+    });
+    await call('lantern_uiauto_visual_anchors', {
+      sessionId: 'session-1',
+      key: 'orders/primary-button',
+      limit: 10,
+    });
+    await call('lantern_uiauto_visual_anchors', { anchorId: 'anc_demo' });
+    await call('lantern_uiauto_visual_anchor_prune', {
+      retainDays: 30,
+      confirm: true,
     });
     await call('lantern_uiauto_visual_baselines');
     await call('lantern_uiauto_visual_baseline_get', { key: 'orders/card' });
@@ -132,6 +169,21 @@ test('MCP 暴露受控视觉观察、基线、比较与按需读图工具', asyn
       ),
       true,
     );
+    const anchorImageResult = await client.callTool({
+      name: 'lantern_uiauto_visual_image',
+      arguments: { anchorId: 'anc_demo', kind: 'anchor' },
+    });
+    assert.notEqual(anchorImageResult.isError, true, JSON.stringify(anchorImageResult));
+    assert.equal(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_uiauto/visual/image' &&
+          call.body?.kind === 'anchor' &&
+          call.body?.anchorId === 'anc_demo',
+      ),
+      true,
+    );
 
     assert.ok(
       calls.some(
@@ -139,6 +191,45 @@ test('MCP 暴露受控视觉观察、基线、比较与按需读图工具', asyn
           call.method === 'POST' &&
           call.path === '/__tb_uiauto/agent/visual/capture' &&
           call.body?.clip?.width === 220,
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_uiauto/agent/visual/anchor/capture' &&
+          call.body?.ref === 'pg1-d1-e3',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_uiauto/agent/visual/anchor/resolve' &&
+          call.body?.anchorId === 'anc_demo' &&
+          call.body?.threshold === 0.88 &&
+          call.body?.scope === 'region',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'GET' &&
+          call.path ===
+            '/__tb_uiauto/visual/anchors?sessionId=session-1&key=orders%2Fprimary-button&limit=10',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) => call.method === 'GET' && call.path === '/__tb_uiauto/visual/anchors/anc_demo',
+      ),
+    );
+    assert.ok(
+      calls.some(
+        (call) =>
+          call.method === 'POST' &&
+          call.path === '/__tb_uiauto/visual/anchors/prune' &&
+          call.body?.confirm === true,
       ),
     );
     assert.ok(

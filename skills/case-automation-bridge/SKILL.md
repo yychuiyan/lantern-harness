@@ -55,6 +55,7 @@ description: 将功能测试用例分成自动执行与手动执行，拆解为�
 - `lantern_case_automation_reexplore_*`：从失败或隔离证据创建和读取重新探索请求，再继续现有探索与出码链路。
 - `lantern_case_automation_repair_*`：预览真实成功自愈生成的脚本修复候选、行级 diff 和文件哈希；用户明确确认后才能应用，也可记录拒绝原因。
 - `lantern_uiauto_visual_*`：捕获确定性截图、维护带 revision 的视觉基线、比较基线 / 实际图和区域差异，并按需读取单张证据图片。
+- `lantern_uiauto_visual_anchor_*` / `visual_anchors`：为已通过语义探测的主文档元素保存视觉锚点，在同视口 / 区域辅助解析新的唯一语义定位器，并按确认清理。
 - `lantern_uiauto_accessibility_scan` / `accessibility_audits` / `accessibility_prune`：扫描 WCAG / 对比度与键盘 Tab 顺序，回查或清理持久化审计。
 - `lantern_uiauto_matrix_profiles` / `matrix_run` / `matrix_runs` / `matrix_get` / `matrix_stop` / `matrix_compare` / `matrix_prune`：对同一个 Playwright 测试文件串行运行浏览器、响应式视口或设备矩阵，读取逐目标证据、停止、比较两轮差异，或在确认后清理过期记录。
 
@@ -66,5 +67,6 @@ description: 将功能测试用例分成自动执行与手动执行，拆解为�
 - 复核重跑通过不能自动把原失败标为通过；必须保留原批次证据并等待人工结论。
 - 频繁自愈建议不能直接改脚本；重新探索请求只建立或绑定草稿会话。修复候选必须先展示来源、目标和 diff，得到明确确认后才能携带 `confirm=true` 与最新 revision 应用；应用后仍需单独复核、解除隔离和运行验证。
 - 视觉基线更新必须显式选择观察并携带最新 revision；已有 key 替换要明确同意。比较结果只是证据分流，不能替代人工确认；图片 URL 不等于已看见图片，必须显式调用读图工具。视觉差异能力不允许按坐标点击页面或绕过唯一语义定位校验。
+- 视觉锚点必须来自真实页面 `ref` 和强语义指纹；解析只在捕获视口与限定区域比较，`matched=false` 不得退回坐标点击。只有通过语义兼容、阈值、边际、唯一性且非顺序依赖 / 脆弱 CSS 的 `recommended` 定位器才能继续使用；`nameChanged` 必须报告，bbox / 区域 / 截图坐标不能写入动作或脚本。
 - 无障碍扫描只按 Tab、不触发提交或输入；`issues` 不能被视觉通过掩盖。必须报告 `skippedFrames` 与 axe incomplete，不把未扫描跨域 frame 或 incomplete 项描述成通过；审计状态只是独立检查点，不是业务或发布验收结论。
 - 矩阵运行只覆盖实际 `passed / failed` 目标；`blocked`（例如 `BROWSER_NOT_INSTALLED`）、`timed_out` 和 `stopped` 必须单独报告，不能算通过或普通脚本失败。不要自动下载浏览器；把 `npx playwright install <browser>` 交给用户显式执行。`targetSpecificFailures` 表示目标差异，不能脱离日志直接归因于产品缺陷；跨轮比较必须区分配置变化、回归、新增失败、恢复、移除失败和持续失败。

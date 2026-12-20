@@ -152,6 +152,7 @@ export function mcpCapabilityManifest(options = {}) {
       reexploration: true,
       selfHealGovernance: true,
       visualDiff: true,
+      visualAnchors: true,
       accessibilityAudit: true,
       browserMatrix: true,
     },

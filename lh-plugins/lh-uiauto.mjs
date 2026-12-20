@@ -185,6 +185,15 @@ import {
   saveVisualObservation,
   setVisualBaseline,
 } from './uiauto-explorer/visual.mjs';
+import {
+  getVisualAnchor,
+  getVisualAnchorRecord,
+  listVisualAnchors,
+  normalizeVisualAnchorMatchOptions,
+  pruneVisualAnchors,
+  readVisualAnchorImageData,
+  saveVisualAnchor,
+} from './uiauto-explorer/visual-anchor.mjs';
 
 function normalizeNetworkRules(value) {
   try {
@@ -4877,6 +4886,14 @@ export function lhUiautoPlugin() {
             observation: visualObservationView(baseline.observation),
           });
 
+          const visualAnchorView = (anchor) =>
+            anchor
+              ? {
+                  ...anchor,
+                  imageUrl: `${PREFIX}/visual/anchors/${encodeURIComponent(anchor.id)}/image`,
+                }
+              : null;
+
           const visualComparisonView = (comparison) => ({
             ...comparison,
             images: {
@@ -4992,6 +5009,126 @@ export function lhUiautoPlugin() {
                 url: `${PREFIX}/agent/shot/${encodeURIComponent(sessionId)}/${encodeURIComponent(
                   result.file,
                 )}`,
+              },
+            };
+          };
+
+          const captureVisualAnchor = async (body = {}) => {
+            const sessionId = text(body.sessionId, 64);
+            if (!sessionId) {
+              throw Object.assign(new Error('缺少 sessionId'), {
+                statusCode: 400,
+                code: 'VISUAL_ANCHOR_SESSION_REQUIRED',
+              });
+            }
+            let record = readGeneratedSession(agentBaseDir, sessionId);
+            if (!record) {
+              throw Object.assign(new Error('生成会话不存在'), {
+                statusCode: 404,
+                code: 'VISUAL_ANCHOR_SESSION_NOT_FOUND',
+              });
+            }
+            if (!hasExplorer(sessionId)) {
+              throw Object.assign(new Error('视觉锚点采集需要已打开的探索页面'), {
+                statusCode: 409,
+                code: 'VISUAL_ANCHOR_BROWSER_NOT_OPEN',
+              });
+            }
+            if (!record.runId) {
+              record = saveGeneratedSession(agentBaseDir, {
+                id: sessionId,
+                runId: newExplorationRunId(),
+              });
+            }
+            const result = await callExplorer(
+              sessionId,
+              'visualAnchorCapture',
+              {
+                ref: text(body.ref, 160),
+                frameRef: text(body.frameRef, 80),
+              },
+              60_000,
+            );
+            const shots = sessionShotsDir(agentBaseDir, sessionId);
+            const source = path.resolve(shots, result.file);
+            if (!isPathInside(shots, source)) {
+              throw Object.assign(new Error('视觉锚点截图路径不合法'), {
+                statusCode: 400,
+                code: 'VISUAL_ANCHOR_SOURCE_INVALID',
+              });
+            }
+            const saved = await saveVisualAnchor(agentBaseDir, source, {
+              sessionId,
+              runId: record.runId,
+              stepId: text(body.stepId, 80),
+              key: text(body.key, 160),
+              url: result.url,
+              title: result.title,
+              viewport: result.viewport,
+              region: result.region,
+              frameId: result.frameId,
+              pageId: result.pageId,
+              locator: result.recommended,
+              alternatives: result.alternatives,
+              semantic: result.semantic,
+            });
+            return {
+              ...saved,
+              anchor: visualAnchorView(saved.anchor),
+              source: {
+                file: result.file,
+                url: `${PREFIX}/agent/shot/${encodeURIComponent(sessionId)}/${encodeURIComponent(
+                  result.file,
+                )}`,
+              },
+              coordinateActionAllowed: false,
+            };
+          };
+
+          const resolveVisualAnchor = async (body = {}) => {
+            const sessionId = text(body.sessionId, 64);
+            if (!sessionId) {
+              throw Object.assign(new Error('缺少 sessionId'), {
+                statusCode: 400,
+                code: 'VISUAL_ANCHOR_SESSION_REQUIRED',
+              });
+            }
+            if (!readGeneratedSession(agentBaseDir, sessionId)) {
+              throw Object.assign(new Error('生成会话不存在'), {
+                statusCode: 404,
+                code: 'VISUAL_ANCHOR_SESSION_NOT_FOUND',
+              });
+            }
+            if (!hasExplorer(sessionId)) {
+              throw Object.assign(new Error('视觉锚点解析需要已打开的探索页面'), {
+                statusCode: 409,
+                code: 'VISUAL_ANCHOR_BROWSER_NOT_OPEN',
+              });
+            }
+            const anchorId = text(body.anchorId, 120);
+            const record = getVisualAnchorRecord(agentBaseDir, anchorId);
+            const options = normalizeVisualAnchorMatchOptions(body.options || body);
+            const resolution = await callExplorer(
+              sessionId,
+              'visualAnchorResolve',
+              {
+                frameRef: text(body.frameRef, 80),
+                referenceFile: record.imageFile,
+                anchor: {
+                  semantic: record.semantic,
+                  identity: record.identity,
+                  viewport: record.viewport,
+                  region: record.region,
+                },
+                options,
+              },
+              120_000,
+            );
+            return {
+              anchor: visualAnchorView(getVisualAnchor(agentBaseDir, anchorId)),
+              resolution: {
+                ...resolution,
+                coordinateActionAllowed: false,
               },
             };
           };
@@ -5551,6 +5688,16 @@ export function lhUiautoPlugin() {
             });
           }
 
+          if (method === 'POST' && tail === '/agent/visual/anchor/capture') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, () => captureVisualAnchor(body));
+          }
+
+          if (method === 'POST' && tail === '/agent/visual/anchor/resolve') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, () => resolveVisualAnchor(body));
+          }
+
           if (method === 'GET' && tail === '/visual/observations') {
             return sendVisual(res, async () => {
               const result = listVisualObservations(agentBaseDir, {
@@ -5572,6 +5719,21 @@ export function lhUiautoPlugin() {
               return {
                 ...result,
                 baselines: result.baselines.map(visualBaselineView),
+              };
+            });
+          }
+
+          if (method === 'GET' && tail === '/visual/anchors') {
+            return sendVisual(res, async () => {
+              const result = listVisualAnchors(agentBaseDir, {
+                key: parsed.searchParams.get('key') || '',
+                sessionId: parsed.searchParams.get('sessionId') || '',
+                limit: parsed.searchParams.get('limit') || '',
+                offset: parsed.searchParams.get('offset') || '',
+              });
+              return {
+                ...result,
+                anchors: result.anchors.map(visualAnchorView),
               };
             });
           }
@@ -5664,16 +5826,44 @@ export function lhUiautoPlugin() {
             }
           }
 
+          if (method === 'GET' && tail.startsWith('/visual/anchors/')) {
+            if (tail.endsWith('/image')) {
+              const id = decodeURIComponent(
+                tail.slice('/visual/anchors/'.length, -'/image'.length),
+              );
+              try {
+                const image = readVisualAnchorImageData(agentBaseDir, { anchorId: id });
+                res.statusCode = 200;
+                res.setHeader('Content-Type', image.mediaType);
+                res.setHeader('Cache-Control', 'no-store');
+                res.end(image.data);
+                return;
+              } catch (error) {
+                return sendVisualError(res, error);
+              }
+            }
+            const id = decodeURIComponent(tail.slice('/visual/anchors/'.length));
+            return sendVisual(res, async () => ({
+              anchor: visualAnchorView(getVisualAnchor(agentBaseDir, id)),
+            }));
+          }
+
           if (method === 'POST' && tail === '/visual/image') {
             const body = JSON.parse((await readBodyLimited(req)) || '{}');
             return sendVisual(res, async () => {
-              const image = readVisualImageData(agentBaseDir, body, {
-                forModel: body.forModel === true,
-              });
+              const image =
+                body.kind === 'anchor'
+                  ? readVisualAnchorImageData(agentBaseDir, body, {
+                      forModel: body.forModel === true,
+                    })
+                  : readVisualImageData(agentBaseDir, body, {
+                      forModel: body.forModel === true,
+                    });
               return {
                 kind: image.kind,
                 comparisonId: image.comparisonId,
                 observationId: image.observationId,
+                anchorId: image.anchorId,
                 mediaType: image.mediaType,
                 bytes: image.bytes,
                 sha256: image.sha256,
@@ -5682,6 +5872,11 @@ export function lhUiautoPlugin() {
                 data: image.data.toString('base64'),
               };
             });
+          }
+
+          if (method === 'POST' && tail === '/visual/anchors/prune') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendVisual(res, async () => pruneVisualAnchors(agentBaseDir, body));
           }
 
           if (method === 'POST' && tail === '/visual/prune') {

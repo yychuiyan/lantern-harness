@@ -145,6 +145,10 @@
 | `lantern_uiauto_agent_session_get` / `open` / `snapshot` / `action` / `wait` | 读取会话并探索目标系统                      | 操作为是    |
 | `lantern_uiauto_agent_screenshot`                                            | 截图并在明确授权时向视觉模型返回 PNG 证据   | 否          |
 | `lantern_uiauto_visual_capture`                                              | 捕获确定性视觉观察，不自动设置基线          | 本地证据    |
+| `lantern_uiauto_visual_anchor_capture`                                       | 保存元素裁剪图、视觉签名和既有语义定位器    | 本地证据    |
+| `lantern_uiauto_visual_anchor_resolve`                                       | 在同视口 / 区域用视觉辅助解析语义定位器     | 否          |
+| `lantern_uiauto_visual_anchors`                                              | 读取锚点详情或分页列表                      | 否          |
+| `lantern_uiauto_visual_anchor_prune`                                         | 确认清理过期视觉锚点及图片                  | 是          |
 | `lantern_uiauto_visual_baselines` / `baseline_get`                           | 读取视觉基线与当前 revision                 | 否          |
 | `lantern_uiauto_visual_baseline_set` / `baseline_delete`                     | 按 revision 设置、替换或删除视觉基线        | 是          |
 | `lantern_uiauto_visual_compare` / `comparisons`                              | 比较截图并读取内容 / 布局 / 噪声区域        | 本地证据    |
@@ -165,7 +169,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 无障碍 / 浏览器矩阵 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、WCAG / 键盘无障碍审计和浏览器 / 设备矩阵；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / accessibilityAudit / browserMatrix=true`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 无障碍 / 浏览器矩阵 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、WCAG / 键盘无障碍审计和浏览器 / 设备矩阵；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / visualAnchors / accessibilityAudit / browserMatrix=true`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受四类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
@@ -238,9 +242,17 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 
 `visual_compare` 可以直接用 `sessionId` 捕获新截图，也可以用 `actualVisualId` 比较已有观察。`ignoreRegions` 在比较前按坐标清除动态区域，最多 32 个；返回 `identical / noise / content / layout / mixed` 分类与 `passed / different` 状态，并给出每个变化区域的 bbox、像素数、变化密度和边缘结构相似度。相同尺寸下边缘结构保持一致而颜色 / 内容变化归为 `content`；页面尺寸改变、元素位移或边缘结构消失归为 `layout`；小于 `minRegionPixels` 的少量差异归为 `noise`。这些是确定性启发式，用于证据分流，不替代人工判断。
 
-每次比较保存 `comparison.json` 与 `diff.png`，并引用不可变的 baseline / actual 观察图。结果中的图片地址只用于回查；MCP 不自动内嵌三张图片，需要调用 `lantern_uiauto_visual_image` 明确选择 `baseline / actual / diff`，服务端复核 SHA-256 并限制单张模型读取为 8MB。`visual_prune` 必须传 `confirm=true` 和保留天数，只删除过期比较及不再被基线和保留比较引用的观察；当前基线原图始终保留。
+每次比较保存 `comparison.json` 与 `diff.png`，并引用不可变的 baseline / actual 观察图。结果中的图片地址只用于回查；MCP 不自动内嵌三张图片，需要调用 `lantern_uiauto_visual_image` 明确选择 `baseline / actual / diff` 或视觉锚点 `anchor`，服务端复核 SHA-256 并限制单张模型读取为 8MB。`visual_prune` 必须传 `confirm=true` 和保留天数，只删除过期比较及不再被基线和保留比较引用的观察；当前基线原图始终保留。
 
-HTTP 对应 `/agent/visual/capture`、`/agent/visual/compare`、`/visual/baselines*`、`/visual/comparisons*`、`/visual/observations/:id/image`、`/visual/image` 与 `/visual/prune`。视觉证据最大 16MB / 1200 万像素；模型可见读取上限 8MB。本阶段不提供坐标点击或视觉定位，定位仍必须通过唯一语义元素探测与校验。
+HTTP 对应 `/agent/visual/capture`、`/agent/visual/compare`、`/visual/baselines*`、`/visual/comparisons*`、`/visual/observations/:id/image`、`/visual/image` 与 `/visual/prune`。视觉证据最大 16MB / 1200 万像素；模型可见读取上限 8MB。本能力不提供坐标点击；视觉定位只能按下一节的锚点契约辅助语义定位。
+
+## 受控视觉锚点与语义定位
+
+`lantern_uiauto_visual_anchor_capture` 对已打开探索页面中通过唯一语义探测的临时 `ref` 保存元素裁剪 PNG。当前只支持完整位于主文档当前视口内的元素；锚点记录视口、元素区域、脱敏 URL / 标题、既有定位器与备选、强语义指纹、PNG SHA-256 和固定 16×16 RGB 视觉签名，保存在 `.lantern/local/uiauto/visual/anchors/`。采集不会执行动作，也不会自动把图片送入模型。
+
+`lantern_uiauto_visual_anchor_resolve` 要求当前视口与捕获时完全一致。默认 `scope=region`，只搜索锚点区域向四周扩展 `regionPadding` 的范围；显式 `scope=viewport` 才覆盖整个视口。候选必须位于搜索区域内、完整可见且 tag 与锚点一致，并满足 role / testid 兼容。解析按颜色 45%、归一化灰度结构 40%、宽高比 15% 计算视觉分数，默认门槛 0.86、领先边际 0.04；阈值和边际都不足时返回未匹配原因，不猜测。可访问名称变化会以 `nameChanged=true` 报告。
+
+视觉分数只负责筛选候选。匹配后仍复用 `buildCandidateLocators` 与 `verifyCandidates`，要求唯一且指向同一元素，并跳过带 `nth` 的顺序依赖候选和脆弱 CSS；最终返回 `recommended`、可选 `alternatives` 与语义指纹。返回对象和脚本中都不会出现坐标点击参数；参考图只在显式调用 `visual_image(kind=anchor, anchorId=...)` 时返回。`visual_anchors` 支持详情及按会话 / key 分页，`visual_anchor_prune` 必须传 `confirm=true` 与保留天数。HTTP 对应 `/agent/visual/anchor/capture`、`/agent/visual/anchor/resolve`、`/visual/anchors*`、`/visual/anchors/:id/image`、`/visual/image` 与 `/visual/anchors/prune`。
 
 ## 无障碍与键盘焦点审计
 
@@ -457,6 +469,7 @@ UI 自动化闭环分为项目、原子评估、探索写盘、流程编排和�
 11. 需要视觉回归时，先 `visual_capture` 并核对观察元数据，再由用户明确选择观察并 `visual_baseline_set`（首次携带最新 revision；替换传 `replaceExisting=true`）。后续使用 `visual_compare` 比较当前页面或已有观察；动态时间、广告位等噪声用 `ignoreRegions` 排除。分类只作为证据分流：`layout` 或 `content` 不能自动判业务通过，`noise` 也要结合差异图确认。需要看图时调用 `visual_image`，不得把图片地址当成已读取内容；清理旧证据使用独立的 `visual_prune` 与显式确认。
 12. 需要无障碍断言时，在已打开的页面上调用 `accessibility_scan`，先按 `failOnImpact` 报告状态，再列出具体规则、impact、帮助链接、对比度与键盘问题；`issues` 不能仅凭视觉通过忽略。检查 `skippedFrames`，不要把未扫描 frame 当成通过。键盘审计只做 Tab，不触发提交；若 `possibleTrap` 或 `focus-indicator-missing` 为真，应展示顺序与元素摘要，必要时人工复核。历史通过 `accessibility_audits` 回查，清理只使用显式确认的 `accessibility_prune`。
 13. 需要浏览器或响应式覆盖时，先用 `matrix_profiles` 选择预设或构造明确 targets，再以 `matrix_run` 对项目内测试文件启动矩阵。分别报告 `passed / failed / blocked / timed_out / stopped`，把 `BROWSER_NOT_INSTALLED` 作为未覆盖原因而不是测试失败或通过；不得声称未安装浏览器已被覆盖，也不得静默下载浏览器。用 `matrix_get` 查看浏览器 / 设备专属失败与日志，需要跨轮判断时调用 `matrix_compare`；停止长任务使用 `matrix_stop`，清理旧记录只使用显式确认的 `matrix_prune`，不要把单个目标通过当成整个矩阵通过。
+14. 只有既有语义定位需要一个可见、主文档、强语义元素的外观补充时，才先对当前 `ref` 调用 `visual_anchor_capture`。解析必须调用 `visual_anchor_resolve` 并检查同视口、搜索范围、视觉分数、领先边际、语义兼容和 `nameChanged`；`matched=false` 时不得用坐标兜底。只有返回的安全 `recommended` 语义定位器才能交给后续探测、计划或脚本流程；禁止把锚点区域、bbox 或截图坐标转换为点击动作。需要看图时显式调用 `visual_image(kind=anchor)`，清理只使用确认后的 `visual_anchor_prune`。
 
 浏览器探索动作与边界：
 
