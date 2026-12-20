@@ -2,7 +2,12 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import SlideOverDrawer from './SlideOverDrawer';
 import { hydrateAppConfig } from '../../lib/app-config';
 import { streamChat, type ChatMessage } from '../../lib/llm';
-import { loadSettings, onSettingsChanged, type LLMSettings } from '../../lib/settings';
+import {
+  isModelConfigured,
+  loadSettings,
+  onSettingsChanged,
+  type LLMSettings,
+} from '../../lib/settings';
 import {
   applyTestReportDraft,
   createTestReportDraft,
@@ -49,9 +54,7 @@ export default function TestReportReviewDrawer({
   const [notice, setNotice] = useState('');
   const abortRef = useRef<AbortController | null>(null);
 
-  const modelReady = Boolean(
-    settings?.baseURL && settings.model && (settings.providerType === 'ollama' || settings.apiKey),
-  );
+  const modelReady = Boolean(isModelConfigured(settings));
 
   useEffect(() => {
     void hydrateAppConfig()

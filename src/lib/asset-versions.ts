@@ -1,4 +1,13 @@
-export type AssetVersionType = 'template' | 'skill' | 'business_map' | 'evidence_bundle';
+export type AssetVersionType =
+  | 'template'
+  | 'skill'
+  | 'business_map'
+  | 'evidence_bundle'
+  | 'requirement_document'
+  | 'test_case'
+  | 'test_report'
+  | 'automation_project'
+  | 'automation_script';
 export type AssetInstallOperation = 'install' | 'rollback';
 
 export interface AssetSpace {
@@ -74,6 +83,11 @@ export const ASSET_VERSION_TYPE_LABEL: Record<AssetVersionType, string> = {
   skill: '技能',
   business_map: '业务地图',
   evidence_bundle: '证据包',
+  requirement_document: '需求文档',
+  test_case: '功能用例',
+  test_report: '测试报告',
+  automation_project: '自动化项目',
+  automation_script: '自动化脚本',
 };
 
 export const ASSET_VERSION_TYPE_HINT: Record<AssetVersionType, string> = {
@@ -81,6 +95,11 @@ export const ASSET_VERSION_TYPE_HINT: Record<AssetVersionType, string> = {
   skill: '填写当前来源空间内的技能 ID',
   business_map: '固定发布来源空间完整业务地图，不包含登录凭据',
   evidence_bundle: '填写已有用例运行 ID 和证据包 ID，仅归档脱敏快照',
+  requirement_document: '填写需求文档库内文件或目录的相对路径',
+  test_case: '填写用例管理内文件或目录的相对路径',
+  test_report: '填写报告管理内文件或目录的相对路径',
+  automation_project: '填写已登记自动化项目的 ID；发布会排除密钥、登录态和运行缓存',
+  automation_script: '填写项目 ID 和项目内脚本相对路径，不执行脚本',
 };
 
 export const ASSET_DIFF_STATUS_LABEL: Record<AssetDiffItem['status'], string> = {
@@ -155,6 +174,8 @@ export async function publishAssetVersion(input: {
   assetId?: string;
   runId?: string;
   bundleId?: string;
+  projectId?: string;
+  scriptPath?: string;
   name?: string;
   note?: string;
   idempotencyKey: string;

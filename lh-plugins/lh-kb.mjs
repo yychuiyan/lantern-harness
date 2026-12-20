@@ -7,7 +7,21 @@ import path from 'node:path';
 
 import { getDataRoot } from '../builtin/session/space-context.mjs';
 import { resolveContentRoot } from '../builtin/session/space-layout.mjs';
+import {
+  deleteKnowledgeDocument,
+  getKnowledgeCategories,
+  knowledgeGenerationContext,
+  listKnowledgeDocuments,
+  readKnowledgeDocument,
+  renameKnowledgeDocument,
+  saveValidatedKnowledgeGeneration,
+  searchKnowledgeDocuments,
+  updateKnowledgeCategories,
+  validateKnowledgeGeneration,
+  writeKnowledgeDocument,
+} from '../builtin/knowledge/service.mjs';
 import { DOC_ROOT_DIRS } from './lh-project-docs.mjs';
+import { isPluginOnInSpace } from './plugin-prompts.mjs';
 
 const PREFIX = '/__tb_kb';
 const ROOTS = [DOC_ROOT_DIRS.knowledge.dirName, DOC_ROOT_DIRS.templates.dirName];
@@ -118,7 +132,131 @@ export function lhKbPlugin() {
             });
           }
 
+          const root = getDataRoot();
+          const enabled = isPluginOnInSpace('knowledge', root);
+          const libraryEnabled = isPluginOnInSpace('knowledgeLib', root);
+          const generationEnabled = isPluginOnInSpace('knowledgeGen', root);
+          const requireEither = () => {
+            if (!enabled && !libraryEnabled) {
+              return sendJson(res, 403, {
+                ok: false,
+                error: '请开启「知识库检索」或「知识库管理」',
+              });
+            }
+          };
+          const requireLibrary = () => {
+            if (!libraryEnabled) {
+              return sendJson(res, 403, { ok: false, error: '请开启「知识库管理」' });
+            }
+          };
+          const requireGeneration = () => {
+            if (!generationEnabled || !libraryEnabled) {
+              return sendJson(res, 403, {
+                ok: false,
+                error: '请同时开启「生成知识库」和「知识库管理」',
+              });
+            }
+          };
+          const parseBody = async (req) => JSON.parse((await readBody(req)) || '{}');
+
+          if (url === `${PREFIX}/mcp/search` && req.method === 'POST') {
+            const blocked = requireEither();
+            if (blocked) return blocked;
+            return sendJson(res, 200, {
+              ok: true,
+              ...searchKnowledgeDocuments(root, await parseBody(req)),
+            });
+          }
+          if (url === `${PREFIX}/mcp/read` && req.method === 'POST') {
+            const blocked = requireEither();
+            if (blocked) return blocked;
+            const body = await parseBody(req);
+            const fileName = String(body.path || '').replace(/^知识库管理\//, '');
+            return sendJson(res, 200, {
+              ok: true,
+              ...readKnowledgeDocument(root, fileName),
+            });
+          }
+          if (url === `${PREFIX}/manage/list` && req.method === 'POST') {
+            const blocked = requireLibrary();
+            if (blocked) return blocked;
+            return sendJson(res, 200, { ok: true, ...listKnowledgeDocuments(root) });
+          }
+          if (url === `${PREFIX}/manage/read` && req.method === 'POST') {
+            const blocked = requireLibrary();
+            if (blocked) return blocked;
+            return sendJson(res, 200, {
+              ok: true,
+              ...readKnowledgeDocument(root, (await parseBody(req)).path),
+            });
+          }
+          if (url === `${PREFIX}/manage/write` && req.method === 'POST') {
+            const blocked = requireLibrary();
+            if (blocked) return blocked;
+            return sendJson(res, 200, {
+              ok: true,
+              ...writeKnowledgeDocument(root, await parseBody(req)),
+            });
+          }
+          if (url === `${PREFIX}/manage/rename` && req.method === 'POST') {
+            const blocked = requireLibrary();
+            if (blocked) return blocked;
+            return sendJson(res, 200, {
+              ok: true,
+              ...renameKnowledgeDocument(root, await parseBody(req)),
+            });
+          }
+          if (url === `${PREFIX}/manage/delete` && req.method === 'POST') {
+            const blocked = requireLibrary();
+            if (blocked) return blocked;
+            return sendJson(res, 200, {
+              ok: true,
+              ...deleteKnowledgeDocument(root, await parseBody(req)),
+            });
+          }
+          if (url === `${PREFIX}/categories` && req.method === 'GET') {
+            if (!libraryEnabled && !generationEnabled) {
+              return sendJson(res, 403, { ok: false, error: '请开启知识库管理或生成知识库' });
+            }
+            return sendJson(res, 200, { ok: true, ...getKnowledgeCategories(root) });
+          }
+          if (url === `${PREFIX}/categories/update` && req.method === 'POST') {
+            if (!libraryEnabled && !generationEnabled) {
+              return sendJson(res, 403, { ok: false, error: '请开启知识库管理或生成知识库' });
+            }
+            return sendJson(res, 200, {
+              ok: true,
+              ...updateKnowledgeCategories(root, await parseBody(req)),
+            });
+          }
+          if (url === `${PREFIX}/generate/context` && req.method === 'POST') {
+            const blocked = requireGeneration();
+            if (blocked) return blocked;
+            return sendJson(res, 200, {
+              ok: true,
+              ...knowledgeGenerationContext(root, await parseBody(req)),
+            });
+          }
+          if (url === `${PREFIX}/generate/validate` && req.method === 'POST') {
+            const blocked = requireGeneration();
+            if (blocked) return blocked;
+            return sendJson(res, 200, {
+              ok: true,
+              ...validateKnowledgeGeneration(root, await parseBody(req)),
+            });
+          }
+          if (url === `${PREFIX}/generate/save` && req.method === 'POST') {
+            const blocked = requireGeneration();
+            if (blocked) return blocked;
+            return sendJson(res, 200, {
+              ok: true,
+              ...saveValidatedKnowledgeGeneration(root, await parseBody(req)),
+            });
+          }
+
           if (url === `${PREFIX}/search` && req.method === 'POST') {
+            const blocked = requireEither();
+            if (blocked) return blocked;
             const body = JSON.parse((await readBody(req)) || '{}');
             const q = String(body.query ?? '')
               .trim()
@@ -175,6 +313,8 @@ export function lhKbPlugin() {
           }
 
           if (url === `${PREFIX}/read` && req.method === 'POST') {
+            const blocked = requireEither();
+            if (blocked) return blocked;
             const body = JSON.parse((await readBody(req)) || '{}');
             const rel = safeRelPath(body.path);
             if (!rel) return sendJson(res, 400, { error: 'invalid path' });

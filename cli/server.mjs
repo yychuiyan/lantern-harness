@@ -9,6 +9,7 @@ import connect from 'connect';
 import sirv from 'sirv';
 
 import { lhConfigPlugin } from '../lh-plugins/lh-config.mjs';
+import { lhModelGatewayPlugin } from '../lh-plugins/lh-model-gateway.mjs';
 import { lhBashPlugin } from '../builtin/session/lh-bash.mjs';
 import { lhFsPlugin } from '../builtin/session/lh-fs.mjs';
 import { lhSchedulePlugin } from '../builtin/session/lh-schedule.mjs';
@@ -106,6 +107,7 @@ function attachPlugins(app, dataRoot) {
     lhUpdatePlugin(),
     lhNavGroupsPlugin(),
     lhConfigPlugin(),
+    lhModelGatewayPlugin(),
     lhResourcesPlugin(),
     lhAttachPlugin(),
     lhMcpPlugin(),

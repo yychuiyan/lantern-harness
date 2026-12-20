@@ -51,9 +51,9 @@
 | `lantern_mcp_tools` / `lantern_mcp_call`                                     | 发现并复用当前空间外接 MCP 工具             | 调用可写    |
 | `lantern_capabilities`                                                       | 查询版本、能力域、功能开关和契约版本        | 否          |
 | `lantern_model_status`                                                       | 查询脱敏模型能力与本机 Ollama 健康状态      | 否          |
-| `lantern_api_run_preview`                                                    | 校验并规范化 API 场景，不执行请求           | 否          |
+| `lantern_api_import_openapi` / `lantern_api_run_preview`                     | 导入 OpenAPI / Swagger 或校验 API 场景      | 否          |
 | `lantern_api_run_submit` / `list` / `get` / `cancel`                         | 提交、查询和停止 HTTP API 场景运行          | 是          |
-| `lantern_perf_run_preview`                                                   | 校验并规范化性能场景，不制造负载            | 否          |
+| `lantern_perf_import_script` / `lantern_perf_run_preview`                    | 静态导入 k6 / JMeter / Locust 或校验场景    | 否          |
 | `lantern_perf_run_submit` / `list` / `get` / `cancel`                        | 显式确认、提交、查询和停止 HTTP 性能运行    | 是          |
 | `lantern_quality_plan_preview`                                               | 校验质量门禁计划，不保存、不评估            | 否          |
 | `lantern_quality_plan_create` / `update` / `list` / `get`                    | 创建、更新和读取测试计划                    | 创建/更新是 |
@@ -69,6 +69,14 @@
 | `lantern_asset_version_publish` / `list` / `get` / `file`                    | 发布、查询不可变跨空间资产版本              | 发布是      |
 | `lantern_asset_version_diff` / `preview` / `installations`                   | 比较版本、生成安装预览、读取安装历史        | 否          |
 | `lantern_asset_version_apply`                                                | 带预览 revision 显式安装或回滚              | 是          |
+| `lantern_asset_version_drift` / `lantern_asset_sync_policy_list`             | 检查本地漂移、读取同步策略与到期时间        | 否          |
+| `lantern_asset_sync_policy_save` / `run`                                     | 保存策略、立即同步并返回冲突预览            | 是          |
+| `lantern_asset_retention_preview` / `prune`                                  | 预览或显式确认清理旧版本                    | 清理是      |
+| `lantern_knowledge_*`                                                        | 检索、读写、分类、生成上下文 / 校验 / 入库  | 写入是      |
+| `lantern_todos` / `lantern_tasks` / `lantern_report_*`                       | 待办任务 CRUD、汇报选材 / 预览 / 归档       | 写入是      |
+| `lantern_pm_records` / `lantern_life_records` / `lantern_life_plan_review`   | 本地项目 / 人生 CRUD、关系调整与 OKR 审阅   | 写入是      |
+| `lantern_workflow_batch_preview` / `apply`                                   | 技能 / 模板批量差异、冲突与确认应用         | apply 是    |
+| `lantern_uiauto_platform_*`                                                  | 探测、受控原生 App / 小程序会话、动作与脚本 | 会话是      |
 | `lantern_job_submit` / `get` / `events` / `wait` / `cancel`                  | 提交、观察和取消统一异步 Job                | 提交/取消是 |
 | `lantern_job_pause` / `handoff` / `resume`                                   | 暂停、人工接管和从检查点恢复 Job            | 是          |
 | `lantern_agent_trajectory_export`                                            | 将人工确认通过的 Agent 轨迹预览为脚本       | 否          |
@@ -195,7 +203,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、15 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / 模型 / 接口测试 / 性能测试 / 质量门禁 / 凭据治理 / 跨空间资产版本 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵、跨平台适配、本机模型、HTTP API 场景、固定并发性能执行、质量门禁、凭据治理和本机跨空间资产版本能力；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / visualAnchors / visualObjects / accessibilityAudit / browserMatrix / platformAdapters / localModels / apiTesting / performanceTesting / qualityGates / credentialGovernance / assetVersionGovernance=true`，`contracts.model` 返回 Ollama 原生端点与边界，`contracts.api` 返回 HTTP 场景、断言语义、限额和安全边界，`contracts.performance` 返回固定并发模型、指标、阈值、限额与负载确认边界，`contracts.qualityGates` 明确 `mode=personal-single-user`、`teamMode=false`、结果源、规则、签核摘要绑定与限额，`contracts.credentialGovernance` 明确引用-only、个人模式、明文字段拒绝、路径脱敏、预检决策、默认关闭的执行门禁与审计边界，`contracts.assetGovernance` 明确本机共享、不可变版本、预览确认和禁止远程同步。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、19 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / 模型 / 接口测试 / 性能测试 / 质量门禁 / 凭据治理 / 跨空间资产版本 / 外部缺陷适配 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵、跨平台适配、本机模型、HTTP API 深度执行、多步骤性能执行、质量门禁、凭据治理、本机跨空间资产版本、知识库服务、个人工作 CRUD、项目关系批量预览、OKR 审阅、工作汇报选材、技能 / 模板批量预览和无头领域档；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`。`contracts.api` 返回请求体类型、条件 / 循环 / 并行、脚本限额与安全边界，`contracts.performance` 返回多步骤 VU、时间序列、监控、导入、指标与负载确认边界，`contracts.externalDefectAdapters` 明确凭据引用、只读识别与显式提交边界。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 `lantern_model_status` 只返回提供商 ID / 名称 / 类型、模型、脱敏主机、配置状态、声明的上下文窗口与工具 / 视觉能力，以及本机 Ollama 健康摘要；不会返回 API Key、Cookie、密码或原始私有配置。默认 `probe=true` 时会只读探测 Ollama 版本和已安装模型，传 `probe=false` 可关闭探测。原生探测只允许 loopback，不跟随重定向；远程 Ollama 按 OpenAI-compatible 提供商接入。
 
@@ -236,25 +244,25 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 
 ## HTTP API 测试执行
 
-先开启「接口测试执行」插件，再用 `lantern_api_run_preview` 校验场景，或直接通过 `lantern_api_run_submit` / `lantern_job_submit(queueKind="api_run")` 提交。场景由 `baseURL`、可选 `allowedOrigins / variables`、顺序 `requests` 组成；每个请求必须包含至少一条 `assertions`。变量支持 `{{name}}`，凭据使用 `{{env:NAME}}`，从进程环境或空间 `.env` 读取且不返回。
+先开启「接口测试执行」插件，再用 `lantern_api_import_openapi` 静态导入 OpenAPI 3.x / Swagger 2.0 JSON 或 YAML，或用 `lantern_api_run_preview` 校验场景，或直接通过 `lantern_api_run_submit` / `lantern_job_submit(queueKind="api_run")` 提交。场景由 `baseURL`、可选 `allowedOrigins / variables`、`requests` 组成；每个请求必须包含至少一条 `assertions`。变量支持 `{{name}}`，凭据使用 `{{env:NAME}}`，从进程环境或空间 `.env` 读取且不返回。
 
 提交返回 `runId` 和统一 `queue_task` Job。后续可用 `lantern_job_get / events / wait / cancel` 观察队列生命周期，用 `lantern_api_run_get` 读取逐步请求、状态码、耗时、断言和脱敏响应，用 `lantern_api_run_cancel` 停止；`lantern_job_evidence` 对 `api_run` 提供 `api-run-record`，可纳入 Run Bundle。
 
 默认从 `baseURL` 自动授权一个 origin；绝对 URL 与重定向目标都必须显式列入 `allowedOrigins`。跨 origin 重定向会移除 Authorization，未授权跳转阻断运行。敏感请求头 / query / body 字段和变量只接受环境引用或敏感名称的响应提取变量，直接明文在预览或提交时拒绝。响应正文最多读取 2MB，运行证据裁剪为 64KB；Authorization、Cookie、Set-Cookie、API Key、Token、密码、敏感查询参数和敏感 JSON 字段均不返回。
 
-当前只执行顺序 HTTP 请求；首版不包含 multipart 文件上传、GraphQL / gRPC、脚本钩子、循环 / 条件分支或业务流并行放大。单请求固定并发性能负载由独立的性能测试执行能力提供。
+请求支持 `bodyType=json / text / form / multipart / graphql`，单字段 multipart 上限 512KB；`when` 可条件跳过，`repeat.count / concurrency / forEach` 可在 50 次循环和 10 并发上限内重复或并行，`script.preRequest / postResponse` 最长 20,000 字符并限制危险宿主访问。OpenAPI 导入只返回待审阅场景，不执行文档中的脚本或请求。当前不提供 gRPC；性能负载由独立能力执行。
 
 ## HTTP 性能测试执行
 
-先开启「性能测试执行」插件，再用 `lantern_perf_run_preview` 校验场景，或通过 `lantern_perf_run_submit` / `lantern_job_submit(queueKind="perf_run")` 提交。预览只规范化 JSON，不发出请求；真正提交必须在工具参数中独立传入 `confirmLoad=true`，`lantern_job_submit` 则要求在 `payload.confirmLoad=true` 明确确认。该确认不能由预览成功或模型自然语言代替。
+先开启「性能测试执行」插件，可用 `lantern_perf_import_script` 静态导入 k6 / JMeter / Locust，再用 `lantern_perf_run_preview` 校验场景，或通过 `lantern_perf_run_submit` / `lantern_job_submit(queueKind="perf_run")` 提交。导入不保存来源脚本、不执行动态逻辑，无法映射的阈值、请求体或逻辑会明确警告。预览只规范化 JSON，不发出请求；真正提交必须独立传入 `confirmLoad=true`，该确认不能由预览成功或模型自然语言代替。
 
-场景由 `baseURL`、可选 `allowedOrigins / variables / expectedStatuses`、单个 `target`、`load` 和确定性 `thresholds` 组成。首版负载模型为固定并发：`concurrency` 1–100、`durationSeconds` 1–3600、`rampUpSeconds` 小于持续时长、`maxRequests` 最多 200,000。HTTP 请求复用 API 测试的变量、`{{env:NAME}}`、敏感字段引用、origin 白名单和重定向逐跳校验；Authorization、Cookie、密码与敏感请求字段不得写明文。
+场景由 `baseURL`、可选 `allowedOrigins / variables / expectedStatuses`、`steps`（或兼容的单 `target`）、`load`、`monitoring` 和确定性 `thresholds` 组成。固定并发 VU 每轮按顺序执行完整步骤链并在步骤间传递提取变量，最多 50 步；`concurrency` 1–100、`durationSeconds` 1–3600、`maxRequests` 最多 200,000。HTTP 请求复用 API 测试的变量、`{{env:NAME}}`、敏感字段引用、受控脚本、origin 白名单和重定向逐跳校验。
 
-提交返回 `runId` 与统一 `queue_task` Job，队列类型为 `perf_run`，同一 origin 使用 `api-origin:<origin>` 资源键，因此与 API 任务及同源性能任务互斥，`maxAttempts=1`，失败后不会自动重放真实负载。用 `lantern_job_get / events / wait / cancel` 观察队列生命周期，用 `lantern_perf_run_get` 读取进度、RPS、响应字节吞吐、成功率、错误率、min / mean / p50 / p90 / p95 / p99 / max 延迟、状态码 / 错误分布和逐条阈值判定；`lantern_perf_run_cancel` 会中止在途 fetch 并保留取消前已采集的指标。
+提交返回 `runId` 与统一 `queue_task` Job，队列类型为 `perf_run`，同一 origin 使用 `api-origin:<origin>` 资源键，因此与 API 任务及同源性能任务互斥，`maxAttempts=1`，失败后不会自动重放真实负载。`lantern_perf_run_get` 读取进度、RPS、延迟 / 错误、`timeSeries`、`stepMetrics`、`monitoring` 与阈值；时间序列约每 500ms 采样、最多 7201 点。`monitoring` 最多 4 个 webhook，只接收脱敏计数摘要；投递失败返回 `monitoringErrors` 并把运行标为失败。
 
 阈值类型为 `errorRate / successRate / requestsPerSecond / meanLatencyMs / p50LatencyMs / p90LatencyMs / p95LatencyMs / p99LatencyMs / maxLatencyMs / failedRequests / completedRequests`，操作符为 `less_than / less_than_or_equal / greater_than / greater_than_or_equal / equals / not_equals`。默认只有 2xx 成功，可用 `expectedStatuses` 显式声明；全部阈值通过且没有未受错误率 / 成功率阈值管理的失败或收尾中止才是 `passed`。响应最多消费 64KB，流量口径为实际读取字节；持续时长到达后，在途请求最多再等待 2 秒，仍未完成则计入 `abortedRequests` 并使结果失败。
 
-场景与结果保存在 `.lantern/local/perf-runner/runs/`。`lantern_job_evidence` 对 `perf_run` 提供 `perf-run-record`，可纳入 Run Bundle。首版不支持多步骤业务流自动放大、动态脚本、条件分支、分布式压测机、实时时间序列存储、APM 联动或 k6 / JMeter / Locust 脚本导入。
+场景、时间序列与结果保存在 `.lantern/local/perf-runner/runs/`。`lantern_job_evidence` 对 `perf_run` 提供 `perf-run-record`，可纳入 Run Bundle。仍不支持分布式压测机、远程 Worker 或内置 APM 厂商 SDK；导入器不执行任意来源脚本。
 
 ## 质量门禁
 
@@ -272,17 +280,29 @@ Case Execution Plan 与自动化批次已经接入同一队列。计划启动会
 
 `lantern_executor_policy_save` 为 `api_run / perf_run / ui_automation / case_execution / oracle / model` 保存允许环境、绑定引用、启用状态、确认要求和 `enforcementMode=off / warn / enforce`。默认 `off` 不改写或拦截旧执行；`warn` 只记录真实执行观察；`enforce` 在 API、性能、UI 自动化 / 自动化批次、用例执行 / 目标 Agent / 执行计划、Oracle 与可受控服务端模型入口强制判定，并返回 `CREDENTIAL_EXECUTION_BLOCKED` 或 `CREDENTIAL_CONFIRMATION_REQUIRED`。`lantern_credential_preflight` 确定性返回 `allow / warn / confirm / block`：策略缺失或停用、环境不允许、引用用途或环境不匹配、引用不存在或过期会阻断；轮换到期在高风险与生产环境阻断；生产环境、高风险凭据或策略要求确认时先返回 `confirm`，传 `confirmHighRisk=true` 后得到允许并生成 10 分钟、绑定执行器 / 环境 / 策略 revision 的一次性本机授权，enforce 真实执行成功时自动消费。也可在本地 HTTP 执行请求中传 `confirmCredentialUse=true`。审计记录登记、修改、轮换、删除、策略保存、预检与真实门禁结果，不保存秘密值或本机绝对路径。
 
-治理 registry、短期授权与审计保存在 `.lantern/local/credential-governance/`。浏览器直连 Provider 的模型请求不在服务端网关内，不能通过该门禁强制；受控服务端会话入口已接入。`secret:名称` 由调用端解析，Lantern 只登记并标记 `unverified`，不验证秘密内容或执行自动轮换。
+治理 registry、短期授权与审计保存在 `.lantern/local/credential-governance/`。模型入口现统一经过本机 `/__tb_model_gateway`：浏览器聊天、设置页模型发现、服务端会话与无头调用都解析当前空间 Provider 引用并执行 `model` 门禁；真实 Key 不进入 `models.json`、页面响应或运行记录。`secret:name` 只在本机受限目录解析，模型秘密不自动轮换；通用凭据登记中的外部 `secret:名称` 仍由调用端解析并保持 `unverified`。
 
 ## 跨空间版本治理
 
-先开启「跨空间版本治理」插件。该能力只在本机共享测试模板、标准技能、业务地图和脱敏证据包，版本仓库位于用户配置目录 `asset-versions/`，不提供远程同步、远程 HTTP MCP 服务端或团队权限。
+先开启「跨空间版本治理」插件。该能力只在本机共享模板、技能、业务地图、脱敏证据包、需求文档、功能用例、测试报告、自动化项目和脚本，版本仓库位于用户配置目录 `asset-versions/`，不提供远程同步、远程 HTTP MCP 服务端或团队权限。自动化项目 / 脚本发布会排除密钥、登录态、依赖和运行缓存，恢复到 `自动化项目/版本资产/` 后不会自动执行。
 
 - `lantern_asset_version_publish` 从当前或已登记的本机来源空间发布不可变版本，要求幂等键；`list / get / file` 只读版本元数据与文件。
 - `lantern_asset_version_diff` 按文件 SHA-256 比较同类型的两个历史版本。
 - `lantern_asset_version_preview` 只生成 30 分钟有效的安装或回滚预览，返回目标空间、目标资产和逐文件新增 / 修改 / 删除 / 未变化摘要。
 - `lantern_asset_version_apply` 必须带用户确认过的预览 revision、`confirm=true` 和幂等键。目标在预览后变化会拒绝；覆盖模板、技能或业务地图前自动发布原资产备份版本。证据包只归档到目标空间 `证据包归档/<versionId>/`，不会创建新运行记录。
 - `lantern_asset_version_installations` 读取目标空间安装、回滚、前一版本和自动备份版本记录。技能安装保留目标空间插件绑定与启停，业务地图安装保留目标 revision 递增。
+- `lantern_asset_version_drift` 比较指定空间当前内容与最近安装哈希。`lantern_asset_sync_policy_save / list / run` 保存和运行定时同步策略：无漂移时可按策略自动升级，本地已改则返回 `conflict` 与预览，不覆盖人工修改。
+- `lantern_asset_retention_preview / prune` 按每组最近数量、保留天数和固定版本生成清理候选；安装记录与备份版本受保护，`prune` 必须显式 `confirm=true`。
+
+## 知识库、个人工作与批量工作流
+
+- **知识库**：`lantern_knowledge_search / read / documents` 读取当前空间真实文档；写入、改名和删除都要带最近内容 revision，删除移动到本机可恢复废纸篓。分类维护使用 `lantern_knowledge_categories / category_update`。生成链路为 `generation_context → generation_validate → generation_save`：质量校验通过后仍需 `confirm=true`，保存使用唯一文件名和幂等回执。分类只写 frontmatter，不创建子目录。
+- **待办与任务**：`lantern_todos / lantern_tasks` 以 list / create / update / delete 调用现有领域 HTTP 校验，保留日期推导、状态手动锁定、任务关联和完成态语义。
+- **项目四类记录**：`lantern_pm_records` 支持项目、迭代、需求、缺陷 CRUD。`batch_preview` 会模拟更新 / 删除并返回引用清理、级联对象和前后数量；`batch_apply` 必须带预览 revision 与 `confirm=true`，状态变化后拒绝。外部缺陷提交工具与本地区块缺陷看板相互独立。
+- **人生管理**：`lantern_life_records` 管理六张表；`lantern_life_plan_review` 只读对照年度计划、Objective、KR 任务 / 待办与复盘，返回年度不一致、孤立关联和复盘缺失。
+- **工作汇报**：`lantern_report_context` 按日报 / 周报 / 月报或自定义区间读取待办、任务、测试统计和用例执行，每个来源明确为 `ok / empty / missing`；`report_preview` 固化内容与缺口并返回 previewRevision；`report_archive` 必须确认并带目标文件 revision 与幂等键。
+- **技能与模板批量变更**：`lantern_workflow_batch_preview` 对技能创建 / 更新和模板文本 / 二进制写入、改名、可恢复删除计算差异与冲突；技能更新要求当前 hash，模板要求当前 revision。`apply` 前重新计算预览，变化或冲突即拒绝；中途失败返回已完成回执，不宣称整批成功。
+- **无头工具档**：`lantern-readonly` 只开放领域读取；`lantern` 在非只读权限下开放经领域 API 校验的写入。只读权限自动降档，不允许模型通过提示词绕过。
 
 ## 自动化批次分片、重跑与汇总
 
@@ -570,7 +590,7 @@ UI 自动化闭环分为项目、原子评估、探索写盘、流程编排和�
 13. 需要浏览器或响应式覆盖时，先用 `matrix_profiles` 选择预设或构造明确 targets，再以 `matrix_run` 对项目内测试文件启动矩阵。分别报告 `passed / failed / blocked / timed_out / stopped`，把 `BROWSER_NOT_INSTALLED` 作为未覆盖原因而不是测试失败或通过；不得声称未安装浏览器已被覆盖，也不得静默下载浏览器。用 `matrix_get` 查看浏览器 / 设备专属失败与日志，需要跨轮判断时调用 `matrix_compare`；停止长任务使用 `matrix_stop`，清理旧记录只使用显式确认的 `matrix_prune`，不要把单个目标通过当成整个矩阵通过。
 14. 只有既有语义定位需要一个可见、主文档、强语义元素的外观补充时，才先对当前 `ref` 调用 `visual_anchor_capture`。解析必须调用 `visual_anchor_resolve` 并检查同视口、搜索范围、视觉分数、领先边际、语义兼容和 `nameChanged`；`matched=false` 时不得用坐标兜底。只有返回的安全 `recommended` 语义定位器才能交给后续探测、计划或脚本流程；禁止把锚点区域、bbox 或截图坐标转换为点击动作。需要看图时显式调用 `visual_image(kind=anchor)`，清理只使用确认后的 `visual_anchor_prune`。
 15. 需要对 Canvas、图表、地图或上传预览留证时，对当前视觉节点或其容器调用 `visual_object_capture`，显式提供能确定的 `kindHint`，否则报告真实 `kindSource` 与 `generic`。可用 `analysis.blank`、边缘密度和内容覆盖描述证据状态，但不能仅凭非空白判业务正确；用 `visual_object_compare` 区分 exact、外观变化和类型不可比。对象证据没有语义定位器，不得把 region / bbox 转成点击；看图只使用 `visual_image(kind=object)`，清理只使用确认后的 `visual_object_prune`。
-16. 规划移动或原生自动化前先调用 `lantern_uiauto_platforms`。只有 `available=true` 且目标和所需能力匹配的适配器才可进入执行规划；移动 Web 模拟必须报告 `realDevice=false`，不能称作真机覆盖。Appium 与小程序当前为 `planned / available=false`，应展示所需外部依赖和 `ADAPTER_NOT_IMPLEMENTED`，不得用 Playwright、HTTP 或静态截图伪造执行结果。当前接口为只读，任何后续跨平台运行都必须先通过真实会话、UI hierarchy / component tree、唯一动作、证据、停止与清理纵向验收。
+16. 规划移动或原生自动化前先调用 `lantern_uiauto_platforms`；真实会话前再调用 `lantern_uiauto_platform_probe`。只有探测成功、`available=true` 且目标和所需能力匹配的适配器才可进入执行规划；移动 Web 模拟必须报告 `realDevice=false`，不能称作真机覆盖。Appium 默认 `APPIUM_RUNTIME_NOT_PROBED`，小程序默认 `MINIPROGRAM_RUNTIME_NOT_PROBED`，并展示所需外部依赖；它们只允许本机回环运行时，使用 `lantern_uiauto_platform_session_open / snapshot / action / screenshot / close` 时动作必须列入 `allowedActions`。不得用 Playwright、HTTP 或静态截图伪造执行结果，也不能把开发者工具模拟称作真机证据。
 
 浏览器探索动作与边界：
 
@@ -759,11 +779,11 @@ Lantern 对需求分析内容计算稳定的 `revision` 指纹。所有修改已
 
 ## 当前范围
 
-当前覆盖需求文档、需求分析、测试点、需求拆解 XMind、模型能力与本机 Ollama 健康、原生 HTTP API 场景、固定并发性能执行、质量门禁、凭据治理与 Executor Policy 预检、按功能 / 接口 / 性能 / 自动化类型分派的用例生成与审查、UI 自动化项目准备、功能用例转 UI 自动化、受控页面探索与脚本写入、自动化正式运行、单条用例执行与写回、缺陷规则与提交、业务地图读写 / 登录 / 本地资料 / AI 识别，以及当前空间外接 MCP 的通用发现与调用。外接 MCP 与工作台使用同一份连接配置；这不等于将所有内置插件或所有 HTTP API 都当作稳定的 MCP 契约，后续能力仍通过同一 Bridge 模式扩展。
+当前覆盖需求文档、需求分析、测试点、需求拆解 XMind、模型能力与本机 Ollama 健康、HTTP API 深度场景与 OpenAPI 导入、多步骤性能执行与脚本导入、质量门禁、凭据治理与 Executor Policy 预检、按功能 / 接口 / 性能 / 自动化类型分派的用例生成与审查、Playwright / pytest / Selenium 脚手架、受控 Appium / 小程序会话、功能用例转 UI 自动化、受控页面探索与脚本写入、自动化正式运行、单条用例执行与写回、外部缺陷适配器、业务地图读写 / 登录 / 本地资料 / AI 识别、知识库、待办 / 任务、项目与人生管理、工作汇报真实材料、技能 / 模板批量预览，以及当前空间外接 MCP 的通用发现与调用。外接 MCP 与工作台使用同一份连接配置；这不等于将所有内置插件或所有 HTTP API 都当作稳定的 MCP 契约，后续能力仍通过同一 Bridge 模式扩展。
 
 ## 缺陷提交
 
-先在 Lantern 的「插件仓库 → 测试技能」开启「缺陷规则」，进入侧栏同名页面，通过「新建规则」独立配置模板，再在提交页选择。当前腾讯文档适配会复用已有 MCP 连接；其他平台接入对应连接器后可使用同一套规则和任务卡。
+先在 Lantern 的「插件仓库 → 测试技能」开启「缺陷规则」，进入侧栏同名页面，通过「新建规则」独立配置模板，再在提交页选择。腾讯文档适配复用已有 MCP 连接；JIRA / 禅道使用统一字段适配接口；`mcp://server/tool` 使用已连接 MCP 的字段识别、提交和回执工具。外部凭据只接受引用，字段识别只读，提交必须经过草稿确认。
 
 仓库提供 `skills/lantern-defect-submit/SKILL.md`，可复制到 `~/.agents/skills/lantern-defect-submit/`。已有 Lantern MCP 配置继续使用，新会话重新发现以下工具。
 
@@ -772,6 +792,7 @@ Lantern 对需求分析内容计算稳定的 `revision` 指纹。所有修改已
 - `lantern_defect_submit` 在用户明确要求最终提交（如「提个缺陷」「提交缺陷」）或确认草稿后，传草稿 id 和 revision 提交；「生成缺陷」「先做草稿」「预览」不触发提交。
 - `lantern_defect_receipt` 查询同一草稿回执，必要时回读远端记录。
 - `lantern_defect_drafts` 列出当前空间的缺陷草稿和提交状态，防止重复生成或遗漏待核验记录。
+- `lantern_defect_adapters` 返回当前外部适配器契约；`lantern_defect_rule_inspect / save` 的 `adapterOptions` 可为 JIRA / 禅道传入 `projectKey / issueTypeId / productId / tokenRef`，或为通用 MCP 传入 `server / inspectTool / submitTool / receiptTool`。明文 token / password 字段会拒绝。
 
 选项和关联记录使用上下文中的 ID。只在 status 为 submitted 时报告成功，pending 继续核验。用户要求提缺陷时，保存草稿后直接提交同一版本；只有明确要求生成草稿或先预览时才停在保存与预览。
 

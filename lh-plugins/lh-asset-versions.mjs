@@ -8,11 +8,18 @@ import {
   applyAssetInstall,
   diffAssetVersions,
   getAssetVersion,
+  inspectAssetDrift,
   listAssetInstallations,
+  listAssetSyncPolicies,
   listAssetVersions,
+  previewAssetRetention,
   previewAssetInstall,
+  pruneAssetVersions,
   publishAssetVersion,
   readAssetVersionFile,
+  runAssetSyncPolicy,
+  runDueAssetSyncPolicies,
+  saveAssetSyncPolicy,
 } from './asset-governance/service.mjs';
 
 export const ASSET_VERSIONS_API = '/__tb_asset_versions';
@@ -133,6 +140,20 @@ export function lhAssetVersionsPlugin() {
   return {
     name: 'lh-asset-versions',
     configureServer(server) {
+      const refreshPolicies = () => {
+        try {
+          const root = getDataRoot();
+          runDueAssetSyncPolicies({
+            targetRoot: root,
+            targetSpace: { id: 'current', name: path.basename(root) || '当前空间' },
+          });
+        } catch {
+          // 单个空间策略失败不会阻断本地服务；结果在下一次运行或手工同步时重新记录。
+        }
+      };
+      const timer = setInterval(refreshPolicies, 60_000);
+      timer.unref?.();
+      server.httpServer?.once('close', () => clearInterval(timer));
       server.middlewares.use(async (req, res, next) => {
         const parsed = new URL(req.url || '/', 'http://127.0.0.1');
         if (
@@ -242,6 +263,85 @@ export function lhAssetVersionsPlugin() {
               ok: true,
               ...listAssetInstallations(target.path, {
                 limit: Number(parsed.searchParams.get('limit')),
+              }),
+            });
+          }
+          if (method === 'GET' && tail === '/policies') {
+            const target = resolveSpaceRecord(root, parsed.searchParams.get('spaceId'), true);
+            return sendJson(res, 200, {
+              ok: true,
+              ...listAssetSyncPolicies(target.path),
+            });
+          }
+          if (method === 'POST' && tail === '/policies') {
+            const body = await readJsonBody(req);
+            const target = resolveSpaceRecord(root, body.targetSpaceId, true);
+            return sendJson(res, 201, {
+              ok: true,
+              ...saveAssetSyncPolicy({
+                ...body,
+                targetRoot: target.path,
+                targetSpace: publicSpace(target),
+              }),
+            });
+          }
+          if (method === 'POST' && tail === '/policies/run') {
+            const body = await readJsonBody(req);
+            const target = resolveSpaceRecord(root, body.targetSpaceId, true);
+            return sendJson(res, 200, {
+              ok: true,
+              ...runAssetSyncPolicy({
+                ...body,
+                targetRoot: target.path,
+                targetSpace: publicSpace(target),
+              }),
+            });
+          }
+          if (method === 'POST' && tail === '/policies/run-due') {
+            const body = await readJsonBody(req);
+            const target = resolveSpaceRecord(root, body.targetSpaceId, true);
+            return sendJson(res, 200, {
+              ok: true,
+              ...runDueAssetSyncPolicies({
+                ...body,
+                targetRoot: target.path,
+                targetSpace: publicSpace(target),
+                force: body.force === true,
+              }),
+            });
+          }
+          if (method === 'GET' && tail === '/drift') {
+            const target = resolveSpaceRecord(root, parsed.searchParams.get('spaceId'), true);
+            return sendJson(res, 200, {
+              ok: true,
+              ...inspectAssetDrift({
+                targetRoot: target.path,
+                assetType: parsed.searchParams.get('assetType') || '',
+                targetAssetId: parsed.searchParams.get('targetAssetId') || '',
+              }),
+            });
+          }
+          if (method === 'POST' && tail === '/retention/preview') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, {
+              ok: true,
+              ...previewAssetRetention({
+                ...body,
+                targetRoots: listSpaces(getBaseRoot())
+                  .spaces.filter((space) => space.exists)
+                  .map((space) => space.path),
+              }),
+            });
+          }
+          if (method === 'POST' && tail === '/retention/prune') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, {
+              ok: true,
+              ...pruneAssetVersions({
+                ...body,
+                targetRoots: listSpaces(getBaseRoot())
+                  .spaces.filter((space) => space.exists)
+                  .map((space) => space.path),
               }),
             });
           }

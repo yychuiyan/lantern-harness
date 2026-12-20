@@ -168,7 +168,18 @@ import {
 import {
   getPlatformAdapter,
   getPlatformCapabilityMatrix,
+  probePlatformAdapter,
 } from './uiauto-explorer/platform-adapters.mjs';
+import {
+  closeAllPlatformSessions,
+  closePlatformSession,
+  emitPlatformScript,
+  getPlatformSession,
+  openPlatformSession,
+  platformSessionAction,
+  platformSessionScreenshot,
+  platformSessionSnapshot,
+} from './uiauto-explorer/platform-runtime.mjs';
 import {
   deleteObservations,
   diffObservations,
@@ -3390,6 +3401,7 @@ export function lhUiautoPlugin() {
         stopAllExplorers();
         stopAllDebugSessions();
         stopAllMatrixRuns();
+        void closeAllPlatformSessions();
         // 服务退出时别把安装进程留成孤儿
         for (const entry of SETUPS.values()) {
           try {
@@ -6131,6 +6143,67 @@ export function lhUiautoPlugin() {
                 family: text(parsed.searchParams.get('family'), 40),
               });
             });
+          }
+
+          if (method === 'POST' && tail === '/platforms/probe') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendPlatform(res, async () => {
+              const adapterId = text(body.adapterId || body.implementation, 80);
+              if (!adapterId) {
+                throw Object.assign(new Error('缺少 adapterId'), {
+                  statusCode: 400,
+                  code: 'PLATFORM_ADAPTER_REQUIRED',
+                });
+              }
+              return probePlatformAdapter(adapterId, body);
+            });
+          }
+
+          if (method === 'POST' && tail === '/platforms/sessions') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendPlatform(res, async () => openPlatformSession(body));
+          }
+
+          if (method === 'GET' && /^\/platforms\/sessions\/[^/]+$/.test(tail)) {
+            return sendPlatform(res, async () =>
+              getPlatformSession(decodeURIComponent(tail.split('/')[3] || '')),
+            );
+          }
+
+          if (method === 'GET' && /^\/platforms\/sessions\/[^/]+\/snapshot$/.test(tail)) {
+            return sendPlatform(res, async () => ({
+              snapshot: await platformSessionSnapshot(decodeURIComponent(tail.split('/')[3] || '')),
+            }));
+          }
+
+          if (method === 'GET' && /^\/platforms\/sessions\/[^/]+\/screenshot$/.test(tail)) {
+            return sendPlatform(res, async () => ({
+              screenshot: await platformSessionScreenshot(
+                decodeURIComponent(tail.split('/')[3] || ''),
+              ),
+            }));
+          }
+
+          if (method === 'POST' && /^\/platforms\/sessions\/[^/]+\/action$/.test(tail)) {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendPlatform(res, async () =>
+              platformSessionAction(decodeURIComponent(tail.split('/')[3] || ''), body),
+            );
+          }
+
+          if (method === 'POST' && /^\/platforms\/sessions\/[^/]+\/close$/.test(tail)) {
+            return sendPlatform(res, async () =>
+              closePlatformSession(decodeURIComponent(tail.split('/')[3] || '')),
+            );
+          }
+
+          if (method === 'POST' && tail === '/platforms/scripts/preview') {
+            const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            return sendPlatform(res, async () => ({
+              script: emitPlatformScript(body),
+              executed: false,
+              secretsReturned: false,
+            }));
           }
 
           if (method === 'GET' && tail === '/matrix/profiles') {

@@ -1,0 +1,74 @@
+{
+  "schema": 1,
+  "id": "selenium",
+  "stack": "selenium",
+  "label": "Selenium + Java",
+  "kind": "ui",
+  "language": "java",
+  "status": "ready",
+  "hint": "Java 17 + Maven + JUnit 5 + Selenium，带 Page Object、WebDriverWait 和环境配置",
+  "promptFile": "自动化执行提示词.md",
+  "layout": {
+    "testDir": "src/test/java/com/lantern/tests",
+    "pagesDir": "src/test/java/com/lantern/pages",
+    "fixturesDir": "src/test/java/com/lantern/fixtures",
+    "utilsDir": "src/test/java/com/lantern/utils",
+    "dataDir": "src/test/resources"
+  },
+  "options": [
+    {
+      "id": "ci",
+      "label": "GitHub Actions",
+      "hint": "Maven 测试与报告归档"
+    },
+    {
+      "id": "headless",
+      "label": "无头模式",
+      "hint": "默认启用 Chrome headless"
+    }
+  ],
+  "defaultOptions": ["headless", "ci"],
+  "files": [
+    {
+      "path": ".gitignore",
+      "content": "target/\n.idea/\n*.iml\n.env\n"
+    },
+    {
+      "path": "src/test/resources/config.properties",
+      "content": "base.url={{baseURL}}\nbrowser=chrome\nheadless={{#if headless}}true{{/if}}{{#unless headless}}false{{/unless}}\nexplicit.timeout.seconds=15\n"
+    },
+    {
+      "path": "pom.xml",
+      "content": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<project xmlns=\"http://maven.apache.org/POM/4.0.0\"\n         xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"\n         xsi:schemaLocation=\"http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd\">\n  <modelVersion>4.0.0</modelVersion>\n  <groupId>com.lantern</groupId>\n  <artifactId>{{projectName}}</artifactId>\n  <version>1.0.0</version>\n  <properties>\n    <maven.compiler.release>17</maven.compiler.release>\n    <selenium.version>4.27.0</selenium.version>\n    <junit.version>5.11.4</junit.version>\n  </properties>\n  <dependencies>\n    <dependency><groupId>org.seleniumhq.selenium</groupId><artifactId>selenium-java</artifactId><version>${selenium.version}</version></dependency>\n    <dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>${junit.version}</version><scope>test</scope></dependency>\n  </dependencies>\n  <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version><configuration><useModulePath>false</useModulePath></configuration></plugin></plugins></build>\n</project>\n"
+    },
+    {
+      "path": "src/test/java/com/lantern/utils/TestConfig.java",
+      "content": "package com.lantern.utils;\n\nimport java.io.InputStream;\nimport java.util.Properties;\n\npublic final class TestConfig {\n    private static final Properties PROPERTIES = load();\n\n    private TestConfig() {}\n\n    private static Properties load() {\n        Properties properties = new Properties();\n        try (InputStream input = TestConfig.class.getResourceAsStream(\"/config.properties\")) {\n            if (input != null) properties.load(input);\n        } catch (Exception error) {\n            throw new IllegalStateException(\"Unable to load config.properties\", error);\n        }\n        return properties;\n    }\n\n    public static String baseUrl() {\n        return System.getenv().getOrDefault(\"BASE_URL\", PROPERTIES.getProperty(\"base.url\", \"{{baseURL}}\"));\n    }\n\n    public static boolean headless() {\n        return Boolean.parseBoolean(System.getenv().getOrDefault(\"HEADLESS\", PROPERTIES.getProperty(\"headless\", \"true\")));\n    }\n\n    public static int explicitTimeoutSeconds() {\n        return Integer.parseInt(System.getenv().getOrDefault(\"EXPLICIT_TIMEOUT_SECONDS\", PROPERTIES.getProperty(\"explicit.timeout.seconds\", \"15\")));\n    }\n}\n"
+    },
+    {
+      "path": "src/test/java/com/lantern/fixtures/BrowserFixture.java",
+      "content": "package com.lantern.fixtures;\n\nimport com.lantern.utils.TestConfig;\nimport java.time.Duration;\nimport org.junit.jupiter.api.AfterEach;\nimport org.junit.jupiter.api.BeforeEach;\nimport org.openqa.selenium.WebDriver;\nimport org.openqa.selenium.chrome.ChromeDriver;\nimport org.openqa.selenium.chrome.ChromeOptions;\n\npublic abstract class BrowserFixture {\n    protected WebDriver driver;\n\n    @BeforeEach\n    void openBrowser() {\n        ChromeOptions options = new ChromeOptions();\n        if (TestConfig.headless()) options.addArguments(\"--headless=new\", \"--window-size=1440,900\");\n        driver = new ChromeDriver(options);\n        driver.manage().timeouts().implicitlyWait(Duration.ZERO);\n        driver.manage().timeouts().pageLoadTimeout(Duration.ofSeconds(TestConfig.explicitTimeoutSeconds()));\n    }\n\n    @AfterEach\n    void closeBrowser() {\n        if (driver != null) driver.quit();\n    }\n}\n"
+    },
+    {
+      "path": "src/test/java/com/lantern/pages/BasePage.java",
+      "content": "package com.lantern.pages;\n\nimport com.lantern.utils.TestConfig;\nimport java.time.Duration;\nimport org.openqa.selenium.By;\nimport org.openqa.selenium.WebDriver;\nimport org.openqa.selenium.WebElement;\nimport org.openqa.selenium.support.ui.ExpectedConditions;\nimport org.openqa.selenium.support.ui.WebDriverWait;\n\npublic abstract class BasePage {\n    protected final WebDriver driver;\n    protected final WebDriverWait wait;\n\n    protected BasePage(WebDriver driver) {\n        this.driver = driver;\n        this.wait = new WebDriverWait(driver, Duration.ofSeconds(TestConfig.explicitTimeoutSeconds()));\n    }\n\n    protected WebElement visible(By locator) {\n        return wait.until(ExpectedConditions.visibilityOfElementLocated(locator));\n    }\n\n    protected void open(String path) {\n        String base = TestConfig.baseUrl().replaceAll(\"/+$\", \"\");\n        driver.get(base + (path.startsWith(\"/\") ? path : \"/\" + path));\n    }\n}\n"
+    },
+    {
+      "path": "src/test/java/com/lantern/pages/HomePage.java",
+      "content": "package com.lantern.pages;\n\nimport org.openqa.selenium.By;\nimport org.openqa.selenium.WebDriver;\n\npublic final class HomePage extends BasePage {\n    public HomePage(WebDriver driver) {\n        super(driver);\n    }\n\n    public HomePage openHome() {\n        open(\"/\");\n        return this;\n    }\n\n    public boolean bodyVisible() {\n        return visible(By.tagName(\"body\")).isDisplayed();\n    }\n\n    public String title() {\n        return driver.getTitle();\n    }\n}\n"
+    },
+    {
+      "path": "src/test/java/com/lantern/tests/HomeSmokeTest.java",
+      "content": "package com.lantern.tests;\n\nimport com.lantern.fixtures.BrowserFixture;\nimport com.lantern.pages.HomePage;\nimport org.junit.jupiter.api.Assertions;\nimport org.junit.jupiter.api.Test;\n\nclass HomeSmokeTest extends BrowserFixture {\n    @Test\n    void homePageOpens() {\n        HomePage page = new HomePage(driver).openHome();\n        Assertions.assertTrue(page.bodyVisible(), \"页面 body 应可见\");\n        Assertions.assertFalse(page.title().isBlank(), \"页面标题不应为空\");\n    }\n}\n"
+    },
+    {
+      "path": "README.md",
+      "content": "# {{projectName}}\n\n由 Lantern Harness 生成的 Selenium + Java 项目。\n\n```bash\nmvn test\n```\n\n- `BASE_URL` 与 `HEADLESS` 可覆盖 `config.properties`。\n- 页面对象位于 `src/test/java/com/lantern/pages`。\n- 断言使用显式等待，不使用固定 sleep。\n- ChromeDriver 由 Selenium Manager 按本机 Chrome 版本解析。\n"
+    },
+    {
+      "path": ".github/workflows/selenium.yml",
+      "when": "ci",
+      "content": "name: selenium\n\non:\n  push:\n  pull_request:\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-java@v4\n        with:\n          distribution: temurin\n          java-version: '17'\n          cache: maven\n      - run: mvn -B test\n        env:\n          BASE_URL: ${{ secrets.BASE_URL }}\n"
+    }
+  ]
+}

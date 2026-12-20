@@ -14,6 +14,17 @@ describe('agent-policy', () => {
     assert.equal(parseToolProfile('fs_ro'), 'fs-readonly');
     assert.equal(parseToolProfile('off'), 'none');
     assert.equal(parseToolProfile('fs'), 'fs');
+    assert.equal(parseToolProfile('domain_ro'), 'lantern-readonly');
+    assert.equal(parseToolProfile('lantern'), 'lantern');
+  });
+
+  it('readonly 会把 Lantern 写档降为只读领域档', () => {
+    const p = resolveAgentPolicy({
+      cliAccess: 'readonly',
+      cliToolProfile: 'lantern',
+      workspace: '/tmp/ws',
+    });
+    assert.equal(p.toolProfile, 'lantern-readonly');
   });
 
   it('CLI access 覆盖配置；readonly 降级 fs 写档', () => {

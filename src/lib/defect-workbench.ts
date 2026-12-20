@@ -16,6 +16,7 @@ export interface DefectTemplate {
       sheetTitle?: string;
     };
     template: string;
+    adapterOptions?: Record<string, unknown>;
     iterations?: string[];
     iteration?: string;
     mapping: {

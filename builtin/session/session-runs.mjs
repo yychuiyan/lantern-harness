@@ -14,6 +14,7 @@ import { getDataRoot } from './space-context.mjs';
 import { LOCAL_REL } from './space-layout.mjs';
 import { defaultTimeoutMs, withToolTimeout } from './tool-run-policy.mjs';
 import { guardCredentialExecution } from '../../lh-plugins/credential-governance/service.mjs';
+import { resolveModelForSpace } from '../../lh-plugins/lh-config.mjs';
 
 const PREFIX = '/__tb_sessions/runs';
 
@@ -1412,7 +1413,17 @@ export function tbSessionRunsPlugin() {
             if (runs.has(sessionId) && runs.get(sessionId).status === 'running') {
               return sendJson(res, 409, { error: 'session already running', sessionId });
             }
-            const settings = body.settings || {};
+            const requestedSettings = body.settings || {};
+            const serverModel = resolveModelForSpace(root);
+            const settings = {
+              ...requestedSettings,
+              baseURL: serverModel.baseURL || requestedSettings.baseURL || '',
+              model: serverModel.model || requestedSettings.model || '',
+              apiKey: serverModel.apiKey || '',
+              providerType: serverModel.providerType,
+              reasoningEffort:
+                requestedSettings.reasoningEffort || serverModel.reasoningEffort || 'high',
+            };
             if (
               !settings.baseURL ||
               !settings.model ||

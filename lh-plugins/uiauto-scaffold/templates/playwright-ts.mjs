@@ -21,6 +21,8 @@ export const PLAYWRIGHT_TS_SKELETON_ID = 'playwright-ts';
 
 const BUILTIN_IDS = {
   'playwright-ts': path.join(HERE, 'playwright-ts.json'),
+  pytest: path.join(HERE, 'pytest.json'),
+  selenium: path.join(HERE, 'selenium.json'),
 };
 
 /** 内置骨架的原始 JSON 文本：种子写盘与指纹都基于它 */

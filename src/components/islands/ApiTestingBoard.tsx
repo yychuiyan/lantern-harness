@@ -6,6 +6,7 @@ import {
   cancelApiRun,
   fetchApiRunnerHealth,
   getApiRun,
+  importOpenApiScenario,
   isTerminalApiRunStatus,
   listApiRuns,
   parseApiScenarioText,
@@ -329,12 +330,13 @@ export default function ApiTestingBoard() {
   const [scenarioText, setScenarioText] = useState(initialScenarioText);
   const [runs, setRuns] = useState<ApiRun[]>([]);
   const [selectedRun, setSelectedRun] = useState<ApiRun | null>(null);
-  const [busy, setBusy] = useState<'preview' | 'run' | 'cancel' | ''>('');
+  const [busy, setBusy] = useState<'preview' | 'run' | 'cancel' | 'import' | ''>('');
   const [previewNote, setPreviewNote] = useState('');
   const [error, setError] = useState('');
   const [historyLoading, setHistoryLoading] = useState(true);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rememberedRunIdRef = useRef(readViewText(SELECTED_RUN_PREF));
+  const openApiInputRef = useRef<HTMLInputElement | null>(null);
 
   const refreshRuns = useCallback(async () => {
     setHistoryLoading(true);
@@ -520,6 +522,37 @@ export default function ApiTestingBoard() {
     }
   }
 
+  async function handleOpenApiFile(file: File | null) {
+    if (!file || busy) return;
+    if (file.size > 1_500_000) {
+      const message = 'OpenAPI 文件超过 1.5MB 静态解析上限';
+      setError(message);
+      showToast(message, 'error');
+      return;
+    }
+    setBusy('import');
+    setError('');
+    setPreviewNote('');
+    try {
+      const imported = await importOpenApiScenario(await file.text(), { name: file.name });
+      setScenarioText(JSON.stringify(imported.scenario, null, 2));
+      const warning = imported.warnings.length
+        ? `；${imported.warnings.length} 项未静态映射，请审阅`
+        : '';
+      setPreviewNote(
+        `已从 ${imported.format.toUpperCase()} 导入 ${imported.operationCount || 0} 个操作${warning}；尚未执行`,
+      );
+      showToast('OpenAPI 已转换为待审阅场景', 'success');
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setError(message);
+      showToast(message, 'error');
+    } finally {
+      setBusy('');
+      if (openApiInputRef.current) openApiInputRef.current.value = '';
+    }
+  }
+
   function loadSample() {
     setScenarioText(API_RUNNER_SAMPLE_TEXT);
     setPreviewNote('');
@@ -580,13 +613,30 @@ export default function ApiTestingBoard() {
                   {assertionCount} 条断言
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={loadSample}
-                className="h-8 rounded-lg border border-stone-200 bg-white px-3 text-xs font-medium text-stone-600 transition hover:bg-stone-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4176e6]/30"
-              >
-                载入示例
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={openApiInputRef}
+                  type="file"
+                  accept=".json,.yaml,.yml,application/json,application/yaml,text/yaml"
+                  className="sr-only"
+                  onChange={(event) => void handleOpenApiFile(event.target.files?.[0] || null)}
+                />
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => openApiInputRef.current?.click()}
+                  className="h-8 rounded-lg border border-stone-200 bg-white px-3 text-xs font-medium text-stone-600 transition hover:bg-stone-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4176e6]/30 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {busy === 'import' ? '导入中…' : '导入 OpenAPI'}
+                </button>
+                <button
+                  type="button"
+                  onClick={loadSample}
+                  className="h-8 rounded-lg border border-stone-200 bg-white px-3 text-xs font-medium text-stone-600 transition hover:bg-stone-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4176e6]/30"
+                >
+                  载入示例
+                </button>
+              </div>
             </div>
             <textarea
               id="api-scenario-json"

@@ -282,6 +282,44 @@ describe('lh-reports', () => {
     assert.equal(fs.readFileSync(path.join(reportDir('日报'), '2026-10-18.md'), 'utf8'), '# 保留');
   });
 
+  it('汇报归档要求 revision 和确认，幂等键不重复写文件', async () => {
+    await sync(true);
+    const save = (overrides: Record<string, unknown> = {}) =>
+      fetch(`${base}/__tb_reports/archive`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          kind: 'week',
+          name: '2026-W42.md',
+          content: '# 本周工作\n\n- 完成接口回归',
+          expectedRevision: 'new',
+          confirm: true,
+          idempotencyKey: 'report-week-42',
+          ...overrides,
+        }),
+      });
+    const stale = await save({ expectedRevision: 'stale' });
+    assert.equal(stale.status, 409);
+    const saved = await save();
+    assert.equal(saved.ok, true);
+    const data = (await saved.json()) as { created: boolean; duplicate: boolean; path: string };
+    assert.equal(data.created, true);
+    assert.equal(data.duplicate, false);
+    assert.equal(data.path, '工作汇报/周报/2026-W42.md');
+    const duplicate = await save();
+    assert.equal((await duplicate.json()).duplicate, true);
+    assert.equal(
+      fs.readFileSync(path.join(reportDir('周报'), '2026-W42.md'), 'utf8'),
+      '# 本周工作\n\n- 完成接口回归\n',
+    );
+    await sync(false);
+    const disabled = await save({
+      name: 'disabled.md',
+      idempotencyKey: 'report-disabled',
+    });
+    assert.equal(disabled.status, 403);
+  });
+
   it('固定使用插件默认技能，不再暴露手动切换接口', async () => {
     await sync(true);
     const mine = path.join(tmp, PROMPTS_DIR, '我的汇报.md');

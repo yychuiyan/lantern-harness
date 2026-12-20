@@ -35,6 +35,7 @@ import {
 import {
   streamChatWithTools,
   fetchModels,
+  fetchGatewayModels,
   MODEL_CONTEXT_WINDOW,
   sanitizeAssistantContent,
   type ChatMessage,
@@ -2261,7 +2262,9 @@ function ModelEffortMenu({ settings }: { settings: LLMSettings | null }) {
     const discover =
       settings.providerType === 'ollama'
         ? discoverOllama(settings.baseURL).then((result) => result.models.map((item) => item.name))
-        : fetchModels(settings.baseURL, settings.apiKey);
+        : settings.viaServer
+          ? fetchGatewayModels()
+          : fetchModels(settings.baseURL, settings.apiKey);
     discover
       .then((ids) => {
         if (seq !== fetchSeq.current) return;

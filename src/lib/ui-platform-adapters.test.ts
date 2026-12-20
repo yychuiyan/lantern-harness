@@ -11,7 +11,7 @@ import {
 } from '../../lh-plugins/uiauto-explorer/platform-adapters.mjs';
 
 describe('跨平台 UI 自动化能力矩阵', () => {
-  it('只把 Playwright 浏览器与移动模拟标为可用，原生和小程序保持未实现', () => {
+  it('默认只把 Playwright 标为可用，原生和小程序需运行时探测', () => {
     const adapters = listPlatformAdapters();
     assert.deepEqual(
       adapters.map((adapter: any) => adapter.family),
@@ -31,14 +31,16 @@ describe('跨平台 UI 自动化能力矩阵', () => {
 
     const native = getPlatformAdapter('appium-native');
     assert.equal(native.available, false);
-    assert.equal(native.status, 'planned');
-    assert.equal(native.unavailableReason, 'ADAPTER_NOT_IMPLEMENTED');
+    assert.equal(native.status, 'unavailable');
+    assert.equal(native.unavailableReason, 'APPIUM_RUNTIME_NOT_PROBED');
     assert.equal(native.realDevice, true);
     assert.ok(native.capabilities.includes('native-ui-hierarchy'));
     assert.ok(native.dependencies.some((item: any) => item.name === 'UiAutomator2 driver'));
 
     const miniProgram = getPlatformAdapter('wechat-miniprogram-automator');
     assert.equal(miniProgram.available, false);
+    assert.equal(miniProgram.status, 'unavailable');
+    assert.equal(miniProgram.unavailableReason, 'MINIPROGRAM_RUNTIME_NOT_PROBED');
     assert.equal(miniProgram.realDevice, false);
     assert.equal(miniProgram.emulation, true);
     assert.ok(miniProgram.evidenceKinds.includes('component-tree'));
@@ -55,7 +57,8 @@ describe('跨平台 UI 自动化能力矩阵', () => {
     assert.equal(matrix.summary.availableFamilies, 2);
     assert.equal(matrix.summary.unavailableFamilies, 2);
     assert.equal(matrix.summary.availableAdapters, 2);
-    assert.equal(matrix.summary.plannedAdapters, 2);
+    assert.equal(matrix.summary.plannedAdapters, 0);
+    assert.equal(matrix.summary.unavailableAdapters, 2);
     assert.equal(matrix.summary.executionWriteEnabled, false);
     assert.equal(matrix.families.find((item: any) => item.id === 'native-app')?.available, false);
     const nativeOnly = getPlatformCapabilityMatrix({ family: 'native-app' });

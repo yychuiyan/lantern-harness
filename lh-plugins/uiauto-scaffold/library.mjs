@@ -92,6 +92,7 @@ export function writeLedger(spaceDir, ledger) {
 export function defaultSkeletonId(stackId) {
   const value = String(stackId ?? '').trim();
   if (value === 'playwright') return PLAYWRIGHT_TS_SKELETON_ID;
+  if (value === 'pytest' || value === 'selenium') return value;
   if (hasBuiltinSkeleton(value)) return value;
   return '';
 }

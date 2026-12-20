@@ -293,7 +293,12 @@ export default function AssetVersionsBoard() {
       const version = await publishAssetVersion({
         assetType: form.assetType,
         sourceSpaceId: sourceSpace?.id,
-        assetId: form.assetType === 'evidence_bundle' ? undefined : form.assetId,
+        assetId:
+          form.assetType === 'evidence_bundle' || form.assetType === 'automation_script'
+            ? undefined
+            : form.assetId,
+        projectId: form.assetType === 'automation_script' ? form.assetId.trim() : undefined,
+        scriptPath: form.assetType === 'automation_script' ? form.scriptPath.trim() : undefined,
         runId: form.assetType === 'evidence_bundle' ? form.runId : undefined,
         bundleId: form.assetType === 'evidence_bundle' ? form.bundleId : undefined,
         name: form.name,
@@ -545,9 +550,41 @@ export default function AssetVersionsBoard() {
                 <div className="self-end rounded-lg border border-dashed border-stone-200 px-3 py-2 text-xs text-stone-500">
                   固定发布完整业务地图，资产 ID 为 business-map。
                 </div>
+              ) : form.assetType === 'automation_script' ? (
+                <>
+                  <label className="text-xs font-medium text-stone-600">
+                    自动化项目 ID
+                    <input
+                      className="tw-cred-input mt-1.5 h-9 w-full px-3 font-mono text-xs"
+                      value={form.assetId}
+                      onChange={(event) =>
+                        setForm((current) => ({ ...current, assetId: event.target.value }))
+                      }
+                      placeholder="pw-order-regression"
+                    />
+                  </label>
+                  <label className="text-xs font-medium text-stone-600">
+                    脚本相对路径
+                    <input
+                      className="tw-cred-input mt-1.5 h-9 w-full px-3 font-mono text-xs"
+                      value={form.scriptPath}
+                      onChange={(event) =>
+                        setForm((current) => ({
+                          ...current,
+                          scriptPath: event.target.value.slice(0, 500),
+                        }))
+                      }
+                      placeholder="tests/order.spec.ts"
+                    />
+                  </label>
+                </>
               ) : (
                 <label className="text-xs font-medium text-stone-600">
-                  {form.assetType === 'skill' ? '技能 ID' : '模板相对路径'}
+                  {form.assetType === 'skill'
+                    ? '技能 ID'
+                    : form.assetType === 'automation_project'
+                      ? '自动化项目 ID'
+                      : '相对路径'}
                   <input
                     className="tw-cred-input mt-1.5 h-9 w-full px-3 font-mono text-xs"
                     value={form.assetId}
@@ -555,7 +592,17 @@ export default function AssetVersionsBoard() {
                       setForm((current) => ({ ...current, assetId: event.target.value }))
                     }
                     placeholder={
-                      form.assetType === 'skill' ? 'functional-cases-…' : '功能测试/模板.xlsx'
+                      form.assetType === 'skill'
+                        ? 'functional-cases-…'
+                        : form.assetType === 'automation_project'
+                          ? 'pw-order-regression'
+                          : form.assetType === 'requirement_document'
+                            ? '订单系统/需求说明.md'
+                            : form.assetType === 'test_case'
+                              ? '功能测试/订单测试.xlsx'
+                              : form.assetType === 'test_report'
+                                ? '功能测试报告/订单报告.md'
+                                : '功能测试/模板.xlsx'
                     }
                   />
                 </label>
@@ -580,7 +627,8 @@ export default function AssetVersionsBoard() {
                     !sourceSpace ||
                     (form.assetType === 'evidence_bundle'
                       ? !form.runId.trim() || !form.bundleId.trim()
-                      : form.assetType !== 'business_map' && !form.assetId.trim())
+                      : form.assetType !== 'business_map' && !form.assetId.trim()) ||
+                    (form.assetType === 'automation_script' && !form.scriptPath.trim())
                   }
                 >
                   {busy === 'publish' ? '正在生成版本…' : '发布不可变版本'}

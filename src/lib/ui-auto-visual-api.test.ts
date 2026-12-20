@@ -1076,7 +1076,7 @@ test('等待停止信号', async () => {
     }
   });
 
-  it('报告跨平台适配器真实状态，不把未实现的原生和小程序标为可用', async () => {
+  it('报告跨平台适配器真实状态，未探测的原生和小程序不标为可用', async () => {
     const platforms = await request<{
       summary: {
         availableFamilies: number;
@@ -1105,7 +1105,7 @@ test('等待停止信号', async () => {
     );
     assert.equal(native.data.adapters[0].id, 'appium-native');
     assert.equal(native.data.adapters[0].available, false);
-    assert.equal(native.data.adapters[0].unavailableReason, 'ADAPTER_NOT_IMPLEMENTED');
+    assert.equal(native.data.adapters[0].unavailableReason, 'APPIUM_RUNTIME_NOT_PROBED');
     const adapter = await request<{ adapter: { id: string; available: boolean } }>(
       '/platforms?adapterId=playwright-mobile-emulation',
     );

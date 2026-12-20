@@ -221,6 +221,10 @@ export async function runQueuedPerfRun(root, task, context = {}) {
     run.status = result.status;
     run.metrics = result.metrics;
     run.thresholds = result.thresholds;
+    run.timeSeries = Array.isArray(result.timeSeries) ? result.timeSeries : [];
+    run.stepMetrics = Array.isArray(result.stepMetrics) ? result.stepMetrics : [];
+    run.monitoring = result.monitoring || null;
+    run.monitoringErrors = Number(result.monitoringErrors) || 0;
     run.progress = {
       elapsedMs: Math.round(result.metrics.durationMs),
       startedRequests: result.metrics.startedRequests,
@@ -234,13 +238,15 @@ export async function runQueuedPerfRun(root, task, context = {}) {
     run.finishedAt = result.finishedAt;
     const failedThresholds = result.thresholds.filter((item) => !item.passed).length;
     run.error =
-      result.status === 'passed'
-        ? ''
-        : failedThresholds
-          ? `${failedThresholds} 条性能阈值未通过`
-          : result.metrics.abortedRequests
-            ? `${result.metrics.abortedRequests} 个请求在收尾期限内未完成`
-            : '存在未通过预期状态码的请求';
+      run.monitoringErrors > 0
+        ? `监控 webhook 投递失败 ${run.monitoringErrors} 次`
+        : result.status === 'passed'
+          ? ''
+          : failedThresholds
+            ? `${failedThresholds} 条性能阈值未通过`
+            : result.metrics.abortedRequests
+              ? `${result.metrics.abortedRequests} 个请求在收尾期限内未完成`
+              : '存在未通过预期状态码的请求';
     persist(root, run);
     await report(
       context,
@@ -276,6 +282,10 @@ export async function runQueuedPerfRun(root, task, context = {}) {
           concurrency: scenario.load.concurrency,
         };
         run.durationMs = partial.metrics.durationMs;
+        run.timeSeries = Array.isArray(partial.timeSeries) ? partial.timeSeries : [];
+        run.stepMetrics = Array.isArray(partial.stepMetrics) ? partial.stepMetrics : [];
+        run.monitoring = partial.monitoring || null;
+        run.monitoringErrors = Number(partial.monitoringErrors) || 0;
       } else {
         run.durationMs = durationSince(run.startedAt);
       }

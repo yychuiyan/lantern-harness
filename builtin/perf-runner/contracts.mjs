@@ -68,6 +68,9 @@ export const PERF_RUNNER_LIMITS = Object.freeze({
   maxThresholds: 30,
   maxResponseBytes: 64 * 1024,
   gracefulStopMs: 2000,
+  maxSteps: 50,
+  maxMonitoringEndpoints: 4,
+  maxTimeSeriesPoints: 7201,
 });
 
 export const PERF_RUNNER_SAMPLE_SCENARIO = Object.freeze({
@@ -199,37 +202,115 @@ function normalizeThresholds(raw) {
   });
 }
 
+function normalizeMonitoring(raw) {
+  if (raw === undefined || raw === null) return [];
+  if (!Array.isArray(raw)) fail('monitoring 必须是数组');
+  if (raw.length > PERF_RUNNER_LIMITS.maxMonitoringEndpoints) {
+    fail(`monitoring 最多 ${PERF_RUNNER_LIMITS.maxMonitoringEndpoints} 项`);
+  }
+  return raw.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      fail(`第 ${index + 1} 个 monitoring 配置必须是对象`);
+    }
+    const rawUrl = clean(item.url, 2000);
+    let url;
+    try {
+      url = new URL(rawUrl);
+    } catch {
+      fail(`第 ${index + 1} 个 monitoring.url 不合法`);
+    }
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      fail('monitoring.url 只支持不含账号密码的 HTTP / HTTPS');
+    }
+    const headers =
+      item.headers && typeof item.headers === 'object' && !Array.isArray(item.headers)
+        ? item.headers
+        : {};
+    if (Object.keys(headers).length > 20) fail('monitoring.headers 最多 20 项');
+    for (const [name, value] of Object.entries(headers)) {
+      const text = clean(value, 4000);
+      if (/[\r\n]/.test(text)) fail(`monitoring header ${name} 不能包含换行`);
+      if (
+        /(?:authorization|token|secret|password|api[-_]?key|cookie)/i.test(name) &&
+        !/^\{\{\s*env:[A-Za-z_][A-Za-z0-9_]*\s*\}\}$/.test(text)
+      ) {
+        fail(`监控请求头 ${name} 必须使用 {{env:NAME}} 引用`);
+      }
+      headers[name] = text;
+    }
+    return {
+      type: clean(item.type, 30) || 'webhook',
+      url: url.toString(),
+      headers,
+      sampleIntervalMs: numberInRange(
+        item.sampleIntervalMs ?? 1000,
+        'monitoring.sampleIntervalMs',
+        500,
+        10_000,
+        true,
+      ),
+    };
+  });
+}
+
+function defaultPerfAssertions(expectedStatuses) {
+  const statuses = expectedStatuses.length
+    ? expectedStatuses
+    : Array.from({ length: 100 }, (_item, index) => 200 + index);
+  return [{ type: 'status', operator: 'in', expected: statuses, name: '性能请求期望状态码' }];
+}
+
+function rawPerfSteps(raw, defaultStatuses) {
+  const list = Array.isArray(raw.steps)
+    ? raw.steps
+    : raw.target && typeof raw.target === 'object'
+      ? [raw.target]
+      : [];
+  if (!list.length) fail('必须提供 target 或非空 steps');
+  if (list.length > PERF_RUNNER_LIMITS.maxSteps) {
+    fail(`性能场景最多 ${PERF_RUNNER_LIMITS.maxSteps} 个步骤`);
+  }
+  return list.map((item, index) => {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) {
+      fail(`第 ${index + 1} 个性能步骤必须是对象`);
+    }
+    const assertions =
+      Array.isArray(item.assertions) && item.assertions.length
+        ? item.assertions
+        : defaultPerfAssertions(defaultStatuses);
+    return {
+      ...item,
+      id: item.id || (list.length === 1 ? 'perf-target' : `step-${index + 1}`),
+      name: item.name || (list.length === 1 ? '性能目标' : `步骤 ${index + 1}`),
+      assertions,
+    };
+  });
+}
+
 export function normalizePerfScenario(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     fail('性能场景必须是 JSON 对象');
   }
   const targetRaw =
     raw.target && typeof raw.target === 'object' && !Array.isArray(raw.target) ? raw.target : null;
-  if (!targetRaw) fail('target 必须是对象');
+  if (!targetRaw && !Array.isArray(raw.steps)) fail('target 或 steps 必须是非空对象 / 数组');
+  const expectedStatuses = normalizeExpectedStatuses(
+    raw.expectedStatuses === undefined ? targetRaw?.expectedStatuses : raw.expectedStatuses,
+  );
+  const rawSteps = rawPerfSteps(raw, expectedStatuses);
   const apiScenario = normalizeApiScenario({
     name: raw.name || '性能场景',
     baseURL: raw.baseURL,
     allowedOrigins: raw.allowedOrigins,
     variables: raw.variables,
-    timeoutMs: targetRaw.timeoutMs,
-    followRedirects: targetRaw.followRedirects === true,
-    maxRedirects: targetRaw.maxRedirects,
-    requests: [
-      {
-        id: 'perf-target',
-        name: '性能目标',
-        method: targetRaw.method || 'GET',
-        url: targetRaw.url,
-        headers: targetRaw.headers,
-        query: targetRaw.query,
-        body: targetRaw.body,
-        timeoutMs: targetRaw.timeoutMs,
-        followRedirects: targetRaw.followRedirects === true,
-        maxRedirects: targetRaw.maxRedirects,
-        assertions: [{ type: 'status', operator: 'exists' }],
-      },
-    ],
+    timeoutMs: raw.timeoutMs ?? targetRaw?.timeoutMs,
+    followRedirects: raw.followRedirects ?? targetRaw?.followRedirects,
+    maxRedirects: raw.maxRedirects ?? targetRaw?.maxRedirects,
+    requests: rawSteps,
   });
+  if (apiScenario.requests.length > PERF_RUNNER_LIMITS.maxSteps) {
+    fail(`性能场景最多 ${PERF_RUNNER_LIMITS.maxSteps} 个步骤`);
+  }
   const request = apiScenario.requests[0];
   return {
     contractVersion: PERF_RUNNER_CONTRACT_VERSION,
@@ -237,6 +318,7 @@ export function normalizePerfScenario(raw) {
     baseURL: apiScenario.baseURL,
     allowedOrigins: apiScenario.allowedOrigins,
     variables: apiScenario.variables,
+    steps: apiScenario.requests,
     target: {
       method: request.method,
       url: request.url,
@@ -247,11 +329,10 @@ export function normalizePerfScenario(raw) {
       followRedirects: request.followRedirects,
       maxRedirects: request.maxRedirects,
     },
-    expectedStatuses: normalizeExpectedStatuses(
-      raw.expectedStatuses === undefined ? targetRaw.expectedStatuses : raw.expectedStatuses,
-    ),
+    expectedStatuses,
     load: normalizeLoad(raw.load),
     thresholds: normalizeThresholds(raw.thresholds),
+    monitoring: normalizeMonitoring(raw.monitoring),
   };
 }
 
@@ -272,6 +353,13 @@ export function perfRunnerContractSummary() {
       sameOriginResourceLock: true,
     },
     loadModel: 'fixed-concurrency',
+    capabilities: [
+      'single-request',
+      'multi-step-flow',
+      'script-hooks',
+      'time-series',
+      'monitoring-webhook',
+    ],
     sample: PERF_RUNNER_SAMPLE_SCENARIO,
   };
 }

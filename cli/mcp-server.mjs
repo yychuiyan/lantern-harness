@@ -983,6 +983,122 @@ function requireExpectedRevision(analysis, expectedRevision) {
   return currentRevision;
 }
 
+const REPORT_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const REPORT_SOURCE_LABELS = {
+  todos: '待办事项',
+  tasks: '任务管理',
+  testStats: '通用测试统计',
+  caseExec: '用例执行统计',
+};
+const REPORT_SOURCE_ROUTES = {
+  todos: '/__tb_todos',
+  tasks: '/__tb_tasks',
+  testStats: '/__tb_test_stats',
+  caseExec: '/__tb_case_exec',
+};
+
+function localDateString(date = new Date()) {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+function reportDateRange(input = {}, now = new Date()) {
+  const from = String(input.from || '').trim();
+  const to = String(input.to || '').trim();
+  if (from || to) {
+    if (!REPORT_DATE.test(from) || !REPORT_DATE.test(to)) {
+      throw new BridgeError('自定义汇报区间必须同时提供 YYYY-MM-DD 格式的 from 和 to');
+    }
+    if (from > to) throw new BridgeError('汇报开始日期不能晚于结束日期');
+    const days = (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86400000;
+    if (days > 366) throw new BridgeError('单次汇报区间最多 366 天');
+    return { from, to, label: `自定义区间（${from} ~ ${to}）` };
+  }
+  const kind = ['day', 'week', 'month'].includes(input.kind) ? input.kind : 'week';
+  if (kind === 'day') {
+    const day = localDateString(now);
+    return { from: day, to: day, label: `日报（${day}）` };
+  }
+  if (kind === 'month') {
+    const fromDate = new Date(now.getFullYear(), now.getMonth(), 1);
+    const toDate = new Date(now.getFullYear(), now.getMonth() + 1, 0);
+    return {
+      from: localDateString(fromDate),
+      to: localDateString(toDate),
+      label: `月报（${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}）`,
+    };
+  }
+  const offset = now.getDay() === 0 ? -6 : 1 - now.getDay();
+  const monday = new Date(now.getFullYear(), now.getMonth(), now.getDate() + offset);
+  const sunday = new Date(monday.getFullYear(), monday.getMonth(), monday.getDate() + 6);
+  return {
+    from: localDateString(monday),
+    to: localDateString(sunday),
+    label: `周报（${localDateString(monday)} ~ ${localDateString(sunday)}）`,
+  };
+}
+
+function reportOverlaps(start, end, from, to) {
+  const first = REPORT_DATE.test(start) ? start : REPORT_DATE.test(end) ? end : '';
+  const second = REPORT_DATE.test(end) ? end : REPORT_DATE.test(start) ? start : '';
+  if (!first || !second) return false;
+  const low = first <= second ? first : second;
+  const high = first <= second ? second : first;
+  return low <= to && high >= from;
+}
+
+function reportItemInRange(source, item, from, to) {
+  if (source === 'todos' || source === 'tasks') {
+    if (item.startDate || item.dueDate) {
+      return reportOverlaps(item.startDate, item.dueDate, from, to);
+    }
+    const created = String(item.createdAt || '').slice(0, 10);
+    return REPORT_DATE.test(created) && created >= from && created <= to;
+  }
+  if (source === 'testStats') {
+    return (
+      item.draft !== true &&
+      REPORT_DATE.test(String(item.date || '')) &&
+      item.date >= from &&
+      item.date <= to
+    );
+  }
+  if (source === 'caseExec') {
+    if (item.draft === true) return false;
+    const date = String(item.date || '');
+    if (REPORT_DATE.test(date) && date >= from && date <= to) return true;
+    return reportOverlaps(String(item.startDate || date), String(item.endDate || date), from, to);
+  }
+  return false;
+}
+
+function reportSourceMarkdown(source, status) {
+  const title = `### ${REPORT_SOURCE_LABELS[source]}`;
+  if (status.status === 'missing') {
+    return `${title}\n\n数据源读取失败：${status.error || '未知错误'}。此项是缺失，不是零记录。\n`;
+  }
+  if (!status.items.length) return `${title}\n\n已成功读取，本期无相关记录。\n`;
+  const lines = [title, ''];
+  for (const item of status.items) {
+    if (source === 'todos' || source === 'tasks') {
+      lines.push(
+        `- ${item.title || '（无标题）'}（${item.status || '未设置状态'}${item.startDate || item.dueDate ? ` · ${item.startDate || '—'} ~ ${item.dueDate || '—'}` : ''}）`,
+      );
+    } else if (source === 'testStats') {
+      lines.push(
+        `- ${item.date} · ${(item.dimensions || []).join(' / ') || '未选维度'}：${item.count}`,
+      );
+    } else {
+      lines.push(
+        `- ${item.date || '—'} · ${item.project || '（无项目）'}：总数 ${item.total ?? 0} · 待执行 ${item.pending ?? 0} · 已执行 ${item.executed ?? 0}`,
+      );
+    }
+  }
+  return `${lines.join('\n')}\n`;
+}
+
 /**
  * @param {{ apiBase: string, version?: string }} opts
  */
@@ -994,6 +1110,284 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         'Lantern 提供测试业务规则、需求文档、需求分析、需求拆解库、测试点、按功能/接口/性能/自动化类型分派的用例生成、UI 自动化项目与脚本生成、自动化批量运行、缺陷规则与提交、业务地图和确定性校验。MCP 客户端或编排器可以做前置规划、后置复核和失败接管，Lantern 负责业务执行、校验与正式持久化。需求分析可列举和批量删除；需求拆解库通过 lantern_requirement_breakdown_* 管理本地 XMind 文件；用户只说“生成测试用例”时先用 lantern_case_generation_setup 获取类型、需求、故事、测试点、模板、XMind、多个业务地图系统和输出格式候选，默认在聊天中用编号选项确认，再把配置传给 lantern_case_generation_context 并校验、保存；UI 自动化项目通过 lantern_uiauto_* 管理，功能用例转换与正式运行通过 lantern_case_automation_* 管理；用例执行通过 lantern_case_execution_* 对单条用例启动 AI 浏览器执行、等待、停止、确认写回和同步统计；业务地图系统、目录、功能、流程、登录状态和本地资料可通过对应 lantern_business_* 工具管理，AI 目录/流程识别通过 lantern_business_assistant_* 启动和控制，Lantern 模型失败但页面检查点可用时通过 assistant_context 交给 MCP 客户端继续；缺陷规则、草稿、提交和回执通过 lantern_defect_* 管理。业务地图写入必须携带 expectedRevision。需要推理时先读取上下文，生成结构化结果后通过 Lantern 保存工具写回。通用测试统计通过 lantern_test_stats_* 查询、按日期/维度汇总、维护记录和维度；写入必须携带最新 expectedRevision，冲突后重新读取。外接 MCP（如腾讯文档）通过 lantern_mcp_tools 发现、lantern_mcp_call 调用，复用当前空间连接和权限。不要用浏览器点击 Lantern 页面。',
     },
   );
+  const reportContexts = new Map();
+  const reportPreviews = new Map();
+  const workflowPreviews = new Map();
+  const workflowApplied = new Map();
+
+  function trimMemory(map, max = 50) {
+    while (map.size > max) map.delete(map.keys().next().value);
+  }
+
+  function workflowHash(base64, text) {
+    return base64 !== undefined
+      ? crypto.createHash('sha256').update(Buffer.from(base64, 'base64')).digest('hex')
+      : sha256(text);
+  }
+
+  async function readTemplateState(documentPath) {
+    try {
+      const data = await apiRequest(apiBase, '/__tb_templates/read', {
+        method: 'POST',
+        body: { path: documentPath },
+      });
+      return data.encoding === 'base64'
+        ? {
+            exists: true,
+            encoding: 'base64',
+            contentBase64: data.contentBase64 || '',
+            revision: workflowHash(data.contentBase64 || '', ''),
+          }
+        : {
+            exists: true,
+            encoding: 'utf-8',
+            content: data.content || '',
+            revision: workflowHash(undefined, data.content || ''),
+          };
+    } catch (error) {
+      if (error instanceof BridgeError && error.status === 404) {
+        return { exists: false, encoding: 'utf-8', content: '', revision: 'new' };
+      }
+      throw error;
+    }
+  }
+
+  async function buildWorkflowPreview(input) {
+    const changes = Array.isArray(input.changes) ? input.changes.slice(0, 100) : [];
+    if (!changes.length) throw new BridgeError('changes 至少包含一项', 400);
+    const operations = [];
+    const conflicts = [];
+    const seen = new Set();
+    const skills = await listSpaceSkills(apiBase);
+    for (let index = 0; index < changes.length; index += 1) {
+      const change = changes[index];
+      const scope = change.scope;
+      const action = change.action;
+      if (scope === 'skill') {
+        const target = action === 'create' ? `name:${change.name || ''}` : `id:${change.id || ''}`;
+        if (seen.has(`${scope}:${target}`)) {
+          conflicts.push({ index, code: 'DUPLICATE_TARGET', message: '同一技能在批次中重复出现' });
+          continue;
+        }
+        seen.add(`${scope}:${target}`);
+        if (action === 'create') {
+          const name = String(change.name || '').trim();
+          if (!name || String(change.content || '').trim().length < 1) {
+            conflicts.push({ index, code: 'INVALID_SKILL', message: '新技能需要 name 和 content' });
+            continue;
+          }
+          if (skills.some((skill) => skill.name === name || skill.legacyPath === `${name}.md`)) {
+            conflicts.push({
+              index,
+              code: 'SKILL_NAME_EXISTS',
+              message: `技能名称已存在：${name}`,
+            });
+            continue;
+          }
+          operations.push({
+            index,
+            scope,
+            action,
+            name,
+            content: String(change.content),
+            previewHash: sha256(String(change.content)),
+          });
+          continue;
+        }
+        if (action === 'update') {
+          let current;
+          try {
+            current = await readSpaceSkill(apiBase, String(change.id || ''));
+          } catch {
+            conflicts.push({
+              index,
+              code: 'SKILL_NOT_FOUND',
+              message: `技能不存在：${change.id || ''}`,
+            });
+            continue;
+          }
+          if (!change.expectedHash || change.expectedHash !== current.hash) {
+            conflicts.push({
+              index,
+              code: 'SKILL_HASH_CONFLICT',
+              message: '技能 expectedHash 缺失或与当前版本不一致',
+              currentHash: current.hash,
+            });
+            continue;
+          }
+          const content = change.content === undefined ? current.content : String(change.content);
+          const instructions =
+            change.instructions === undefined ? current.instructions : String(change.instructions);
+          const description =
+            change.description === undefined ? current.description : String(change.description);
+          if (
+            content === current.content &&
+            instructions === current.instructions &&
+            description === current.description
+          ) {
+            operations.push({ index, scope, action: 'noop', id: current.id, reason: '内容未变化' });
+          } else {
+            operations.push({
+              index,
+              scope,
+              action,
+              id: current.id,
+              patch: {
+                hash: current.hash,
+                content,
+                instructions,
+                description,
+              },
+              beforeHash: current.hash,
+              afterHash: sha256(`${content}\0${instructions}`),
+            });
+          }
+          continue;
+        }
+        conflicts.push({
+          index,
+          code: 'SKILL_ACTION_UNSUPPORTED',
+          message: '技能批量操作只支持 create / update',
+        });
+        continue;
+      }
+      if (scope === 'template') {
+        const documentPath = String(change.path || '')
+          .trim()
+          .replace(/^\/+/, '');
+        const target = documentPath;
+        if (!documentPath || seen.has(`${scope}:${target}`)) {
+          conflicts.push({
+            index,
+            code: !documentPath ? 'TEMPLATE_PATH_REQUIRED' : 'DUPLICATE_TARGET',
+            message: !documentPath ? '模板操作需要 path' : '同一模板在批次中重复出现',
+          });
+          continue;
+        }
+        seen.add(`${scope}:${target}`);
+        const current = await readTemplateState(documentPath);
+        if (action === 'write') {
+          const hasText = typeof change.content === 'string';
+          const hasBinary =
+            typeof change.contentBase64 === 'string' && change.contentBase64.length > 0;
+          if (!hasText && !hasBinary) {
+            conflicts.push({
+              index,
+              code: 'TEMPLATE_CONTENT_REQUIRED',
+              message: '模板写入需要 content 或 contentBase64',
+            });
+            continue;
+          }
+          const expected = String(change.expectedRevision || '').trim();
+          if (!expected || expected !== current.revision) {
+            conflicts.push({
+              index,
+              code: current.exists
+                ? 'TEMPLATE_REVISION_CONFLICT'
+                : 'TEMPLATE_NEW_REVISION_REQUIRED',
+              message: current.exists
+                ? '模板 expectedRevision 缺失或与当前内容不一致'
+                : '新建模板的 expectedRevision 必须为 new',
+              currentRevision: current.revision,
+            });
+            continue;
+          }
+          const afterBase64 = hasBinary
+            ? String(change.contentBase64)
+            : Buffer.from(String(change.content), 'utf8').toString('base64');
+          const afterRevision = workflowHash(afterBase64, '');
+          if (current.exists && afterRevision === current.revision) {
+            operations.push({
+              index,
+              scope,
+              action: 'noop',
+              path: documentPath,
+              reason: '内容未变化',
+            });
+          } else {
+            operations.push({
+              index,
+              scope,
+              action: hasBinary ? 'write-binary' : 'write-text',
+              path: documentPath,
+              ...(hasBinary ? { contentBase64: afterBase64 } : { content: String(change.content) }),
+              expectedRevision: current.revision,
+              afterRevision,
+            });
+          }
+          continue;
+        }
+        if (!current.exists) {
+          conflicts.push({
+            index,
+            code: 'TEMPLATE_NOT_FOUND',
+            message: `模板不存在：${documentPath}`,
+          });
+          continue;
+        }
+        if (String(change.expectedRevision || '') !== current.revision) {
+          conflicts.push({
+            index,
+            code: 'TEMPLATE_REVISION_CONFLICT',
+            message: '模板 expectedRevision 缺失或与当前内容不一致',
+            currentRevision: current.revision,
+          });
+          continue;
+        }
+        if (action === 'rename') {
+          if (!String(change.name || '').trim()) {
+            conflicts.push({ index, code: 'TEMPLATE_NAME_REQUIRED', message: '重命名需要 name' });
+            continue;
+          }
+          operations.push({
+            index,
+            scope,
+            action,
+            path: documentPath,
+            name: String(change.name).trim(),
+            expectedRevision: current.revision,
+          });
+          continue;
+        }
+        if (action === 'delete') {
+          operations.push({
+            index,
+            scope,
+            action,
+            path: documentPath,
+            expectedRevision: current.revision,
+          });
+          continue;
+        }
+        conflicts.push({
+          index,
+          code: 'TEMPLATE_ACTION_UNSUPPORTED',
+          message: '模板批量操作只支持 write / rename / delete',
+        });
+        continue;
+      }
+      conflicts.push({
+        index,
+        code: 'SCOPE_UNSUPPORTED',
+        message: 'scope 只支持 skill 或 template',
+      });
+    }
+    const previewRevision = sha256(JSON.stringify({ changes, operations, conflicts }));
+    const previewId = crypto.randomUUID();
+    const preview = {
+      previewId,
+      previewRevision,
+      input: { changes },
+      operations,
+      conflicts,
+      canApply: conflicts.length === 0 && operations.length > 0,
+      createdAt: new Date().toISOString(),
+      expiresAt: new Date(Date.now() + 30 * 60 * 1000).toISOString(),
+    };
+    workflowPreviews.set(previewId, preview);
+    trimMemory(workflowPreviews);
+    return preview;
+  }
 
   server.registerTool(
     'lantern_status',
@@ -1677,6 +2071,36 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_api_import_openapi',
+    {
+      title: '导入 OpenAPI / Swagger 场景',
+      description:
+        '静态解析 OpenAPI 3.x 或 Swagger 2.0 JSON/YAML，返回包含请求、参数和断言的待审阅 API 场景。只转换不发送请求、不保存来源文档；导入后仍需预览并显式提交运行。',
+      inputSchema: {
+        document: z.string().min(1).max(1_500_000),
+        name: z.string().max(200).optional(),
+        baseURL: z.string().max(2000).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ document, name, baseURL }) => {
+      const data = await apiRequest(apiBase, `${API_RUN_API}/openapi/import`, {
+        method: 'POST',
+        body: { document, name, baseURL },
+        timeoutMs: 30_000,
+      });
+      return toolResult({
+        ok: true,
+        format: data.format || 'openapi',
+        operationCount: data.operationCount,
+        warnings: data.warnings || [],
+        scenario: data.scenario,
+        executed: false,
+      });
+    }),
+  );
+
+  server.registerTool(
     'lantern_api_run_submit',
     {
       title: '提交 API 测试运行',
@@ -1776,6 +2200,41 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
         timeoutMs: 30_000,
       });
       return toolResult({ ok: true, scenario: data.scenario });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_perf_import_script',
+    {
+      title: '导入 k6 / JMeter / Locust 脚本',
+      description:
+        '静态解析 k6 JavaScript、JMeter JMX 或 Locust Python 中的选项和 HTTP 步骤，返回 Lantern 性能场景、默认阈值和未导入动态能力提示。不执行来源脚本、不保存来源内容、不制造负载。',
+      inputSchema: {
+        source: z.string().min(1).max(1_500_000),
+        format: z.enum(['k6', 'jmeter', 'locust']).optional(),
+        name: z.string().max(200).optional(),
+        baseURL: z.string().max(2000).optional(),
+        concurrency: z.number().int().min(1).max(100).optional(),
+        durationSeconds: z.number().min(1).max(3600).optional(),
+        rampUpSeconds: z.number().min(0).optional(),
+        maxRequests: z.number().int().min(1).max(200_000).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ source, ...options }) => {
+      const data = await apiRequest(apiBase, `${PERF_RUN_API}/import`, {
+        method: 'POST',
+        body: { source, ...options },
+        timeoutMs: 30_000,
+      });
+      return toolResult({
+        ok: true,
+        format: data.format,
+        scenario: data.scenario,
+        warnings: data.warnings || [],
+        executed: false,
+        sourceStored: false,
+      });
     }),
   );
 
@@ -2388,10 +2847,22 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '发布跨空间资产版本',
       description:
-        '从本机已登记的数据空间发布不可变资产版本：测试模板、标准技能、业务地图或脱敏证据包。工具只发布到本机共享版本仓库，不执行脚本、不返回秘密，也不做远程同步。',
+        '从本机已登记的数据空间发布不可变资产版本：模板、技能、业务地图、脱敏证据包、需求文档、功能用例、测试报告、自动化项目或脚本。自动化项目会排除 .env、登录态、密钥和运行缓存；只发布到本机共享仓库，不执行脚本、不远程同步。',
       inputSchema: {
-        assetType: z.enum(['template', 'skill', 'business_map', 'evidence_bundle']),
+        assetType: z.enum([
+          'template',
+          'skill',
+          'business_map',
+          'evidence_bundle',
+          'requirement_document',
+          'test_case',
+          'test_report',
+          'automation_project',
+          'automation_script',
+        ]),
         assetId: z.string().max(500).optional(),
+        projectId: z.string().max(300).optional(),
+        scriptPath: z.string().max(500).optional(),
         runId: z.string().max(160).optional(),
         bundleId: z.string().max(160).optional(),
         sourceSpaceId: z.string().max(160).optional(),
@@ -2417,7 +2888,19 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
       title: '查看跨空间资产版本',
       description: '列出本机共享版本仓库中的不可变资产版本，可按类型、来源空间和关键词筛选。',
       inputSchema: {
-        assetType: z.enum(['template', 'skill', 'business_map', 'evidence_bundle']).optional(),
+        assetType: z
+          .enum([
+            'template',
+            'skill',
+            'business_map',
+            'evidence_bundle',
+            'requirement_document',
+            'test_case',
+            'test_report',
+            'automation_project',
+            'automation_script',
+          ])
+          .optional(),
         sourceSpaceId: z.string().max(160).optional(),
         query: z.string().max(200).optional(),
         limit: z.number().int().min(1).max(500).optional(),
@@ -2580,6 +3063,162 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
       const suffix = search.toString() ? `?${search}` : '';
       const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/installations${suffix}`);
       return toolResult({ ok: true, installations: data.installations || [] });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_version_drift',
+    {
+      title: '检查空间资产漂移',
+      description:
+        '比较指定空间当前资产内容与最近一次经版本仓库安装的哈希，识别安装后的本地改动；只读检查，不改写文件。',
+      inputSchema: {
+        spaceId: z.string().max(160).optional(),
+        assetType: z.string().max(40).optional(),
+        targetAssetId: z.string().max(500).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ spaceId, assetType, targetAssetId }) => {
+      const search = new URLSearchParams();
+      if (spaceId) search.set('spaceId', spaceId);
+      if (assetType) search.set('assetType', assetType);
+      if (targetAssetId) search.set('targetAssetId', targetAssetId);
+      const suffix = search.toString() ? `?${search}` : '';
+      const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/drift${suffix}`);
+      return toolResult({ ok: true, drift: data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_sync_policy_save',
+    {
+      title: '保存资产同步策略',
+      description:
+        '为当前或指定空间保存资产同步策略，按分钟间隔检查新版本。默认只生成预览；autoApply=true 也只能在目标无漂移时自动升级，存在本地改动会转为冲突预览。',
+      inputSchema: {
+        assetType: z.enum([
+          'template',
+          'skill',
+          'business_map',
+          'evidence_bundle',
+          'requirement_document',
+          'test_case',
+          'test_report',
+          'automation_project',
+          'automation_script',
+        ]),
+        assetId: z.string().min(1).max(500),
+        assetName: z.string().max(300).optional(),
+        targetAssetId: z.string().max(500).optional(),
+        sourceSpaceId: z.string().max(160).optional(),
+        versionId: z.string().max(120).optional(),
+        targetSpaceId: z.string().max(160).optional(),
+        autoApply: z.boolean().optional(),
+        intervalMinutes: z.number().int().min(5).max(43_200).optional(),
+        idempotencyKey: z.string().min(1).max(120),
+      },
+      annotations: { destructiveHint: false },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/policies`, {
+        method: 'POST',
+        body: args,
+      });
+      return toolResult({ ok: true, policy: data.policy, duplicate: data.duplicate === true });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_sync_policy_list',
+    {
+      title: '查看资产同步策略',
+      description: '列出指定或当前空间的定时资产同步策略、运行状态和下一次检查时间。',
+      inputSchema: { spaceId: z.string().max(160).optional() },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ spaceId }) => {
+      const suffix = spaceId ? `?spaceId=${encodeURIComponent(spaceId)}` : '';
+      const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/policies${suffix}`);
+      return toolResult({ ok: true, policies: data.policies || [] });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_sync_policy_run',
+    {
+      title: '运行资产同步策略',
+      description:
+        '立即检查一个同步策略并返回 up_to_date、preview_ready、conflict 或 updated；dryRun=true 不写入目标资产。',
+      inputSchema: {
+        policyId: z.string().min(1).max(120),
+        targetSpaceId: z.string().max(160).optional(),
+        dryRun: z.boolean().optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ policyId, targetSpaceId, dryRun }) => {
+      const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/policies/run`, {
+        method: 'POST',
+        body: { policyId, targetSpaceId, dryRun },
+        timeoutMs: 60_000,
+      });
+      return toolResult({ ok: true, policy: data.policy, result: data.result });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_retention_preview',
+    {
+      title: '预览资产版本清理',
+      description:
+        '按每组保留最近数量、保留天数和固定版本计算清理候选；安装记录引用、自动备份、固定版本和保留窗口内版本都会受保护。只预览不删除。',
+      inputSchema: {
+        keepLatest: z.number().int().min(1).max(500).optional(),
+        keepDays: z.number().min(0).max(3650).optional(),
+        pinnedVersionIds: z.array(z.string().max(120)).max(500).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/retention/preview`, {
+        method: 'POST',
+        body: args,
+      });
+      return toolResult({
+        ok: true,
+        candidates: data.candidates || [],
+        kept: data.kept || [],
+        reclaimedBytes: data.reclaimedBytes || 0,
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_asset_retention_prune',
+    {
+      title: '确认清理资产旧版本',
+      description:
+        '按同一保留策略删除未被安装记录、固定版本或保留规则保护的旧版本。必须显式 confirm=true；不可恢复，建议先预览。',
+      inputSchema: {
+        keepLatest: z.number().int().min(1).max(500).optional(),
+        keepDays: z.number().min(0).max(3650).optional(),
+        pinnedVersionIds: z.array(z.string().max(120)).max(500).optional(),
+        confirm: z.literal(true),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ confirm, ...args }) => {
+      const data = await apiRequest(apiBase, `${ASSET_VERSIONS_API}/retention/prune`, {
+        method: 'POST',
+        body: { ...args, confirm },
+        timeoutMs: 60_000,
+      });
+      return toolResult({
+        ok: true,
+        removed: data.removed || [],
+        reclaimedBytes: data.reclaimedBytes || 0,
+      });
     }),
   );
 
@@ -6458,7 +7097,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     {
       title: '查询跨平台 UI 自动化适配能力',
       description:
-        '返回 browser / mobile-web / native-app / mini-program 的版本化适配器 Manifest、真实 available 状态、依赖、能力和限制；当前只读，不执行平台动作，未实现适配器保持 planned 与 available=false。',
+        '返回 browser / mobile-web / native-app / mini-program 的版本化适配器 Manifest、真实 available 状态、依赖、能力和限制。Appium 与小程序适配器只有探测到本机运行时并通过显式配置后才标记 available。',
       inputSchema: {
         family: z.enum(['browser', 'mobile-web', 'native-app', 'mini-program']).optional(),
         adapterId: z.string().max(80).optional(),
@@ -6475,6 +7114,172 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           `${UI_AUTO_API}/platforms${query.size ? `?${query.toString()}` : ''}`,
         ),
       );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_probe',
+    {
+      title: '探测 Appium 或小程序运行时',
+      description:
+        '探测回环地址上的 Appium Server，或检查 miniprogram-automator、开发者工具 CLI、项目和回环自动化端口配置。不创建会话、不启动业务动作；外部依赖缺失时返回 unavailable。',
+      inputSchema: {
+        implementation: z.enum(['appium', 'miniprogram-automator']),
+        serverUrl: z.string().max(2000).optional(),
+        wsEndpoint: z.string().max(2000).optional(),
+        projectPath: z.string().max(2000).optional(),
+        cliPath: z.string().max(2000).optional(),
+        port: z.number().int().min(1).max(65_535).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${UI_AUTO_API}/platforms/probe`, {
+        method: 'POST',
+        body: { ...args, adapterId: args.implementation },
+        timeoutMs: 15_000,
+      });
+      return toolResult({ ok: true, adapter: data.adapter, probe: data.probe });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_session_open',
+    {
+      title: '打开受控原生 App 或小程序会话',
+      description:
+        '创建 Appium W3C WebDriver 会话或连接微信开发者工具。只允许回环地址；启动开发者工具项目需要显式 trustProject=true；allowedActions 决定允许执行的平台动作，会话只在内存中保留 30 分钟。',
+      inputSchema: {
+        implementation: z.enum(['appium', 'miniprogram-automator']),
+        serverUrl: z.string().max(2000).optional(),
+        capabilities: z.record(z.string(), z.unknown()).optional(),
+        allowedActions: z.array(z.string().max(40)).max(20).optional(),
+        wsEndpoint: z.string().max(2000).optional(),
+        projectPath: z.string().max(2000).optional(),
+        cliPath: z.string().max(2000).optional(),
+        port: z.number().int().min(1).max(65_535).optional(),
+        trustProject: z.boolean().optional(),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${UI_AUTO_API}/platforms/sessions`, {
+        method: 'POST',
+        body: args,
+        timeoutMs: 60_000,
+      });
+      return toolResult({ ok: true, session: data.session });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_session_snapshot',
+    {
+      title: '读取原生 UI 层级或小程序组件树',
+      description:
+        '从当前受控平台会话读取 Appium ui-hierarchy 或小程序 component-tree，并保留平台证据种类；不会改写成 DOM 快照。',
+      inputSchema: { sessionId: z.string().min(1).max(120) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ sessionId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${UI_AUTO_API}/platforms/sessions/${encodeURIComponent(sessionId)}/snapshot`,
+        { timeoutMs: 30_000 },
+      );
+      return toolResult({ ok: true, snapshot: data.snapshot });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_session_action',
+    {
+      title: '执行受控原生 App 或小程序动作',
+      description:
+        '在已授权的平台会话中执行 tap、input、clear、scroll、back、导航或设备动作；未列入 allowedActions 的动作会被阻断。输入文本不写日志，凭据应由调用方从本机秘密环境解析后短时传入。',
+      inputSchema: {
+        sessionId: z.string().min(1).max(120),
+        action: z.string().min(1).max(40),
+        locator: z.record(z.string(), z.unknown()).optional(),
+        selector: z.string().max(300).optional(),
+        text: z.string().max(10_000).optional(),
+        url: z.string().max(500).optional(),
+        top: z.number().min(0).max(1_000_000).optional(),
+        durationMs: z.number().min(0).max(5000).optional(),
+        startX: z.number().min(0).max(10_000).optional(),
+        startY: z.number().min(0).max(10_000).optional(),
+        endX: z.number().min(0).max(10_000).optional(),
+        endY: z.number().min(0).max(10_000).optional(),
+        appId: z.string().max(300).optional(),
+      },
+      annotations: { destructiveHint: true, openWorldHint: true },
+    },
+    protectedTool(async ({ sessionId, ...body }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${UI_AUTO_API}/platforms/sessions/${encodeURIComponent(sessionId)}/action`,
+        { method: 'POST', body, timeoutMs: 30_000 },
+      );
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_session_screenshot',
+    {
+      title: '采集原生 App 或小程序截图证据',
+      description: '从受控平台会话采集 PNG 截图并返回字节数、SHA-256 与受限 base64。',
+      inputSchema: { sessionId: z.string().min(1).max(120) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ sessionId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${UI_AUTO_API}/platforms/sessions/${encodeURIComponent(sessionId)}/screenshot`,
+        { timeoutMs: 30_000 },
+      );
+      return toolResult({ ok: true, screenshot: data.screenshot });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_session_close',
+    {
+      title: '关闭受控平台会话',
+      description:
+        '关闭 Appium 或微信开发者工具会话并返回清理结果；清理失败会明确返回 failed，不能伪装成已完成清理。',
+      inputSchema: { sessionId: z.string().min(1).max(120) },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ sessionId }) => {
+      const data = await apiRequest(
+        apiBase,
+        `${UI_AUTO_API}/platforms/sessions/${encodeURIComponent(sessionId)}/close`,
+        { method: 'POST', body: {}, timeoutMs: 30_000 },
+      );
+      return toolResult({ ok: true, ...data });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_uiauto_platform_script_preview',
+    {
+      title: '生成 Appium 或小程序受控脚本预览',
+      description:
+        '根据显式动作清单生成 Appium JavaScript/Python 或 miniprogram-automator JavaScript 脚本。只返回文本，不写项目、不执行；敏感输入改用环境变量引用。',
+      inputSchema: {
+        implementation: z.enum(['appium', 'miniprogram-automator']),
+        language: z.enum(['javascript', 'python']).optional(),
+        actions: z.array(z.record(z.string(), z.unknown())).min(1).max(100),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) => {
+      const data = await apiRequest(apiBase, `${UI_AUTO_API}/platforms/scripts/preview`, {
+        method: 'POST',
+        body: args,
+      });
+      return toolResult({ ok: true, script: data.script, executed: false });
     }),
   );
 
@@ -8795,6 +9600,924 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_knowledge_search',
+    {
+      title: '检索知识库',
+      description:
+        '按关键词检索当前空间知识库 Markdown，返回真实路径、标题、分类、描述、摘要和内容 revision。只读，不把失败伪装为零结果。',
+      inputSchema: {
+        query: z.string().max(200),
+        limit: z.number().int().min(1).max(50).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, '/__tb_kb/mcp/search', {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_knowledge_read',
+    {
+      title: '读取知识库文档',
+      description: '按知识库内文件名读取 Markdown 正文、frontmatter 元数据和 revision。',
+      inputSchema: { path: z.string().min(1).max(200) },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ path: documentPath }) =>
+      toolResult(
+        await apiRequest(apiBase, '/__tb_kb/mcp/read', {
+          method: 'POST',
+          body: { path: documentPath },
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_knowledge_documents',
+    {
+      title: '列出知识库文档',
+      description: '读取当前空间知识库全部文档及分类、大小、更新时间和 revision。',
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async () =>
+      toolResult(
+        await apiRequest(apiBase, '/__tb_kb/manage/list', {
+          method: 'POST',
+          body: {},
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_knowledge_document_write',
+    {
+      title: '写入知识库文档',
+      description:
+        '新建或更新根目录 Markdown。必须提供 expectedRevision：新文件为 new，更新使用最近读取的 revision；过期 revision 拒绝覆盖。',
+      inputSchema: {
+        path: z.string().min(1).max(200),
+        content: z.string().max(800_000),
+        expectedRevision: z.string().min(1).max(80),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, '/__tb_kb/manage/write', {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_knowledge_document_rename',
+    {
+      title: '重命名知识库文档',
+      description: '在 revision 匹配时重命名知识库根目录 Markdown，不覆盖同名文件。',
+      inputSchema: {
+        path: z.string().min(1).max(200),
+        name: z.string().min(1).max(200),
+        expectedRevision: z.string().min(1).max(80),
+      },
+      annotations: { destructiveHint: false },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, '/__tb_kb/manage/rename', {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_knowledge_document_delete',
+    {
+      title: '删除知识库文档',
+      description:
+        '在 revision 匹配时把知识库文档移入当前空间可恢复的本地废纸篓，返回 trashId；不会永久删除。',
+      inputSchema: {
+        path: z.string().min(1).max(200),
+        expectedRevision: z.string().min(1).max(80),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, '/__tb_kb/manage/delete', {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_knowledge_categories',
+    {
+      title: '查看知识库分类',
+      description: '读取当前空间知识库分类与 revision。',
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async () => toolResult(await apiRequest(apiBase, '/__tb_kb/categories'))),
+  );
+
+  server.registerTool(
+    'lantern_knowledge_category_update',
+    {
+      title: '维护知识库分类',
+      description:
+        '按 revision 新增、重命名或删除知识库分类。至少保留一个分类；分类改名不会改写既有文档 frontmatter。',
+      inputSchema: {
+        expectedRevision: z.string().min(1).max(80),
+        action: z.enum(['add', 'rename', 'remove']),
+        name: z.string().min(1).max(40),
+        newName: z.string().min(1).max(40).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, '/__tb_kb/categories/update', {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_knowledge_generation_context',
+    {
+      title: '读取知识库生成上下文',
+      description:
+        '读取真实分类、标题提示、现有文档摘要、输出契约和 contextRevision。只返回上下文，不生成或写入。',
+      inputSchema: {
+        category: z.string().max(40).optional(),
+        titleHint: z.string().max(200).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, '/__tb_kb/generate/context', {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_knowledge_generation_validate',
+    {
+      title: '校验知识库生成结果',
+      description:
+        '按 contextRevision 校验标题、分类、模型自检、正文长度和 Markdown 规格，返回问题、预览与 validationRevision；不写文件。',
+      inputSchema: {
+        contextRevision: z.string().min(1).max(80),
+        payload: z.record(z.string(), z.unknown()),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, '/__tb_kb/generate/validate', {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_knowledge_generation_save',
+    {
+      title: '确认保存生成的知识库',
+      description:
+        '在 contextRevision、validationRevision 和质检全部通过后，以 confirm=true 写入唯一 Markdown 文件名。幂等键返回原回执，不重复建文件。',
+      inputSchema: {
+        contextRevision: z.string().min(1).max(80),
+        validationRevision: z.string().min(1).max(80),
+        payload: z.record(z.string(), z.unknown()),
+        confirm: z.literal(true),
+        idempotencyKey: z.string().min(1).max(120),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) =>
+      toolResult(
+        await apiRequest(apiBase, '/__tb_kb/generate/save', {
+          method: 'POST',
+          body: args,
+        }),
+      ),
+    ),
+  );
+
+  server.registerTool(
+    'lantern_workflow_batch_preview',
+    {
+      title: '预览技能与模板批量变更',
+      description:
+        '对技能创建/更新和模板文本或二进制写入、改名、可恢复删除做批量差异与冲突预览。技能更新必须带当前 hash，模板更新必须带当前内容 revision；返回 previewRevision，不写入。',
+      inputSchema: {
+        changes: z
+          .array(
+            z.object({
+              scope: z.enum(['skill', 'template']),
+              action: z.enum(['create', 'update', 'write', 'rename', 'delete']),
+              id: z.string().max(160).optional(),
+              name: z.string().max(200).optional(),
+              content: z.string().max(800_000).optional(),
+              contentBase64: z.string().max(2_000_000).optional(),
+              instructions: z.string().max(800_000).optional(),
+              description: z.string().max(800).optional(),
+              expectedHash: z.string().max(120).optional(),
+              path: z.string().max(500).optional(),
+              expectedRevision: z.string().max(120).optional(),
+            }),
+          )
+          .min(1)
+          .max(100),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ changes }) => {
+      const preview = await buildWorkflowPreview({ changes });
+      return toolResult({
+        ok: true,
+        previewId: preview.previewId,
+        previewRevision: preview.previewRevision,
+        operations: preview.operations,
+        conflicts: preview.conflicts,
+        canApply: preview.canApply,
+        expiresAt: preview.expiresAt,
+        persisted: false,
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_workflow_batch_apply',
+    {
+      title: '确认应用技能与模板批量变更',
+      description:
+        '按预览 revision 和显式 confirm=true 应用无冲突批次。应用前重新计算当前状态；若技能 hash、模板内容或冲突集合变化就拒绝。失败会返回已完成回执和未完成部分，不伪装成全部成功。',
+      inputSchema: {
+        previewId: z.string().uuid(),
+        previewRevision: z.string().min(1).max(120),
+        confirm: z.literal(true),
+        idempotencyKey: z.string().min(1).max(120),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ previewId, previewRevision, confirm, idempotencyKey }) => {
+      const duplicate = workflowApplied.get(idempotencyKey);
+      if (duplicate) return toolResult({ ...duplicate, duplicate: true });
+      const preview = workflowPreviews.get(previewId);
+      if (!preview || Date.parse(preview.expiresAt) <= Date.now()) {
+        throw new BridgeError('批量变更预览不存在或已过期，请重新预览', 404);
+      }
+      if (preview.previewRevision !== previewRevision) {
+        throw new BridgeError('批量预览 revision 不匹配', 409);
+      }
+      const current = await buildWorkflowPreview(preview.input);
+      if (current.previewRevision !== preview.previewRevision) {
+        throw new BridgeError('技能、模板或冲突集合在预览后发生变化，请重新预览', 409, {
+          previousRevision: preview.previewRevision,
+          currentRevision: current.previewRevision,
+          conflicts: current.conflicts,
+        });
+      }
+      if (!preview.canApply) {
+        throw new BridgeError('批量预览仍包含冲突，不能应用', 409, {
+          conflicts: preview.conflicts,
+        });
+      }
+      const receipts = [];
+      let index = 0;
+      try {
+        for (const operation of preview.operations) {
+          index = operation.index;
+          if (operation.action === 'noop') {
+            receipts.push({ index, status: 'skipped', reason: operation.reason });
+            continue;
+          }
+          if (operation.scope === 'skill' && operation.action === 'create') {
+            const data = await apiRequest(apiBase, SKILL_API, {
+              method: 'POST',
+              body: { action: 'create', name: operation.name, content: operation.content },
+            });
+            receipts.push({
+              index,
+              status: 'applied',
+              scope: 'skill',
+              action: 'create',
+              id: data.skill?.id,
+              version: data.skill?.version,
+            });
+            continue;
+          }
+          if (operation.scope === 'skill' && operation.action === 'update') {
+            const data = await apiRequest(apiBase, SKILL_API, {
+              method: 'POST',
+              body: { action: 'save', id: operation.id, patch: operation.patch },
+            });
+            receipts.push({
+              index,
+              status: 'applied',
+              scope: 'skill',
+              action: 'update',
+              id: operation.id,
+              version: data.skill?.version,
+              hash: data.skill?.hash,
+            });
+            continue;
+          }
+          if (operation.scope === 'template' && operation.action === 'write-text') {
+            await apiRequest(apiBase, '/__tb_templates/write-text', {
+              method: 'POST',
+              body: { path: operation.path, content: operation.content },
+            });
+          } else if (operation.scope === 'template' && operation.action === 'write-binary') {
+            await apiRequest(apiBase, '/__tb_templates/write-binary', {
+              method: 'POST',
+              body: { path: operation.path, contentBase64: operation.contentBase64 },
+            });
+          } else if (operation.scope === 'template' && operation.action === 'rename') {
+            await apiRequest(apiBase, '/__tb_templates/rename', {
+              method: 'POST',
+              body: { path: operation.path, name: operation.name },
+            });
+          } else if (operation.scope === 'template' && operation.action === 'delete') {
+            await apiRequest(apiBase, '/__tb_templates/delete', {
+              method: 'POST',
+              body: { path: operation.path },
+            });
+          } else {
+            throw new BridgeError(`未知批量操作：${operation.scope}/${operation.action}`);
+          }
+          receipts.push({
+            index,
+            status: 'applied',
+            scope: 'template',
+            action: operation.action,
+            path: operation.path,
+          });
+        }
+      } catch (error) {
+        throw new BridgeError(
+          `批量应用在第 ${index + 1} 项失败，已完成 ${receipts.filter((item) => item.status === 'applied').length} 项`,
+          error instanceof BridgeError ? error.status || 500 : 500,
+          {
+            complete: false,
+            receipts,
+            failedIndex: index,
+            error: error instanceof Error ? error.message : String(error),
+          },
+        );
+      }
+      const result = {
+        ok: true,
+        complete: true,
+        duplicate: false,
+        previewRevision,
+        receipts,
+        applied: receipts.filter((item) => item.status === 'applied').length,
+        skipped: receipts.filter((item) => item.status === 'skipped').length,
+      };
+      workflowPreviews.delete(previewId);
+      workflowApplied.set(idempotencyKey, result);
+      trimMemory(workflowApplied);
+      return toolResult(result);
+    }),
+  );
+
+  server.registerTool(
+    'lantern_todos',
+    {
+      title: '管理 Lantern 待办',
+      description:
+        '读取、创建、增量更新或删除当前空间的待办事项。与 Codex 临时任务清单不同，操作的是 Lantern 待办数据；写入仍经过 Lantern 的日期、状态、优先级和任务关联校验。',
+      inputSchema: {
+        action: z.enum(['list', 'create', 'update', 'delete']),
+        id: z.string().max(64).optional(),
+        ids: z.array(z.string().max(64)).max(100).optional(),
+        item: z.record(z.string(), z.unknown()).optional(),
+        items: z.array(z.record(z.string(), z.unknown())).max(100).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ action, id, ids, item, items }) => {
+      if (action === 'list') return toolResult(await apiRequest(apiBase, '/__tb_todos'));
+      if (action === 'create') {
+        const rows = items || (item ? [item] : []);
+        if (!rows.length) throw new BridgeError('创建待办需要 item 或 items');
+        return toolResult(
+          await apiRequest(apiBase, '/__tb_todos', {
+            method: 'POST',
+            body: { items: rows, mode: 'ai' },
+          }),
+        );
+      }
+      if (action === 'update') {
+        if (!id && !item?.id) throw new BridgeError('更新待办需要 id');
+        return toolResult(
+          await apiRequest(apiBase, '/__tb_todos', {
+            method: 'PUT',
+            body: { ...(item || {}), id: id || item?.id },
+          }),
+        );
+      }
+      const removeIds = ids || (id ? [id] : []);
+      if (!removeIds.length) throw new BridgeError('删除待办需要 id 或 ids');
+      return toolResult(
+        await apiRequest(apiBase, '/__tb_todos', {
+          method: 'DELETE',
+          body: { ids: removeIds },
+        }),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_tasks',
+    {
+      title: '管理 Lantern 任务',
+      description:
+        '读取、创建、增量更新或删除当前空间的任务管理记录，保留任务状态、优先级、计划日期和待办关联语义。',
+      inputSchema: {
+        action: z.enum(['list', 'create', 'update', 'delete']),
+        id: z.string().max(64).optional(),
+        ids: z.array(z.string().max(64)).max(100).optional(),
+        item: z.record(z.string(), z.unknown()).optional(),
+        items: z.array(z.record(z.string(), z.unknown())).max(100).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ action, id, ids, item, items }) => {
+      if (action === 'list') return toolResult(await apiRequest(apiBase, '/__tb_tasks'));
+      if (action === 'create') {
+        const rows = items || (item ? [item] : []);
+        if (!rows.length) throw new BridgeError('创建任务需要 item 或 items');
+        return toolResult(
+          await apiRequest(apiBase, '/__tb_tasks', {
+            method: 'POST',
+            body: { items: rows, mode: 'ai' },
+          }),
+        );
+      }
+      if (action === 'update') {
+        if (!id && !item?.id) throw new BridgeError('更新任务需要 id');
+        return toolResult(
+          await apiRequest(apiBase, '/__tb_tasks', {
+            method: 'PUT',
+            body: { ...(item || {}), id: id || item?.id },
+          }),
+        );
+      }
+      const removeIds = ids || (id ? [id] : []);
+      if (!removeIds.length) throw new BridgeError('删除任务需要 id 或 ids');
+      return toolResult(
+        await apiRequest(apiBase, '/__tb_tasks', {
+          method: 'DELETE',
+          body: { ids: removeIds },
+        }),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_pm_records',
+    {
+      title: '管理本地项目四类记录',
+      description:
+        '读取、创建、更新或删除当前空间的项目、迭代、需求与缺陷记录，真实 ID 和关系由 Lantern 校验。批量改挂项目、迭代或需求请使用 preview 后再确认 apply；这里的缺陷是本地看板，不是外部缺陷提交。',
+      inputSchema: {
+        action: z.enum(['list', 'create', 'update', 'delete', 'batch_preview', 'batch_apply']),
+        entity: z.enum(['projects', 'iterations', 'requirements', 'bugs']).optional(),
+        id: z.string().max(64).optional(),
+        ids: z.array(z.string().max(64)).max(200).optional(),
+        item: z.record(z.string(), z.unknown()).optional(),
+        items: z.array(z.record(z.string(), z.unknown())).max(200).optional(),
+        updates: z
+          .array(
+            z.object({
+              entity: z.enum(['projects', 'iterations', 'requirements', 'bugs']),
+              id: z.string().max(64),
+              patch: z.record(z.string(), z.unknown()),
+            }),
+          )
+          .max(200)
+          .optional(),
+        deletes: z
+          .array(
+            z.object({
+              entity: z.enum(['projects', 'iterations', 'requirements', 'bugs']),
+              ids: z.array(z.string().max(64)).min(1).max(200),
+            }),
+          )
+          .max(200)
+          .optional(),
+        previewRevision: z.string().max(80).optional(),
+        confirm: z.boolean().optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async (args) => {
+      const { action, entity, id, ids, item, items, updates, deletes, previewRevision, confirm } =
+        args;
+      if (action === 'list') return toolResult(await apiRequest(apiBase, '/__tb_pm'));
+      if (action === 'batch_preview' || action === 'batch_apply') {
+        const route = action === 'batch_preview' ? '/batch/preview' : '/batch/apply';
+        return toolResult(
+          await apiRequest(apiBase, `/__tb_pm${route}`, {
+            method: 'POST',
+            body: {
+              updates: updates || [],
+              deletes: deletes || [],
+              ...(previewRevision ? { previewRevision } : {}),
+              ...(confirm ? { confirm } : {}),
+            },
+          }),
+        );
+      }
+      if (!entity) throw new BridgeError('该操作需要 entity');
+      if (action === 'create') {
+        const rows = items || (item ? [item] : []);
+        if (!rows.length) throw new BridgeError('创建记录需要 item 或 items');
+        return toolResult(
+          await apiRequest(apiBase, '/__tb_pm', {
+            method: 'POST',
+            body: { entity, items: rows },
+          }),
+        );
+      }
+      if (action === 'update') {
+        if (!id && !item?.id) throw new BridgeError('更新记录需要 id');
+        return toolResult(
+          await apiRequest(apiBase, '/__tb_pm', {
+            method: 'PUT',
+            body: { ...(item || {}), entity, id: id || item?.id },
+          }),
+        );
+      }
+      const removeIds = ids || (id ? [id] : []);
+      if (!removeIds.length) throw new BridgeError('删除记录需要 id 或 ids');
+      return toolResult(
+        await apiRequest(apiBase, '/__tb_pm', {
+          method: 'DELETE',
+          body: { entity, ids: removeIds },
+        }),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_life_records',
+    {
+      title: '管理人生管理六类记录',
+      description:
+        '读取、创建、更新或删除当前空间的 KR 待办、KR 任务、Objective、OKR 复盘、年度计划与人生阶段。关系联动与合法状态由 Lantern 服务校验，不直接修改业务 JSON。',
+      inputSchema: {
+        action: z.enum(['list', 'create', 'update', 'delete']),
+        entity: z.enum(['krTodos', 'krTasks', 'objectives', 'reviews', 'yearPlans', 'stages']),
+        id: z.string().max(64).optional(),
+        ids: z.array(z.string().max(64)).max(200).optional(),
+        item: z.record(z.string(), z.unknown()).optional(),
+        items: z.array(z.record(z.string(), z.unknown())).max(200).optional(),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(async ({ action, entity, id, ids, item, items }) => {
+      if (action === 'list') return toolResult(await apiRequest(apiBase, '/__tb_life'));
+      if (action === 'create') {
+        const rows = items || (item ? [item] : []);
+        if (!rows.length) throw new BridgeError('创建记录需要 item 或 items');
+        return toolResult(
+          await apiRequest(apiBase, '/__tb_life', {
+            method: 'POST',
+            body: { entity, items: rows },
+          }),
+        );
+      }
+      if (action === 'update') {
+        if (!id && !item?.id) throw new BridgeError('更新记录需要 id');
+        return toolResult(
+          await apiRequest(apiBase, '/__tb_life', {
+            method: 'PUT',
+            body: { ...(item || {}), entity, id: id || item?.id },
+          }),
+        );
+      }
+      const removeIds = ids || (id ? [id] : []);
+      if (!removeIds.length) throw new BridgeError('删除记录需要 id 或 ids');
+      return toolResult(
+        await apiRequest(apiBase, '/__tb_life', {
+          method: 'DELETE',
+          body: { entity, ids: removeIds },
+        }),
+      );
+    }),
+  );
+
+  server.registerTool(
+    'lantern_life_plan_review',
+    {
+      title: '审阅年度计划与 OKR 关系',
+      description:
+        '读取真实年度计划、Objective、KR 任务、KR 待办和复盘，检查孤立 Objective、年度不一致、复盘缺失和任务分布，返回可审阅的联动草案材料；只读，不代替应用修改。',
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async () => {
+      const data = await apiRequest(apiBase, '/__tb_life');
+      const yearPlans = data.yearPlans || [];
+      const objectives = data.objectives || [];
+      const krTasks = data.krTasks || [];
+      const krTodos = data.krTodos || [];
+      const reviews = data.reviews || [];
+      const yearByPlan = new Map(yearPlans.map((plan) => [plan.id, plan.yearCycle || '']));
+      const issues = [];
+      const plans = yearPlans.map((plan) => {
+        const linked = objectives.filter(
+          (objective) =>
+            objective.yearPlanId === plan.id ||
+            (Array.isArray(plan.objectiveIds) && plan.objectiveIds.includes(objective.id)),
+        );
+        for (const objective of linked) {
+          if (
+            objective.yearPlanId &&
+            plan.yearCycle &&
+            objective.yearCycle &&
+            objective.yearCycle !== plan.yearCycle
+          ) {
+            issues.push({
+              code: 'YEAR_MISMATCH',
+              objectiveId: objective.id,
+              yearPlanId: plan.id,
+              message: 'Objective 年度周期与年度计划不一致',
+            });
+          }
+        }
+        return {
+          id: plan.id,
+          title: plan.title,
+          status: plan.status,
+          yearCycle: plan.yearCycle || '',
+          linkedObjectives: linked.map((objective) => ({
+            id: objective.id,
+            title: objective.title,
+            status: objective.status,
+            krTaskCount: krTasks.filter((item) => item.objectiveId === objective.id).length,
+            krTodoCount: krTodos.filter((item) => item.objectiveId === objective.id).length,
+            reviewCount: reviews.filter((item) => item.objectiveId === objective.id).length,
+          })),
+        };
+      });
+      for (const objective of objectives) {
+        if (objective.yearPlanId && !yearByPlan.has(objective.yearPlanId)) {
+          issues.push({
+            code: 'ORPHAN_OBJECTIVE',
+            objectiveId: objective.id,
+            message: 'Objective 指向不存在的年度计划',
+          });
+        }
+        if (!reviews.some((review) => review.objectiveId === objective.id)) {
+          issues.push({
+            code: 'REVIEW_MISSING',
+            objectiveId: objective.id,
+            message: 'Objective 尚无 OKR 复盘',
+          });
+        }
+      }
+      return toolResult({
+        ok: true,
+        plans,
+        unlinkedObjectives: objectives.filter((objective) => !objective.yearPlanId),
+        counts: {
+          yearPlans: yearPlans.length,
+          objectives: objectives.length,
+          krTasks: krTasks.length,
+          krTodos: krTodos.length,
+          reviews: reviews.length,
+        },
+        issues,
+        revision: crypto
+          .createHash('sha256')
+          .update(JSON.stringify([yearPlans, objectives, krTasks, krTodos, reviews]))
+          .digest('hex'),
+        readOnly: true,
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_report_context',
+    {
+      title: '汇总工作汇报真实材料',
+      description:
+        '按日报/周报/月报或自定义 from/to 读取待办、任务、测试统计和用例执行统计。每个来源明确标记 ok、empty 或 missing，缺失读取不会伪装成零记录；返回 contextRevision 供预览。',
+      inputSchema: {
+        kind: z.enum(['day', 'week', 'month']).optional(),
+        from: z.string().max(10).optional(),
+        to: z.string().max(10).optional(),
+        sources: z
+          .array(z.enum(['todos', 'tasks', 'testStats', 'caseExec']))
+          .min(1)
+          .optional(),
+      },
+      annotations: { readOnlyHint: true, openWorldHint: true },
+    },
+    protectedTool(async (input) => {
+      const period = reportDateRange(input);
+      const selected = input.sources?.length
+        ? [...new Set(input.sources)]
+        : ['todos', 'tasks', 'testStats', 'caseExec'];
+      const statuses = {};
+      await Promise.all(
+        selected.map(async (source) => {
+          try {
+            const data = await apiRequest(apiBase, REPORT_SOURCE_ROUTES[source]);
+            const all = Array.isArray(data.items) ? data.items : [];
+            const items = all
+              .filter((item) => reportItemInRange(source, item, period.from, period.to))
+              .slice(0, 500);
+            statuses[source] = {
+              selected: true,
+              label: REPORT_SOURCE_LABELS[source],
+              status: items.length ? 'ok' : 'empty',
+              count: items.length,
+              totalBeforeRange: all.length,
+              items,
+              error: '',
+            };
+          } catch (error) {
+            statuses[source] = {
+              selected: true,
+              label: REPORT_SOURCE_LABELS[source],
+              status: 'missing',
+              count: 0,
+              items: [],
+              error: error instanceof Error ? error.message : String(error),
+            };
+          }
+        }),
+      );
+      const contextRevision = crypto
+        .createHash('sha256')
+        .update(JSON.stringify([period, selected, statuses]))
+        .digest('hex');
+      const context = {
+        period,
+        selectedSources: selected,
+        sources: statuses,
+        contextRevision,
+        missingSources: selected.filter((source) => statuses[source].status === 'missing'),
+        createdAt: new Date().toISOString(),
+      };
+      reportContexts.set(contextRevision, context);
+      while (reportContexts.size > 50) reportContexts.delete(reportContexts.keys().next().value);
+      return toolResult({
+        ok: true,
+        ...context,
+        materialMarkdown: [
+          `## 本期工作数据`,
+          '',
+          `区间：${period.from} ~ ${period.to}（${period.label}）`,
+          '',
+          ...selected.map((source) => reportSourceMarkdown(source, statuses[source])),
+        ].join('\n'),
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_report_preview',
+    {
+      title: '预览工作汇报选材与正文',
+      description:
+        '基于真实 contextRevision 选择来源，生成确定性材料预览；可传入模型整理后的 draft。明确列出缺失来源和本期零记录，不写文件。',
+      inputSchema: {
+        contextRevision: z.string().min(1).max(80),
+        selectedSources: z
+          .array(z.enum(['todos', 'tasks', 'testStats', 'caseExec']))
+          .min(1)
+          .optional(),
+        draft: z.string().max(800_000).optional(),
+        fileName: z.string().max(200).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ contextRevision, selectedSources, draft, fileName }) => {
+      const context = reportContexts.get(contextRevision);
+      if (!context) throw new BridgeError('汇报上下文不存在或已失效，请重新读取材料', 404);
+      const selected = selectedSources?.length
+        ? [...new Set(selectedSources)]
+        : context.selectedSources;
+      const invalid = selected.find((source) => !context.sources[source]);
+      if (invalid) throw new BridgeError(`来源 ${invalid} 不在本次上下文中`);
+      const material = selected
+        .map((source) => reportSourceMarkdown(source, context.sources[source]))
+        .join('\n');
+      const content =
+        String(draft || '').trim() ||
+        [
+          `# 工作汇报`,
+          '',
+          `区间：${context.period.from} ~ ${context.period.to}`,
+          '',
+          '## 本期材料',
+          '',
+          material,
+        ].join('\n');
+      const gaps = selected
+        .map((source) => ({
+          source,
+          label: REPORT_SOURCE_LABELS[source],
+          status: context.sources[source].status,
+          error: context.sources[source].error || '',
+        }))
+        .filter((item) => item.status !== 'ok');
+      const previewRevision = crypto
+        .createHash('sha256')
+        .update(JSON.stringify([contextRevision, selected, content, fileName || '']))
+        .digest('hex');
+      reportPreviews.set(previewRevision, {
+        previewRevision,
+        contextRevision,
+        period: context.period,
+        selectedSources: selected,
+        content,
+        materialMarkdown: material,
+        gaps,
+        fileName: fileName || '',
+        createdAt: new Date().toISOString(),
+      });
+      while (reportPreviews.size > 50) reportPreviews.delete(reportPreviews.keys().next().value);
+      return toolResult({
+        ok: true,
+        previewRevision,
+        period: context.period,
+        selectedSources: selected,
+        content,
+        materialMarkdown: material,
+        gaps,
+        fileName: fileName || `${context.period.label.replace(/[（）()]/g, '-')}.md`,
+        persisted: false,
+      });
+    }),
+  );
+
+  server.registerTool(
+    'lantern_report_archive',
+    {
+      title: '确认归档工作汇报',
+      description:
+        '把已预览正文写入当前空间工作汇报目录。必须提供 previewRevision、expectedRevision（新文件 new）和 confirm=true；幂等键避免重复归档。',
+      inputSchema: {
+        previewRevision: z.string().min(1).max(80),
+        kind: z.enum(['day', 'week', 'month']),
+        fileName: z.string().min(1).max(200),
+        expectedRevision: z.string().min(1).max(80),
+        confirm: z.literal(true),
+        idempotencyKey: z.string().min(1).max(120),
+      },
+      annotations: { destructiveHint: true },
+    },
+    protectedTool(
+      async ({ previewRevision, kind, fileName, expectedRevision, confirm, idempotencyKey }) => {
+        const preview = reportPreviews.get(previewRevision);
+        if (!preview) throw new BridgeError('汇报预览不存在或已失效，请重新预览', 404);
+        return toolResult(
+          await apiRequest(apiBase, '/__tb_reports/archive', {
+            method: 'POST',
+            body: {
+              kind,
+              name: fileName,
+              content: preview.content,
+              expectedRevision,
+              confirm,
+              idempotencyKey,
+            },
+          }),
+        );
+      },
+    ),
+  );
+
+  server.registerTool(
     'lantern_defect_templates',
     {
       title: '列出缺陷规则',
@@ -8804,14 +10527,25 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
     protectedTool(async () => toolResult(await apiRequest(apiBase, DEFECT_API + '/templates'))),
   );
   server.registerTool(
+    'lantern_defect_adapters',
+    {
+      title: '查看外部缺陷适配器',
+      description:
+        '返回 JIRA、禅道与通用 MCP 缺陷适配器的凭据引用、只读字段识别和显式提交边界；不返回任何凭据。',
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async () => toolResult(await apiRequest(apiBase, DEFECT_API + '/adapters'))),
+  );
+  server.registerTool(
     'lantern_defect_rule_inspect',
     {
       title: '识别缺陷目标字段',
       description:
-        '只读检查腾讯文档缺陷目标或子表，返回可选子表和真实字段；其他平台可创建手动字段规则。',
+        '只读识别腾讯文档、JIRA、禅道或通用 MCP 缺陷目标字段。JIRA / 禅道凭据只能传 tokenRef、emailRef、passwordRef 等 env:/secret: 引用；通用 MCP 复用已连接工具并通过 inspectTool 读取字段，不执行提交。',
       inputSchema: {
         url: z.string(),
         sheetId: z.string().optional(),
+        adapterOptions: z.record(z.string(), z.unknown()).optional(),
       },
       annotations: { readOnlyHint: true, openWorldHint: true },
     },
@@ -8858,6 +10592,7 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
           .min(1),
         iterations: z.array(z.string()).optional(),
         iteration: z.string().optional(),
+        adapterOptions: z.record(z.string(), z.unknown()).optional(),
       },
       annotations: { destructiveHint: true, openWorldHint: true },
     },

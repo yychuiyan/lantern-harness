@@ -8,8 +8,13 @@ import { createSpaceSkill, getSpaceSkill } from '../../builtin/session/space-ski
 import { businessMapFilePath } from '../../lh-plugins/lh-business-map.mjs';
 import {
   applyAssetInstall,
+  inspectAssetDrift,
+  previewAssetRetention,
   previewAssetInstall,
+  pruneAssetVersions,
   publishAssetVersion,
+  runAssetSyncPolicy,
+  saveAssetSyncPolicy,
 } from '../../lh-plugins/asset-governance/service.mjs';
 
 function tempRoots() {
@@ -271,6 +276,323 @@ describe('跨空间资产版本仓库', () => {
         ),
         false,
       );
+    } finally {
+      fs.rmSync(roots.base, { recursive: true, force: true });
+    }
+  });
+
+  it('需求、用例、报告、自动化项目和脚本进入版本，并排除项目秘密与缓存', () => {
+    const roots = tempRoots();
+    try {
+      fs.mkdirSync(path.join(roots.targetRoot), { recursive: true });
+      const requirement = path.join(roots.sourceRoot, '需求文档库', 'orders', 'req.md');
+      const testCase = path.join(roots.sourceRoot, '用例管理', '功能测试', 'orders.xlsx');
+      const report = path.join(roots.sourceRoot, '报告管理', '功能测试报告', 'orders.md');
+      fs.mkdirSync(path.dirname(requirement), { recursive: true });
+      fs.mkdirSync(path.dirname(testCase), { recursive: true });
+      fs.mkdirSync(path.dirname(report), { recursive: true });
+      fs.writeFileSync(requirement, '# 订单需求 v1\n', 'utf8');
+      fs.writeFileSync(testCase, 'case-binary-v1', 'utf8');
+      fs.writeFileSync(report, '# 订单测试报告\n', 'utf8');
+
+      const projectDir = path.join(roots.base, 'external-playwright');
+      fs.mkdirSync(path.join(projectDir, 'tests'), { recursive: true });
+      fs.mkdirSync(path.join(projectDir, 'node_modules', 'secret'), { recursive: true });
+      fs.writeFileSync(
+        path.join(projectDir, 'tests', 'order.spec.ts'),
+        "test('order', async () => {});\n",
+        'utf8',
+      );
+      fs.writeFileSync(path.join(projectDir, '.env'), 'API_TOKEN=do-not-version\n', 'utf8');
+      fs.writeFileSync(path.join(projectDir, '.env.example'), 'API_TOKEN=\n', 'utf8');
+      fs.writeFileSync(
+        path.join(projectDir, 'node_modules', 'secret', 'token.txt'),
+        'dependency-cache',
+        'utf8',
+      );
+      const projectStoreDir = path.join(roots.sourceRoot, '自动化项目');
+      fs.mkdirSync(projectStoreDir, { recursive: true });
+      fs.writeFileSync(
+        path.join(projectStoreDir, '自动化项目.json'),
+        JSON.stringify({
+          version: 2,
+          projects: [
+            {
+              id: 'pw-orders',
+              name: '订单 Playwright',
+              dir: projectDir,
+              framework: 'playwright',
+              fileName: '订单用例',
+            },
+          ],
+        }),
+        'utf8',
+      );
+
+      const requirementVersion = publishAssetVersion(
+        {
+          sourceRoot: roots.sourceRoot,
+          sourceSpace: { id: 'space-a', name: '空间 A' },
+          assetType: 'requirement_document',
+          assetId: 'orders/req.md',
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      ).version;
+      const testCaseVersion = publishAssetVersion(
+        {
+          sourceRoot: roots.sourceRoot,
+          sourceSpace: { id: 'space-a', name: '空间 A' },
+          assetType: 'test_case',
+          assetId: '功能测试/orders.xlsx',
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      ).version;
+      const reportVersion = publishAssetVersion(
+        {
+          sourceRoot: roots.sourceRoot,
+          sourceSpace: { id: 'space-a', name: '空间 A' },
+          assetType: 'test_report',
+          assetId: '功能测试报告/orders.md',
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      ).version;
+      const projectVersion = publishAssetVersion(
+        {
+          sourceRoot: roots.sourceRoot,
+          sourceSpace: { id: 'space-a', name: '空间 A' },
+          assetType: 'automation_project',
+          assetId: 'pw-orders',
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      ).version;
+      const scriptVersion = publishAssetVersion(
+        {
+          sourceRoot: roots.sourceRoot,
+          sourceSpace: { id: 'space-a', name: '空间 A' },
+          assetType: 'automation_script',
+          projectId: 'pw-orders',
+          scriptPath: 'tests/order.spec.ts',
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      ).version;
+
+      assert.equal(requirementVersion.assetType, 'requirement_document');
+      assert.equal(testCaseVersion.assetType, 'test_case');
+      assert.equal(reportVersion.assetType, 'test_report');
+      assert.equal(projectVersion.metadata.excludedSensitiveFiles, true);
+      assert.equal(projectVersion.fileCount, 2);
+      assert.equal(
+        (projectVersion as any).files.some((item: any) => item.path === '.env'),
+        false,
+      );
+      assert.equal(
+        (projectVersion as any).files.some((item: any) => item.path.includes('node_modules')),
+        false,
+      );
+      assert.equal(scriptVersion.metadata.projectId, 'pw-orders');
+      assert.equal(scriptVersion.fileCount, 1);
+
+      for (const version of [requirementVersion, testCaseVersion, reportVersion, projectVersion]) {
+        const preview = previewAssetInstall(
+          {
+            versionId: version.id,
+            targetRoot: roots.targetRoot,
+            targetSpace: { id: 'space-b', name: '空间 B' },
+          },
+          { repositoryRoot: roots.repositoryRoot },
+        ).preview;
+        applyAssetInstall(
+          {
+            targetRoot: roots.targetRoot,
+            previewId: preview.id,
+            expectedRevision: preview.revision,
+            confirm: true,
+            idempotencyKey: `install-${version.id}`,
+          },
+          { repositoryRoot: roots.repositoryRoot },
+        );
+      }
+      assert.equal(
+        fs.readFileSync(path.join(roots.targetRoot, '需求文档库', 'orders', 'req.md'), 'utf8'),
+        '# 订单需求 v1\n',
+      );
+      assert.equal(
+        fs.existsSync(
+          path.join(
+            roots.targetRoot,
+            '自动化项目',
+            '版本资产',
+            'pw-orders',
+            'tests',
+            'order.spec.ts',
+          ),
+        ),
+        true,
+      );
+      assert.equal(
+        fs.existsSync(path.join(roots.targetRoot, '自动化项目', '版本资产', 'pw-orders', '.env')),
+        false,
+      );
+    } finally {
+      fs.rmSync(roots.base, { recursive: true, force: true });
+    }
+  });
+
+  it('同步策略自动升级无漂移目标，检测本地漂移并阻止冲突覆盖', () => {
+    const roots = tempRoots();
+    try {
+      fs.mkdirSync(roots.targetRoot, { recursive: true });
+      const sourceFile = path.join(roots.sourceRoot, '需求文档库', 'orders.md');
+      fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
+      fs.writeFileSync(sourceFile, '# 需求 v1\n', 'utf8');
+      const v1 = publishAssetVersion(
+        {
+          sourceRoot: roots.sourceRoot,
+          sourceSpace: { id: 'space-a', name: '空间 A' },
+          assetType: 'requirement_document',
+          assetId: 'orders.md',
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      ).version;
+      const installV1 = previewAssetInstall(
+        {
+          versionId: v1.id,
+          targetRoot: roots.targetRoot,
+          targetSpace: { id: 'space-b', name: '空间 B' },
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      ).preview;
+      applyAssetInstall(
+        {
+          targetRoot: roots.targetRoot,
+          previewId: installV1.id,
+          expectedRevision: installV1.revision,
+          confirm: true,
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      );
+      const policy = saveAssetSyncPolicy(
+        {
+          targetRoot: roots.targetRoot,
+          assetType: 'requirement_document',
+          assetId: 'orders.md',
+          sourceSpaceId: 'space-a',
+          autoApply: true,
+          intervalMinutes: 5,
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      ).policy;
+
+      fs.writeFileSync(sourceFile, '# 需求 v2\n', 'utf8');
+      const v2 = publishAssetVersion(
+        {
+          sourceRoot: roots.sourceRoot,
+          sourceSpace: { id: 'space-a', name: '空间 A' },
+          assetType: 'requirement_document',
+          assetId: 'orders.md',
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      ).version;
+      const updated = runAssetSyncPolicy(
+        { targetRoot: roots.targetRoot, policyId: policy.id },
+        { repositoryRoot: roots.repositoryRoot },
+      ).result;
+      assert.equal(updated.status, 'updated');
+      assert.equal(updated.versionId, v2.id);
+      assert.equal(
+        fs.readFileSync(path.join(roots.targetRoot, '需求文档库', 'orders.md'), 'utf8'),
+        '# 需求 v2\n',
+      );
+
+      fs.writeFileSync(
+        path.join(roots.targetRoot, '需求文档库', 'orders.md'),
+        '# 本地人工修改\n',
+        'utf8',
+      );
+      const drift = inspectAssetDrift(
+        {
+          targetRoot: roots.targetRoot,
+          assetType: 'requirement_document',
+          targetAssetId: 'orders.md',
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      );
+      assert.equal(drift.drifted, true);
+
+      fs.writeFileSync(sourceFile, '# 需求 v3\n', 'utf8');
+      publishAssetVersion(
+        {
+          sourceRoot: roots.sourceRoot,
+          sourceSpace: { id: 'space-a', name: '空间 A' },
+          assetType: 'requirement_document',
+          assetId: 'orders.md',
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      );
+      const conflict = runAssetSyncPolicy(
+        { targetRoot: roots.targetRoot, policyId: policy.id },
+        { repositoryRoot: roots.repositoryRoot },
+      ).result;
+      assert.equal(conflict.status, 'conflict');
+      assert.equal(conflict.reason, 'target_drifted');
+      assert.equal(
+        fs.readFileSync(path.join(roots.targetRoot, '需求文档库', 'orders.md'), 'utf8'),
+        '# 本地人工修改\n',
+      );
+    } finally {
+      fs.rmSync(roots.base, { recursive: true, force: true });
+    }
+  });
+
+  it('版本保留策略先预览，显式确认后只清理未受保护旧版本', async () => {
+    const roots = tempRoots();
+    try {
+      const sourceFile = path.join(roots.sourceRoot, '测试模板库', 'shared', 'case.md');
+      fs.mkdirSync(path.dirname(sourceFile), { recursive: true });
+      const versions: any[] = [];
+      for (let index = 1; index <= 4; index += 1) {
+        fs.writeFileSync(sourceFile, `# 模板 v${index}\n`, 'utf8');
+        versions.push(
+          publishAssetVersion(
+            {
+              sourceRoot: roots.sourceRoot,
+              sourceSpace: { id: 'space-a', name: '空间 A' },
+              assetType: 'template',
+              assetId: 'shared',
+            },
+            { repositoryRoot: roots.repositoryRoot },
+          ).version,
+        );
+        await new Promise((resolve) => setTimeout(resolve, 3));
+      }
+      const preview = previewAssetRetention(
+        {
+          keepLatest: 1,
+          keepDays: 0,
+          pinnedVersionIds: [versions[0].id],
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      );
+      assert.equal(preview.candidates.length, 2);
+      assert.throws(
+        () =>
+          pruneAssetVersions(
+            { keepLatest: 1, keepDays: 0, pinnedVersionIds: [versions[0].id] },
+            { repositoryRoot: roots.repositoryRoot },
+          ),
+        (error: any) => error.code === 'ASSET_RETENTION_CONFIRMATION_REQUIRED',
+      );
+      const pruned = pruneAssetVersions(
+        {
+          keepLatest: 1,
+          keepDays: 0,
+          pinnedVersionIds: [versions[0].id],
+          confirm: true,
+        },
+        { repositoryRoot: roots.repositoryRoot },
+      );
+      assert.equal(pruned.removed.length, 2);
+      assert.equal(pruned.reclaimedBytes > 0, true);
     } finally {
       fs.rmSync(roots.base, { recursive: true, force: true });
     }

@@ -4,7 +4,7 @@
  */
 
 const ACCESS = new Set(['readonly', 'readwrite', 'full']);
-const TOOLS = new Set(['none', 'fs-readonly', 'fs']);
+const TOOLS = new Set(['none', 'fs-readonly', 'fs', 'lantern-readonly', 'lantern']);
 
 export function parseAccessLevel(raw, fallback = 'readonly') {
   const v = String(raw ?? '')
@@ -20,6 +20,9 @@ export function parseToolProfile(raw, fallback = 'none') {
     .toLowerCase()
     .replace(/_/g, '-');
   if (v === 'readonly' || v === 'fs-ro') return 'fs-readonly';
+  if (v === 'lantern-ro' || v === 'domain-ro' || v === 'domain-readonly') {
+    return 'lantern-readonly';
+  }
   if (v === 'true' || v === '1' || v === 'yes') return 'fs-readonly';
   if (v === 'false' || v === '0' || v === 'no' || v === 'off') return 'none';
   if (TOOLS.has(v)) return v;
@@ -47,6 +50,9 @@ export function resolveAgentPolicy(input = {}) {
   let toolProfile = parseToolProfile(input.cliToolProfile, input.defaultToolProfile || 'none');
   if (access === 'readonly' && toolProfile === 'fs') {
     toolProfile = 'fs-readonly';
+  }
+  if (access === 'readonly' && toolProfile === 'lantern') {
+    toolProfile = 'lantern-readonly';
   }
   const workspace = String(input.workspace ?? '').trim();
   return { access, workspace, toolProfile };

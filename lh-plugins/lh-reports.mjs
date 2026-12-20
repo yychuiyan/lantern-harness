@@ -14,6 +14,7 @@
  * `/__tb_reports/file` 仍保留，供其它客户端直接取正文。
  */
 import { migratedPromptPath, migrateSpaceSkills } from '../builtin/session/space-skills.mjs';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -158,6 +159,25 @@ function writeState(spaceDir, state) {
     fs.renameSync(tmp, fp);
   } catch {
     // 状态只是锦上添花：写不进去也不影响提示词本身
+  }
+}
+
+function reportFileRevision(file) {
+  return fs.existsSync(file)
+    ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex')
+    : 'new';
+}
+
+function reportReceiptsFile(spaceDir) {
+  return spaceLocalFile(spaceDir, 'report-archive-receipts.json');
+}
+
+function readReportReceipts(spaceDir) {
+  try {
+    const value = JSON.parse(fs.readFileSync(reportReceiptsFile(spaceDir), 'utf8'));
+    return value && typeof value.receipts === 'object' ? value : { receipts: {} };
+  } catch {
+    return { receipts: {} };
   }
 }
 
@@ -359,6 +379,104 @@ export function lhReportsPlugin() {
               dir: reportKindRel(spaceDir, kind),
               items,
             });
+          }
+
+          if (url === `${PREFIX}/archive` && req.method === 'POST') {
+            if (!state.enabled) {
+              return sendJson(res, 403, {
+                ok: false,
+                code: 'REPORTS_DISABLED',
+                error: '请先在插件仓库开启「工作汇报」',
+              });
+            }
+            const body = JSON.parse((await readBody(req)) || '{}');
+            if (body.confirm !== true) {
+              return sendJson(res, 409, {
+                ok: false,
+                code: 'REPORT_ARCHIVE_CONFIRM_REQUIRED',
+                error: '归档汇报必须显式确认 confirm=true',
+              });
+            }
+            const kind = typeof body.kind === 'string' ? body.kind : '';
+            if (!REPORT_KINDS[kind]) {
+              return sendJson(res, 400, { ok: false, error: '未知的汇报类型' });
+            }
+            const idempotencyKey = String(body.idempotencyKey || '')
+              .trim()
+              .slice(0, 120);
+            const receipts = readReportReceipts(spaceDir);
+            if (idempotencyKey && receipts.receipts[idempotencyKey]) {
+              return sendJson(res, 200, {
+                ok: true,
+                ...receipts.receipts[idempotencyKey],
+                duplicate: true,
+              });
+            }
+            const rawName = String(body.name || body.fileName || '').trim();
+            const name =
+              rawName.endsWith('.md') || rawName.endsWith('.txt') || rawName.endsWith('.html')
+                ? rawName
+                : `${rawName || `${REPORT_KINDS[kind]}-${new Date().toISOString().slice(0, 10)}`}.md`;
+            if (
+              !name ||
+              name === '.' ||
+              name === '..' ||
+              name.includes('/') ||
+              name.includes('\\') ||
+              name.includes('\0') ||
+              name.startsWith('.')
+            ) {
+              return sendJson(res, 400, { ok: false, error: '汇报文件名不合法' });
+            }
+            const content = String(body.content ?? '');
+            if (!content.trim()) {
+              return sendJson(res, 400, { ok: false, error: '汇报正文不能为空' });
+            }
+            if (Buffer.byteLength(content, 'utf8') > 800_000) {
+              return sendJson(res, 413, { ok: false, error: '汇报正文超过 800KB 上限' });
+            }
+            const dir = kindDir(spaceDir, kind);
+            fs.mkdirSync(dir, { recursive: true });
+            const file = path.join(dir, name);
+            const revision = reportFileRevision(file);
+            const expected = String(body.expectedRevision || '').trim();
+            if (!expected) {
+              return sendJson(res, 409, {
+                ok: false,
+                code: 'REPORT_REVISION_REQUIRED',
+                error: '保存汇报必须提供 expectedRevision；新文件使用 new',
+                revision,
+              });
+            }
+            if (expected !== revision) {
+              return sendJson(res, 409, {
+                ok: false,
+                code: 'REPORT_REVISION_CONFLICT',
+                error: '汇报文件已变化，请重新预览',
+                revision,
+              });
+            }
+            const normalized = content.endsWith('\n') ? content : `${content}\n`;
+            const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+            fs.writeFileSync(tmp, normalized, 'utf8');
+            fs.renameSync(tmp, file);
+            const receipt = {
+              kind,
+              name,
+              path: `${REPORT_ROOT_DIR}/${REPORT_KINDS[kind]}/${name}`,
+              revision: reportFileRevision(file),
+              size: Buffer.byteLength(normalized, 'utf8'),
+              created: revision === 'new',
+              idempotencyKey,
+              savedAt: new Date().toISOString(),
+            };
+            if (idempotencyKey) {
+              receipts.receipts[idempotencyKey] = receipt;
+              const receiptFile = reportReceiptsFile(spaceDir);
+              fs.mkdirSync(path.dirname(receiptFile), { recursive: true });
+              fs.writeFileSync(receiptFile, `${JSON.stringify(receipts, null, 2)}\n`, 'utf8');
+            }
+            return sendJson(res, 200, { ok: true, ...receipt, duplicate: false });
           }
 
           if (url === `${PREFIX}/file` && req.method === 'GET') {

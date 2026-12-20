@@ -13,7 +13,12 @@ import CaseQualityPanel from './CaseQualityPanel';
 import CaseBlindspotPanel from './CaseBlindspotPanel';
 import CaseReviewTable from './CaseReviewTable';
 import { hydrateAppConfig } from '../../lib/app-config';
-import { loadSettings, onSettingsChanged, type LLMSettings } from '../../lib/settings';
+import {
+  isModelConfigured,
+  loadSettings,
+  onSettingsChanged,
+  type LLMSettings,
+} from '../../lib/settings';
 import { streamChatWithTools, type ChatMessage } from '../../lib/llm';
 import { readCaseFile, type CaseFileData, type CaseRow } from '../../lib/case-file';
 import {
@@ -235,9 +240,7 @@ export default function CaseReviewDrawer({
   const [reqId, setReqId] = useState('');
   const [selected, setSelected] = useState<Set<string>>(new Set());
 
-  const modelReady = Boolean(
-    settings?.baseURL && settings.model && (settings.providerType === 'ollama' || settings.apiKey),
-  );
+  const modelReady = Boolean(isModelConfigured(settings));
 
   /** 把当前 UI 快照推进模块会话（关抽屉 / 切页后还能接上） */
   const pullSession = useCallback((s: CaseReviewSession) => {

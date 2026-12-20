@@ -27,6 +27,8 @@ export interface LLMSettings {
   providerType?: ModelProviderType;
   reasoningEffort?: ReasoningEffort;
   availableModels?: string[];
+  /** 文件模式下由本机模型网关代持密钥，浏览器不接触真实 Key */
+  viaServer?: boolean;
 }
 
 /** 模型提供商（设置页列表一项） */
@@ -36,6 +38,8 @@ export interface ModelProvider {
   providerType?: ModelProviderType;
   baseURL: string;
   apiKey?: string;
+  apiKeyRef?: string;
+  credentialConfigured?: boolean;
   model: string;
   availableModels?: string[];
   /** 上下文窗口（tokens）；缺省则用内置 MODEL_CONTEXT_WINDOW 表 */
@@ -108,6 +112,14 @@ export function loadSettings(): LLMSettings | null {
   return settingsFromCache();
 }
 
+export function isModelConfigured(settings: LLMSettings | null | undefined): boolean {
+  return Boolean(
+    settings?.baseURL?.trim() &&
+    settings.model?.trim() &&
+    (settings.providerType === 'ollama' || settings.viaServer || settings.apiKey?.trim()),
+  );
+}
+
 export function loadModelProviders(): ModelProvider[] {
   return listModelProviders();
 }
@@ -130,6 +142,7 @@ export function saveSettings(s: LLMSettings): void {
       providerType: s.providerType || 'openai-compatible',
       baseURL: s.baseURL.trim(),
       apiKey: s.apiKey.trim() || undefined,
+      credentialConfigured: Boolean(s.apiKey.trim()),
       model: s.model.trim(),
       availableModels: s.availableModels,
     });
@@ -139,7 +152,9 @@ export function saveSettings(s: LLMSettings): void {
       ...providers[idx],
       providerType: s.providerType || providers[idx].providerType || 'openai-compatible',
       baseURL: s.baseURL.trim(),
-      apiKey: s.apiKey.trim() || undefined,
+      apiKey: s.apiKey.trim() || providers[idx].apiKey,
+      apiKeyRef: providers[idx].apiKeyRef,
+      credentialConfigured: providers[idx].credentialConfigured || Boolean(s.apiKey.trim()),
       model: s.model.trim(),
       availableModels: s.availableModels,
     };
@@ -166,12 +181,23 @@ export function upsertModelProvider(
   const cfg = getCachedAppConfig();
   const list = [...cfg.model.providers];
   const i = list.findIndex((p) => p.id === provider.id);
+  const existing = i >= 0 ? list[i] : null;
   const next: ModelProvider = {
     ...provider,
     name: provider.name.trim() || '未命名提供商',
     baseURL: provider.baseURL.trim(),
     model: provider.model.trim(),
-    apiKey: provider.apiKey?.trim() || undefined,
+    apiKey: provider.apiKey?.trim() || existing?.apiKey,
+    apiKeyRef:
+      provider.providerType === 'ollama' ? undefined : provider.apiKeyRef || existing?.apiKeyRef,
+    credentialConfigured:
+      provider.providerType === 'ollama'
+        ? false
+        : Boolean(
+            provider.credentialConfigured ||
+            existing?.credentialConfigured ||
+            provider.apiKey?.trim(),
+          ),
   };
   if (i >= 0) list[i] = next;
   else list.push(next);

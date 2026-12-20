@@ -51,6 +51,28 @@ export interface PerfProgress {
   concurrency: number;
 }
 
+export interface PerfTimeSeriesPoint extends PerfProgress {
+  timestamp: string;
+}
+
+export interface PerfStepMetrics {
+  id: string;
+  name: string;
+  method: string;
+  requests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  blockedRequests: number;
+  skippedRequests: number;
+  minLatencyMs: number;
+  meanLatencyMs: number;
+  p95LatencyMs: number;
+  maxLatencyMs: number;
+  totalBytes: number;
+  statusCodes: Record<string, number>;
+  errors: Record<string, number>;
+}
+
 export interface PerfRun {
   contractVersion: number;
   id: string;
@@ -67,6 +89,16 @@ export interface PerfRun {
   progress: PerfProgress;
   metrics: PerfMetrics | null;
   thresholds: PerfThresholdResult[];
+  timeSeries?: PerfTimeSeriesPoint[];
+  stepMetrics?: PerfStepMetrics[];
+  monitoring?: {
+    enabled: boolean;
+    endpoints: number;
+    deliveries: number;
+    failures: number;
+    errors: Array<{ endpoint: number; code: string }>;
+  };
+  monitoringErrors?: number;
   error?: string;
   secretsReturned?: boolean;
 }
@@ -171,6 +203,30 @@ export async function previewPerfRun(
     body: JSON.stringify(scenario),
   });
   return data.scenario;
+}
+
+export async function importPerfScenarioProject(
+  source: string,
+  options: {
+    format?: 'k6' | 'jmeter' | 'locust' | '';
+    name?: string;
+    baseURL?: string;
+    concurrency?: number;
+    durationSeconds?: number;
+    rampUpSeconds?: number;
+    maxRequests?: number;
+  } = {},
+): Promise<{
+  format: string;
+  scenario: Record<string, unknown>;
+  warnings: string[];
+  executed: boolean;
+  sourceStored: boolean;
+}> {
+  return requestJson('/import', {
+    method: 'POST',
+    body: JSON.stringify({ source, ...options }),
+  });
 }
 
 export async function submitPerfRun(

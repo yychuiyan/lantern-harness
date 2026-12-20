@@ -1,4 +1,5 @@
 import { perfRunnerContractSummary } from '../builtin/perf-runner/contracts.mjs';
+import { importPerfProject } from '../builtin/perf-runner/importers.mjs';
 import { getDataRoot } from '../builtin/session/space-context.mjs';
 import { isPluginOnInSpace } from './plugin-prompts.mjs';
 import {
@@ -111,6 +112,12 @@ export function lhPerfTestingPlugin() {
             return sendJson(res, 200, {
               ok: true,
               scenario: previewPerfScenario(await readJsonBody(req)),
+            });
+          }
+          if (method === 'POST' && tail === '/import') {
+            return sendJson(res, 200, {
+              ok: true,
+              ...importPerfProject(await readJsonBody(req)),
             });
           }
           if (method === 'POST' && tail === '/runs') {

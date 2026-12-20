@@ -3,7 +3,7 @@
  * CLI 侧见 cli/agent-policy.mjs（保持同步）。
  */
 export type AccessLevel = 'readonly' | 'readwrite' | 'full';
-export type ToolProfile = 'none' | 'fs-readonly' | 'fs';
+export type ToolProfile = 'none' | 'fs-readonly' | 'fs' | 'lantern-readonly' | 'lantern';
 
 export interface AgentPolicy {
   access: AccessLevel;
@@ -12,7 +12,7 @@ export interface AgentPolicy {
 }
 
 const ACCESS = new Set<AccessLevel>(['readonly', 'readwrite', 'full']);
-const TOOLS = new Set<ToolProfile>(['none', 'fs-readonly', 'fs']);
+const TOOLS = new Set<ToolProfile>(['none', 'fs-readonly', 'fs', 'lantern-readonly', 'lantern']);
 
 export function parseAccessLevel(raw: unknown, fallback: AccessLevel = 'readonly'): AccessLevel {
   const v = String(raw ?? '')
@@ -28,6 +28,9 @@ export function parseToolProfile(raw: unknown, fallback: ToolProfile = 'none'): 
     .toLowerCase()
     .replace(/_/g, '-');
   if (v === 'readonly' || v === 'fs-ro') return 'fs-readonly';
+  if (v === 'lantern-ro' || v === 'domain-ro' || v === 'domain-readonly') {
+    return 'lantern-readonly';
+  }
   if (v === 'true' || v === '1' || v === 'yes') return 'fs-readonly';
   if (v === 'false' || v === '0' || v === 'no' || v === 'off') return 'none';
   if (TOOLS.has(v as ToolProfile)) return v as ToolProfile;
@@ -58,6 +61,9 @@ export function resolveAgentPolicy(input: {
   let toolProfile = parseToolProfile(input.cliToolProfile, input.defaultToolProfile ?? 'none');
   if (access === 'readonly' && toolProfile === 'fs') {
     toolProfile = 'fs-readonly';
+  }
+  if (access === 'readonly' && toolProfile === 'lantern') {
+    toolProfile = 'lantern-readonly';
   }
   const workspace = String(input.workspace ?? '').trim();
   return { access, workspace, toolProfile };

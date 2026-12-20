@@ -37,6 +37,11 @@ import {
   redactedBaseURL,
   testOllamaConnection,
 } from '../builtin/model/ollama.mjs';
+import {
+  materializeModelSecrets,
+  providerCredentialConfigured,
+  resolveProviderApiKey,
+} from '../builtin/model/secret-store.mjs';
 
 const PREFIX = '/__tb_config';
 const SESS_PREFIX = '/__tb_sessions';
@@ -93,12 +98,7 @@ function readGlobalModel() {
 }
 
 function writeGlobalModel(model) {
-  const next = {
-    activeId: typeof model?.activeId === 'string' ? model.activeId : '',
-    reasoningEffort: model?.reasoningEffort || 'high',
-    providers: Array.isArray(model?.providers) ? model.providers : [],
-  };
-  writeJson(getGlobalModelsPath(), next);
+  writeJson(getGlobalModelsPath(), materializeModelSecrets(model));
 }
 
 function findLegacySpaceModel(currentRoot) {
@@ -120,7 +120,13 @@ function findLegacySpaceModel(currentRoot) {
 
 function resolveGlobalModel(currentRoot) {
   const existing = readGlobalModel();
-  if (modelHasProviders(existing)) return { ...emptyModelBlock(), ...existing };
+  if (modelHasProviders(existing)) {
+    const normalized = { ...emptyModelBlock(), ...materializeModelSecrets(existing) };
+    if (JSON.stringify(normalized) !== JSON.stringify(existing)) {
+      writeGlobalModel(normalized);
+    }
+    return normalized;
+  }
   const legacy = findLegacySpaceModel(currentRoot);
   if (legacy) {
     const next = { ...emptyModelBlock(), ...legacy };
@@ -239,19 +245,18 @@ function ensureLocalConfig(root) {
 
 function readApiKey(root, localConfig) {
   const env = loadDotEnv(root);
-  const fromEnv = String(env.TW_API_KEY ?? process.env.TW_API_KEY ?? '').trim();
+  const runtimeEnv = { ...process.env, ...env };
+  const fromEnv = String(runtimeEnv.TW_API_KEY ?? '').trim();
   if (fromEnv) return fromEnv;
   const providers = localConfig?.model?.providers;
   const activeId = localConfig?.model?.activeId;
   if (Array.isArray(providers) && providers.length) {
     const active = providers.find((p) => p && p.id === activeId) ?? providers[0];
-    if (active && typeof active.apiKey === 'string' && active.apiKey.trim()) {
-      return active.apiKey.trim();
-    }
+    const resolved = resolveProviderApiKey(active, runtimeEnv);
+    if (resolved) return resolved;
   }
-  if (localConfig?.model && typeof localConfig.model.apiKey === 'string') {
-    return localConfig.model.apiKey.trim();
-  }
+  const legacy = resolveProviderApiKey(localConfig?.model, runtimeEnv);
+  if (legacy) return legacy;
   return '';
 }
 
@@ -281,15 +286,74 @@ export function resolveModelForSpace(root) {
   };
 }
 
+export function resolveModelProviderForSpace(root, providerId = '') {
+  const model = resolveGlobalModel(root);
+  const config = { ...ensureLocalConfig(root), model };
+  const providers = Array.isArray(model.providers) ? model.providers : [];
+  const wanted = String(providerId || '').trim();
+  const provider =
+    (wanted ? providers.find((item) => item?.id === wanted) : null) ||
+    providers.find((item) => item?.id === model.activeId) ||
+    providers[0] ||
+    model;
+  const type = providerType(provider);
+  const rawBaseURL = String(provider?.baseURL || '').trim();
+  const env = { ...process.env, ...loadDotEnv(root) };
+  return {
+    baseURL:
+      type === OLLAMA_PROVIDER_TYPE ? ollamaOpenAIBaseURL(rawBaseURL || undefined) : rawBaseURL,
+    model: String(provider?.model || '').trim(),
+    apiKey:
+      type === OLLAMA_PROVIDER_TYPE
+        ? ''
+        : String(
+            resolveProviderApiKey(provider, env) || (wanted ? '' : readApiKey(root, config)),
+          ).trim(),
+    providerType: type,
+  };
+}
+
 function configResponseApiKey(root, config) {
-  const active = activeModelProvider(config?.model);
-  return providerType(active) === OLLAMA_PROVIDER_TYPE ? '' : readApiKey(root, config);
+  void root;
+  void config;
+  return '';
+}
+
+function publicModelConfig(root, model) {
+  const env = { ...process.env, ...loadDotEnv(root) };
+  const providers = (Array.isArray(model?.providers) ? model.providers : []).map((provider) => ({
+    id: typeof provider?.id === 'string' ? provider.id : '',
+    name: typeof provider?.name === 'string' ? provider.name : '',
+    providerType: providerType(provider),
+    baseURL: typeof provider?.baseURL === 'string' ? provider.baseURL : '',
+    apiKeyRef: typeof provider?.apiKeyRef === 'string' ? provider.apiKeyRef : '',
+    credentialConfigured:
+      providerType(provider) === OLLAMA_PROVIDER_TYPE ||
+      providerCredentialConfigured(provider, env),
+    model: typeof provider?.model === 'string' ? provider.model : '',
+    availableModels: Array.isArray(provider?.availableModels)
+      ? provider.availableModels.filter((item) => typeof item === 'string')
+      : [],
+    contextWindow:
+      Number.isFinite(Number(provider?.contextWindow)) && Number(provider.contextWindow) > 0
+        ? Math.trunc(Number(provider.contextWindow))
+        : undefined,
+    supportsTools: provider?.supportsTools !== false,
+    supportsVision: provider?.supportsVision === true,
+  }));
+  return {
+    activeId: typeof model?.activeId === 'string' ? model.activeId : '',
+    reasoningEffort: model?.reasoningEffort || 'high',
+    providers,
+    secretsReturned: false,
+  };
 }
 
 async function buildModelStatus(root, options = {}) {
   const model = resolveGlobalModel(root);
   const active = activeModelProvider(model);
-  const envKey = String(loadDotEnv(root).TW_API_KEY ?? process.env.TW_API_KEY ?? '').trim();
+  const runtimeEnv = { ...process.env, ...loadDotEnv(root) };
+  const envKey = String(runtimeEnv.TW_API_KEY ?? '').trim();
   const providers = (Array.isArray(model.providers) ? model.providers : []).map((provider) => {
     const type = providerType(provider);
     return {
@@ -300,9 +364,10 @@ async function buildModelStatus(root, options = {}) {
       host: redactedBaseURL(provider.baseURL),
       configured:
         Boolean(String(provider.baseURL || '').trim() && String(provider.model || '').trim()) &&
-        (type === OLLAMA_PROVIDER_TYPE || Boolean(provider.apiKey || envKey)),
+        (type === OLLAMA_PROVIDER_TYPE ||
+          Boolean(resolveProviderApiKey(provider, runtimeEnv) || envKey)),
       credentialRequired: type !== OLLAMA_PROVIDER_TYPE,
-      credentialConfigured: Boolean(provider.apiKey || envKey),
+      credentialConfigured: Boolean(resolveProviderApiKey(provider, runtimeEnv) || envKey),
       capabilities: {
         contextWindow:
           Number.isFinite(Number(provider.contextWindow)) && Number(provider.contextWindow) > 0
@@ -462,12 +527,14 @@ export function lhConfigPlugin() {
               spaceCfg.plugins = auto.plugins;
               writeJson(localConfigPath(root), stripModel(spaceCfg));
             }
-            const config = { ...spaceCfg, model };
+            const publicModel = publicModelConfig(root, model);
+            const config = { ...spaceCfg, model: publicModel };
             return sendJson(res, 200, {
               ok: true,
               config,
               configTarget: root,
-              apiKey: configResponseApiKey(root, config),
+              apiKey: '',
+              credentialConfigured: Boolean(activeModelProvider(publicModel)?.credentialConfigured),
               paths: {
                 defaults: defaultsPath(root),
                 local: localConfigPath(root),
@@ -504,11 +571,17 @@ export function lhConfigPlugin() {
             if (turnedOn.length) ensureContentDirs(root, turnedOn);
             if (incoming?.model) writeGlobalModel(incoming.model);
             writeJson(localConfigPath(root), stripModel(merged));
-            const config = { ...merged, model: resolveGlobalModel(root) };
+            const config = {
+              ...merged,
+              model: publicModelConfig(root, resolveGlobalModel(root)),
+            };
             return sendJson(res, 200, {
               ok: true,
               config,
-              apiKey: configResponseApiKey(root, config),
+              apiKey: '',
+              credentialConfigured: Boolean(
+                activeModelProvider(config.model)?.credentialConfigured,
+              ),
             });
           }
 

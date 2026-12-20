@@ -32,6 +32,7 @@ import { STEP_INDEX_VERSION } from '../trace/steps.mjs';
 import { RUN_DIFF_VERSION } from '../trace/run-diff.mjs';
 import { REPLAY_PREVIEW_VERSION } from '../trace/replay-preview.mjs';
 import { RUN_TREND_VERSION } from '../trace/run-trend.mjs';
+import { externalDefectAdapterSummary } from '../../lh-plugins/defect-adapters/external.mjs';
 
 export const MCP_CAPABILITY_VERSION = 1;
 
@@ -53,8 +54,8 @@ const DOMAINS = Object.freeze([
     toolPrefixes: ['lantern_uiauto_', 'lantern_case_automation_'],
   },
   { id: 'case-execution', status: 'stable', toolPrefixes: ['lantern_case_execution_'] },
-  { id: 'api-testing', status: 'stable', toolPrefixes: ['lantern_api_run_'] },
-  { id: 'performance-testing', status: 'stable', toolPrefixes: ['lantern_perf_run_'] },
+  { id: 'api-testing', status: 'stable', toolPrefixes: ['lantern_api_'] },
+  { id: 'performance-testing', status: 'stable', toolPrefixes: ['lantern_perf_'] },
   { id: 'quality-gates', status: 'stable', toolPrefixes: ['lantern_quality_'] },
   {
     id: 'credential-governance',
@@ -64,12 +65,24 @@ const DOMAINS = Object.freeze([
   {
     id: 'asset-governance',
     status: 'stable',
-    toolPrefixes: ['lantern_asset_version_'],
+    toolPrefixes: ['lantern_asset_'],
   },
   { id: 'business-map', status: 'stable', toolPrefixes: ['lantern_business_'] },
   { id: 'defects', status: 'stable', toolPrefixes: ['lantern_defect_'] },
   { id: 'statistics', status: 'stable', toolPrefixes: ['lantern_test_stats_'] },
   { id: 'external-mcp', status: 'stable', toolPrefixes: ['lantern_mcp_'] },
+  { id: 'knowledge', status: 'stable', toolPrefixes: ['lantern_knowledge_'] },
+  {
+    id: 'personal-work',
+    status: 'stable',
+    toolPrefixes: ['lantern_todos', 'lantern_tasks', 'lantern_report_'],
+  },
+  {
+    id: 'project-life',
+    status: 'stable',
+    toolPrefixes: ['lantern_pm_', 'lantern_life_'],
+  },
+  { id: 'workflow-batch', status: 'stable', toolPrefixes: ['lantern_workflow_'] },
   { id: 'data-oracle', status: 'beta', toolPrefixes: ['lantern_oracle_'] },
 ]);
 
@@ -183,6 +196,13 @@ export function mcpCapabilityManifest(options = {}) {
       qualityGates: true,
       credentialGovernance: true,
       assetVersionGovernance: true,
+      knowledgeService: true,
+      personalWorkCrud: true,
+      projectRelationBatchPreview: true,
+      okrPlanReview: true,
+      reportMaterialSelection: true,
+      skillTemplateBatchPreview: true,
+      headlessLanternProfiles: true,
     },
     contracts: {
       automation: automationContractSummary(),
@@ -204,6 +224,7 @@ export function mcpCapabilityManifest(options = {}) {
       qualityGates: qualityGatesContractSummary(),
       credentialGovernance: credentialGovernanceContractSummary(),
       assetGovernance: assetGovernanceContractSummary(),
+      externalDefectAdapters: externalDefectAdapterSummary(),
       job: jobContractSummary(),
       queue: queueContractSummary(),
       evidence: {

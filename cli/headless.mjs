@@ -13,6 +13,8 @@ import {
 import { prepareSpacesRoot } from './server.mjs';
 import { getGlobalModelsPath } from './user-config.mjs';
 import { readSpaceAccess, resolveAgentPolicy } from './agent-policy.mjs';
+import { resolveProviderApiKey } from '../builtin/model/secret-store.mjs';
+import { guardCredentialExecution } from '../lh-plugins/credential-governance/service.mjs';
 import {
   normalizeModelProviderType,
   ollamaOpenAIBaseURL,
@@ -75,10 +77,11 @@ export function loadHeadlessSettings(dataRoot) {
   const active = providers.find((p) => p && p.id === activeId) || providers[0] || null;
   const providerType = normalizeModelProviderType(active?.providerType);
   const env = loadDotEnv(root);
+  const runtimeEnv = { ...process.env, ...env };
   const apiKey =
     providerType === OPENAI_COMPATIBLE_PROVIDER_TYPE
       ? String(
-          env.TW_API_KEY || process.env.TW_API_KEY || active?.apiKey || model.apiKey || '',
+          runtimeEnv.TW_API_KEY || resolveProviderApiKey(active, runtimeEnv) || model.apiKey || '',
         ).trim()
       : '';
   const rawBaseURL = String(active?.baseURL || model.baseURL || '').trim();
@@ -145,6 +148,50 @@ const HEADLESS_FS_TOOLS = [
   },
 ];
 
+const HEADLESS_LANTERN_TOOLS = [
+  {
+    type: 'function',
+    function: {
+      name: 'lantern_domain_read',
+      description:
+        'Read current-space Lantern domain data through the local service: todos, tasks, pm, life, knowledge, or reports.',
+      parameters: {
+        type: 'object',
+        properties: {
+          resource: {
+            type: 'string',
+            enum: ['todos', 'tasks', 'pm', 'life', 'knowledge', 'reports'],
+          },
+          query: { type: 'string' },
+          kind: { type: 'string', enum: ['day', 'week', 'month'] },
+        },
+        required: ['resource'],
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'lantern_domain_write',
+      description:
+        'Create, incrementally update, or delete a Lantern todo, task, project entity, or life record through validated local APIs. Requires an approved non-readonly tool profile.',
+      parameters: {
+        type: 'object',
+        properties: {
+          resource: { type: 'string', enum: ['todos', 'tasks', 'pm', 'life'] },
+          operation: { type: 'string', enum: ['create', 'update', 'delete'] },
+          entity: { type: 'string' },
+          id: { type: 'string' },
+          ids: { type: 'array', items: { type: 'string' } },
+          item: { type: 'object' },
+          items: { type: 'array', items: { type: 'object' } },
+        },
+        required: ['resource', 'operation'],
+      },
+    },
+  },
+];
+
 function resolveUnderRoot(root, rel) {
   const base = path.resolve(root);
   const abs = path.resolve(base, String(rel || '.').replace(/^\//, ''));
@@ -183,8 +230,9 @@ function walkFiles(dir, acc, limit) {
  * @param {string} workspaceRoot
  * @param {string} name
  * @param {string} argsJson
+ * @param {{ access?: string, toolProfile?: string, lanternApiBase?: string }} [options]
  */
-export async function runHeadlessTool(workspaceRoot, name, argsJson) {
+export async function runHeadlessTool(workspaceRoot, name, argsJson, options = {}) {
   let args = {};
   try {
     args = JSON.parse(argsJson || '{}');
@@ -192,6 +240,24 @@ export async function runHeadlessTool(workspaceRoot, name, argsJson) {
     return JSON.stringify({ ok: false, error: 'invalid JSON arguments' });
   }
   try {
+    const profile = String(options.toolProfile || 'fs-readonly');
+    const allowsFs = profile !== 'none' && profile.startsWith('fs');
+    const allowsLanternRead = profile === 'lantern-readonly' || profile === 'lantern';
+    const allowsLanternWrite =
+      profile === 'lantern' && String(options.access || 'readonly') !== 'readonly';
+    const fsTool = name === 'fs_list' || name === 'fs_read' || name === 'fs_glob';
+    if (fsTool && !allowsFs) {
+      return JSON.stringify({ ok: false, error: `tool ${name} is disabled by tool profile` });
+    }
+    if (name === 'lantern_domain_read' && !allowsLanternRead) {
+      return JSON.stringify({ ok: false, error: `tool ${name} is disabled by tool profile` });
+    }
+    if (name === 'lantern_domain_write' && !allowsLanternWrite) {
+      return JSON.stringify({
+        ok: false,
+        error: 'lantern_domain_write requires toolProfile=lantern and non-readonly access',
+      });
+    }
     if (name === 'fs_list') {
       const abs = resolveUnderRoot(workspaceRoot, args.path || '.');
       const names = fs.readdirSync(abs).slice(0, 200);
@@ -223,6 +289,105 @@ export async function runHeadlessTool(workspaceRoot, name, argsJson) {
         .slice(0, 80)
         .map((f) => path.relative(workspaceRoot, f));
       return JSON.stringify({ ok: true, pattern, count: hits.length, files: hits });
+    }
+    if (name === 'lantern_domain_read' || name === 'lantern_domain_write') {
+      const apiBase = String(
+        options.lanternApiBase || process.env.LANTERN_API_BASE || 'http://127.0.0.1:4321',
+      ).replace(/\/+$/, '');
+      const request = async (route, method = 'GET', body) => {
+        const response = await fetch(`${apiBase}${route}`, {
+          method,
+          headers: body === undefined ? undefined : { 'content-type': 'application/json' },
+          body: body === undefined ? undefined : JSON.stringify(body),
+          signal: AbortSignal.timeout(30_000),
+        });
+        const data = await response.json().catch(() => null);
+        if (!response.ok || data?.ok === false) {
+          return {
+            ok: false,
+            error: data?.error || `Lantern 本地服务返回 HTTP ${response.status}`,
+            code: data?.code,
+          };
+        }
+        return data ?? { ok: true };
+      };
+      if (name === 'lantern_domain_read') {
+        const resource = String(args.resource || '');
+        if (resource === 'todos') return JSON.stringify(await request('/__tb_todos'));
+        if (resource === 'tasks') return JSON.stringify(await request('/__tb_tasks'));
+        if (resource === 'pm') return JSON.stringify(await request('/__tb_pm'));
+        if (resource === 'life') return JSON.stringify(await request('/__tb_life'));
+        if (resource === 'knowledge') {
+          return JSON.stringify(
+            await request('/__tb_kb/mcp/search', 'POST', {
+              query: String(args.query || ''),
+              limit: 20,
+            }),
+          );
+        }
+        if (resource === 'reports') {
+          const kind = ['day', 'week', 'month'].includes(args.kind) ? args.kind : 'day';
+          return JSON.stringify(
+            await request(`/__tb_reports/list?kind=${encodeURIComponent(kind)}`),
+          );
+        }
+        return JSON.stringify({ ok: false, error: `unknown Lantern resource: ${resource}` });
+      }
+      const resource = String(args.resource || '');
+      const operation = String(args.operation || '');
+      if (!['todos', 'tasks', 'pm', 'life'].includes(resource)) {
+        return JSON.stringify({ ok: false, error: `resource 不支持写入：${resource}` });
+      }
+      if (!['create', 'update', 'delete'].includes(operation)) {
+        return JSON.stringify({ ok: false, error: `operation 不支持：${operation}` });
+      }
+      const route =
+        resource === 'todos'
+          ? '/__tb_todos'
+          : resource === 'tasks'
+            ? '/__tb_tasks'
+            : resource === 'pm'
+              ? '/__tb_pm'
+              : '/__tb_life';
+      if (resource === 'todos' || resource === 'tasks') {
+        if (operation === 'create') {
+          const items = Array.isArray(args.items) ? args.items : args.item ? [args.item] : [];
+          return JSON.stringify(await request(route, 'POST', { items, mode: 'ai' }));
+        }
+        if (operation === 'update') {
+          return JSON.stringify(
+            await request(route, 'PUT', {
+              ...(args.item || {}),
+              id: args.id || args.item?.id,
+            }),
+          );
+        }
+        return JSON.stringify(
+          await request(route, 'DELETE', {
+            ids: Array.isArray(args.ids) ? args.ids : args.id ? [args.id] : [],
+          }),
+        );
+      }
+      const entity = String(args.entity || '');
+      if (operation === 'create') {
+        const items = Array.isArray(args.items) ? args.items : args.item ? [args.item] : [];
+        return JSON.stringify(await request(route, 'POST', { entity, items }));
+      }
+      if (operation === 'update') {
+        return JSON.stringify(
+          await request(route, 'PUT', {
+            ...(args.item || {}),
+            entity,
+            id: args.id || args.item?.id,
+          }),
+        );
+      }
+      return JSON.stringify(
+        await request(route, 'DELETE', {
+          entity,
+          ids: Array.isArray(args.ids) ? args.ids : args.id ? [args.id] : [],
+        }),
+      );
     }
     return JSON.stringify({ ok: false, error: `unknown tool: ${name}` });
   } catch (e) {
@@ -270,6 +435,7 @@ async function completeOnce(settings, messages, tools) {
  *   access?: string,
  *   workspace?: string,
  *   maxToolRounds?: number,
+ *   lanternApiBase?: string,
  *   onTool?: (ev: { name: string, args: string, result?: string, status: string }) => void,
  *   messages?: Array<{ role: string, content?: string, tool_calls?: unknown, tool_call_id?: string }>,
  * }} [opts]
@@ -293,6 +459,13 @@ export async function headlessAsk(settings, prompt, opts = {}) {
     defaultAccess: 'readonly',
     defaultToolProfile: 'none',
   });
+  if (settings.dataRoot) {
+    guardCredentialExecution(settings.dataRoot, {
+      executor: 'model',
+      environment: opts.credentialEnvironment || 'local',
+      confirmCredentialUse: opts.confirmCredentialUse === true,
+    });
+  }
 
   const useTools = policy.toolProfile !== 'none';
   if (!useTools) {
@@ -309,10 +482,16 @@ export async function headlessAsk(settings, prompt, opts = {}) {
   }
 
   const workspace = path.resolve(policy.workspace || settings.dataRoot || process.cwd());
-  const tools = HEADLESS_FS_TOOLS;
+  const tools =
+    policy.toolProfile === 'lantern-readonly'
+      ? [...HEADLESS_FS_TOOLS, HEADLESS_LANTERN_TOOLS[0]]
+      : policy.toolProfile === 'lantern'
+        ? [...HEADLESS_FS_TOOLS, ...HEADLESS_LANTERN_TOOLS]
+        : HEADLESS_FS_TOOLS;
+  const toolNames = tools.map((item) => item.function.name).join(' / ');
   const system =
     (opts.system ? `${opts.system}\n\n` : '') +
-    `你在 headless 模式，工作区：${workspace}（access=${policy.access}）。可用工具 fs_list / fs_read / fs_glob（只读）。完成后直接给结论。`;
+    `你在 headless 模式，工作区：${workspace}（access=${policy.access}，toolProfile=${policy.toolProfile}）。可用工具：${toolNames}。所有写操作都必须遵守当前 access 与领域校验，完成后直接给结论。`;
   /** @type {Array<Record<string, unknown>>} */
   const messages = [{ role: 'system', content: system }];
   if (opts.messages?.length) {
@@ -334,7 +513,11 @@ export async function headlessAsk(settings, prompt, opts = {}) {
         const name = String(call?.function?.name || '');
         const args = String(call?.function?.arguments ?? '{}');
         opts.onTool?.({ name, args, status: 'running' });
-        const out = await runHeadlessTool(workspace, name, args);
+        const out = await runHeadlessTool(workspace, name, args, {
+          access: policy.access,
+          toolProfile: policy.toolProfile,
+          lanternApiBase: opts.lanternApiBase,
+        });
         opts.onTool?.({ name, args, result: out, status: 'done' });
         messages.push({
           role: 'tool',

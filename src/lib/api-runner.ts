@@ -215,6 +215,28 @@ export async function previewApiRun(
   return data.scenario;
 }
 
+export async function importOpenApiScenario(
+  source: string,
+  options: {
+    name?: string;
+    baseURL?: string;
+  } = {},
+): Promise<{
+  format: string;
+  scenario: Record<string, unknown>;
+  warnings: string[];
+  operationCount: number;
+}> {
+  return requestJson('/openapi/import', {
+    method: 'POST',
+    body: JSON.stringify({
+      document: source,
+      name: options.name || '',
+      baseURL: options.baseURL || '',
+    }),
+  });
+}
+
 export async function submitApiRun(
   scenario: Record<string, unknown>,
   idempotencyKey: string,

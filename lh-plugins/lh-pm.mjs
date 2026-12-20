@@ -422,6 +422,13 @@ function badRequest(message) {
   return err;
 }
 
+function notFound(message) {
+  return Object.assign(new Error(message), {
+    statusCode: 404,
+    code: 'PM_RECORD_NOT_FOUND',
+  });
+}
+
 /* ------------------------------ 缺陷附件 ------------------------------ */
 
 const ATTACHMENT_DIR = '缺陷管理';
@@ -864,6 +871,135 @@ function applyProjectMove(store, entity, id, before, after, dirty) {
   return cleared;
 }
 
+function cloneStore(store) {
+  return JSON.parse(JSON.stringify(store));
+}
+
+function normalizeBatchInput(input = {}) {
+  const updates = (Array.isArray(input.updates) ? input.updates : [])
+    .slice(0, 200)
+    .map((item, index) => {
+      const entity = text(item?.entity, 40);
+      const id = text(item?.id, 64);
+      if (!PM_ENTITIES.includes(entity) || !id || !item?.patch || typeof item.patch !== 'object') {
+        throw badRequest(`第 ${index + 1} 个批量更新缺少合法 entity / id / patch`);
+      }
+      return { entity, id, patch: item.patch };
+    });
+  const deletes = (Array.isArray(input.deletes) ? input.deletes : [])
+    .slice(0, 200)
+    .map((item, index) => {
+      const entity = text(item?.entity, 40);
+      const ids = [
+        ...new Set(
+          (Array.isArray(item?.ids) ? item.ids : [item?.id])
+            .map((id) => text(id, 64))
+            .filter(Boolean),
+        ),
+      ];
+      if (!PM_ENTITIES.includes(entity) || !ids.length) {
+        throw badRequest(`第 ${index + 1} 个批量删除缺少合法 entity / ids`);
+      }
+      return { entity, ids };
+    });
+  if (!updates.length && !deletes.length) throw badRequest('至少提供一个批量更新或删除');
+  return { updates, deletes };
+}
+
+function applyBatchToStore(store, input) {
+  const batch = normalizeBatchInput(input);
+  const dirty = new Set();
+  const changes = [];
+  const deletionSummary = [];
+  let clearedRelations = 0;
+  for (const change of batch.updates) {
+    const base = store[change.entity].find((item) => item.id === change.id);
+    if (!base) throw notFound(`批量更新目标不存在：${change.entity}/${change.id}`);
+    const patch = normalizePatch(store, change.entity, change.patch, base);
+    validateTitle(change.entity, patch);
+    const next = { ...base, ...patch, updatedAt: new Date().toISOString() };
+    const cleared = applyProjectMove(store, change.entity, change.id, base, next, dirty);
+    const index = store[change.entity].findIndex((item) => item.id === change.id);
+    store[change.entity][index] = next;
+    dirty.add(change.entity);
+    clearedRelations += cleared;
+    changes.push({
+      entity: change.entity,
+      id: change.id,
+      fields: Object.keys(patch),
+      before: Object.fromEntries(Object.keys(patch).map((key) => [key, base[key]])),
+      after: Object.fromEntries(Object.keys(patch).map((key) => [key, next[key]])),
+      clearedRelations: cleared,
+    });
+  }
+  for (const removal of batch.deletes) {
+    const result = applyDelete(store, removal.entity, removal.ids, dirty);
+    dirty.add(removal.entity);
+    deletionSummary.push({
+      entity: removal.entity,
+      ids: removal.ids,
+      removed: result.removed,
+      cascaded: result.cascaded,
+    });
+  }
+  return { batch, dirty: [...dirty], changes, deletionSummary, clearedRelations };
+}
+
+export function previewPmBatch(root, input = {}) {
+  const store = readStore(root);
+  const draft = cloneStore(store);
+  const applied = applyBatchToStore(draft, input);
+  const affectedEntities = new Set(applied.dirty);
+  const beforeCounts = Object.fromEntries(
+    PM_ENTITIES.map((entity) => [entity, store[entity].length]),
+  );
+  const afterCounts = Object.fromEntries(
+    PM_ENTITIES.map((entity) => [entity, draft[entity].length]),
+  );
+  return {
+    previewRevision: crypto
+      .createHash('sha256')
+      .update(
+        JSON.stringify([store, applied.batch], (key, value) =>
+          key === 'createdAt' || key === 'updatedAt' ? undefined : value,
+        ),
+      )
+      .digest('hex'),
+    changes: applied.changes,
+    deletions: applied.deletionSummary,
+    impact: {
+      clearedRelations: applied.clearedRelations,
+      cascadedRecords: applied.deletionSummary.reduce((sum, item) => sum + item.cascaded, 0),
+      affectedEntities: [...affectedEntities],
+      beforeCounts,
+      afterCounts,
+    },
+    requiresConfirmation: true,
+    persisted: false,
+  };
+}
+
+export function applyPmBatch(root, input = {}) {
+  if (input.confirm !== true) throw badRequest('应用批量调整必须显式确认 confirm=true');
+  const preview = previewPmBatch(root, input);
+  if (text(input.previewRevision, 80) !== preview.previewRevision) {
+    throw Object.assign(new Error('项目关系在预览后已经变化，请重新预览'), {
+      statusCode: 409,
+      code: 'PM_BATCH_PREVIEW_CONFLICT',
+    });
+  }
+  const store = readStore(root);
+  const applied = applyBatchToStore(store, input);
+  writeStore(root, store, applied.dirty);
+  return {
+    persisted: true,
+    previewRevision: preview.previewRevision,
+    changes: applied.changes,
+    deletions: applied.deletionSummary,
+    impact: preview.impact,
+  };
+}
+
 /**
  * @returns {import('vite').Plugin}
  */
@@ -895,6 +1031,12 @@ export function lhPmPlugin() {
 
           if (method === 'POST') {
             const body = JSON.parse((await readBodyLimited(req)) || '{}');
+            if (parsed.pathname === `${PREFIX}/batch/preview`) {
+              return sendJson(res, 200, { ok: true, ...previewPmBatch(root, body) });
+            }
+            if (parsed.pathname === `${PREFIX}/batch/apply`) {
+              return sendJson(res, 200, { ok: true, ...applyPmBatch(root, body) });
+            }
             if (Array.isArray(body.upload)) {
               const saved = body.upload.slice(0, 10).map((file) => saveUpload(root, file));
               return sendJson(res, 200, { ok: true, files: saved });

@@ -590,7 +590,7 @@ export function guardCredentialExecution(root, input = {}) {
       '凭据执行门禁通过',
   });
   if (allowed) {
-    if (activeGrant) {
+    if (activeGrant && input.consumeConfirmationGrant !== false) {
       const latest = readCredentialRegistry(root);
       const grant = (latest.confirmations || []).find((item) => item.id === activeGrant.id);
       if (grant) {

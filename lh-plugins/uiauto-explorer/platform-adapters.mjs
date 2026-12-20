@@ -1,10 +1,13 @@
 /**
  * 跨平台 UI 自动化适配层契约与真实能力矩阵。
  *
- * 本模块只发布能力、依赖和边界，不执行移动 / 原生 / 小程序动作。
- * 未接通的平台保持 available=false，避免把 Playwright 或外部工具安装包
- * 误当成已经具备可执行的 Lantern 适配器。
+ * 本模块发布能力、依赖、边界和运行时探测结果。Appium 与小程序适配器
+ * 只有在显式配置并通过探测后才标记 available；默认保持不可用，避免把
+ * Playwright 或外部工具安装包误当成已经就绪的运行时。
  */
+
+import { probeAppiumAdapter } from './appium-adapter.mjs';
+import { probeMiniProgramAdapter } from './miniprogram-adapter.mjs';
 
 export const PLATFORM_ADAPTER_CONTRACT_VERSION = 1;
 
@@ -283,7 +286,7 @@ const BUILTIN_ADAPTER_MANIFESTS = Object.freeze([
     id: 'appium-native',
     label: 'Appium 原生 App 适配器',
     family: 'native-app',
-    status: 'planned',
+    status: 'unavailable',
     available: false,
     implementation: 'appium',
     realDevice: true,
@@ -336,9 +339,9 @@ const BUILTIN_ADAPTER_MANIFESTS = Object.freeze([
     ],
     evidenceKinds: ['ui-hierarchy', 'screenshot', 'visual-object', 'trace', 'video', 'device-log'],
     scriptTargets: ['appium-javascript', 'appium-python'],
-    unavailableReason: 'ADAPTER_NOT_IMPLEMENTED',
+    unavailableReason: 'APPIUM_RUNTIME_NOT_PROBED',
     limitations: [
-      '当前只有 Manifest 和设计契约，Lantern 没有 Appium 会话、动作或脚本适配器。',
+      '适配器与 W3C WebDriver 会话、层级快照、截图、受控动作和脚本生成已实现；使用前必须连接回环地址上的 Appium Server 并显式授权动作。',
       '不会把 Playwright 或普通项目运行记录当成原生 App 执行证据。',
     ],
   },
@@ -346,7 +349,7 @@ const BUILTIN_ADAPTER_MANIFESTS = Object.freeze([
     id: 'wechat-miniprogram-automator',
     label: '微信小程序开发者工具适配器',
     family: 'mini-program',
-    status: 'planned',
+    status: 'unavailable',
     available: false,
     implementation: 'miniprogram-automator',
     realDevice: false,
@@ -389,21 +392,34 @@ const BUILTIN_ADAPTER_MANIFESTS = Object.freeze([
     ],
     evidenceKinds: ['component-tree', 'screenshot', 'visual-object', 'trace', 'device-log'],
     scriptTargets: ['miniprogram-automator-javascript'],
-    unavailableReason: 'ADAPTER_NOT_IMPLEMENTED',
+    unavailableReason: 'MINIPROGRAM_RUNTIME_NOT_PROBED',
     limitations: [
-      '当前只有 Manifest 和设计契约，Lantern 没有 DevTools 端口、组件树或动作适配器。',
+      '适配器已通过 miniprogram-automator 接入受控连接、组件树、截图、动作与脚本生成；使用前必须配置本机开发者工具项目或回环自动化端口。',
       '开发者工具模拟结果不代表真机微信版本、系统权限或支付等外部能力已覆盖。',
     ],
   },
 ]);
 
-export function listPlatformAdapters() {
-  return BUILTIN_ADAPTER_MANIFESTS.map((manifest) => normalizePlatformAdapterManifest(manifest));
+function manifestWithProbe(manifest, probe) {
+  if (!probe) return manifest;
+  const available = probe.available === true;
+  return normalizePlatformAdapterManifest({
+    ...manifest,
+    status: available ? 'available' : 'unavailable',
+    available,
+    unavailableReason: available ? '' : clean(probe.reason || 'RUNTIME_UNAVAILABLE', 120),
+  });
 }
 
-export function getPlatformAdapter(id) {
+export function listPlatformAdapters(options = {}) {
+  return BUILTIN_ADAPTER_MANIFESTS.map((manifest) =>
+    manifestWithProbe(manifest, options.probes?.[manifest.id]),
+  );
+}
+
+export function getPlatformAdapter(id, options = {}) {
   const wanted = clean(id, 80);
-  const adapter = listPlatformAdapters().find((item) => item.id === wanted);
+  const adapter = listPlatformAdapters(options).find((item) => item.id === wanted);
   if (!adapter) {
     throw Object.assign(new Error('平台适配器不存在'), {
       statusCode: 404,
@@ -414,7 +430,7 @@ export function getPlatformAdapter(id) {
 }
 
 /** 返回真实可用矩阵；未实现适配器不会被包装成 available。 */
-export function getPlatformCapabilityMatrix({ family = '' } = {}) {
+export function getPlatformCapabilityMatrix({ family = '', probes = {} } = {}) {
   const wantedFamily = clean(family, 40);
   if (wantedFamily && !PLATFORM_FAMILIES.includes(wantedFamily)) {
     throw Object.assign(new Error('平台 family 不合法'), {
@@ -422,7 +438,7 @@ export function getPlatformCapabilityMatrix({ family = '' } = {}) {
       code: 'PLATFORM_FAMILY_INVALID',
     });
   }
-  const allAdapters = listPlatformAdapters();
+  const allAdapters = listPlatformAdapters({ probes });
   const adapters = wantedFamily
     ? allAdapters.filter((adapter) => adapter.family === wantedFamily)
     : allAdapters;
@@ -441,6 +457,9 @@ export function getPlatformCapabilityMatrix({ family = '' } = {}) {
         plannedAdapterIds: items
           .filter((adapter) => adapter.status === 'planned')
           .map((adapter) => adapter.id),
+        unavailableAdapterIds: items
+          .filter((adapter) => adapter.status === 'unavailable')
+          .map((adapter) => adapter.id),
         limitations: items.flatMap((adapter) => adapter.limitations).slice(0, 20),
       };
     },
@@ -455,6 +474,7 @@ export function getPlatformCapabilityMatrix({ family = '' } = {}) {
       unavailableFamilies: families.filter((item) => !item.available).length,
       availableAdapters: adapters.filter((item) => item.available).length,
       plannedAdapters: adapters.filter((item) => item.status === 'planned').length,
+      unavailableAdapters: adapters.filter((item) => item.status === 'unavailable').length,
       executionWriteEnabled: false,
     },
   };
@@ -469,5 +489,22 @@ export function platformAdapterContractSummary() {
     evidenceKinds: [...PLATFORM_EVIDENCE_KINDS],
     scriptTargets: [...PLATFORM_SCRIPT_TARGETS],
     executionWriteEnabled: false,
+  };
+}
+
+export async function probePlatformAdapter(id, options = {}) {
+  const wanted = clean(id, 80);
+  const base = getPlatformAdapter(wanted);
+  if (base.id === 'appium-native') {
+    const probe = await probeAppiumAdapter(options);
+    return { adapter: manifestWithProbe(base, probe), probe };
+  }
+  if (base.id === 'wechat-miniprogram-automator') {
+    const probe = await probeMiniProgramAdapter(options);
+    return { adapter: manifestWithProbe(base, probe), probe };
+  }
+  return {
+    adapter: base,
+    probe: { available: base.available, status: base.status, reason: base.unavailableReason },
   };
 }

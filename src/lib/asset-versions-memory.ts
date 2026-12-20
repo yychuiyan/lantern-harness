@@ -15,6 +15,7 @@ export type PublishFormMemory = {
   assetId: string;
   runId: string;
   bundleId: string;
+  scriptPath: string;
   name: string;
   note: string;
 };
@@ -25,6 +26,7 @@ export const EMPTY_PUBLISH_FORM: PublishFormMemory = {
   assetId: '',
   runId: '',
   bundleId: '',
+  scriptPath: '',
   name: '',
   note: '',
 };
@@ -48,6 +50,7 @@ export function normalizePublishFormMemory(raw: unknown): PublishFormMemory {
     assetId: text(value.assetId, 500),
     runId: text(value.runId, 160),
     bundleId: text(value.bundleId, 160),
+    scriptPath: text(value.scriptPath, 500),
     name: text(value.name, 300),
     note: text(value.note, 2000),
   };

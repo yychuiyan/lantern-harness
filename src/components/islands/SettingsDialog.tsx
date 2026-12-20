@@ -12,8 +12,8 @@ import { t } from '../../lib/i18n';
 import { fetchUpdateInfo, startUpdate, type UpdateInfo } from '../../lib/update';
 import BuiltinPluginsSection from './BuiltinPluginsSection';
 import { showToast } from './Toast';
-import { fetchModels } from '../../lib/llm';
-import { discoverOllama, testOllamaConnection, type OllamaConnectionTest } from '../../lib/ollama';
+import { discoverGatewayModels } from '../../lib/llm';
+import { testOllamaConnection, type OllamaConnectionTest } from '../../lib/ollama';
 import { getCachedAppConfig } from '../../lib/app-config';
 import ConfirmDialog from './ConfirmDialog';
 import OverflowHint from './OverflowHint';
@@ -24,7 +24,6 @@ import {
   applyGeneralPrefs,
   deleteModelProvider,
   getActiveProviderId,
-  getCachedApiKey,
   hydrateAppConfig,
   isAppConfigFileMode,
   loadAccessLevel,
@@ -270,6 +269,7 @@ export default function SettingsDialog() {
   const isEditing = editingId !== null;
   const lang = prefs.language;
   const activeProvider = providers.find((p) => p.id === activeId);
+  const editingProvider = providers.find((provider) => provider.id === editingId);
   const providerName = (activeProvider?.name || '').trim();
 
   // 更新条目：`done` 只保留一天的展示，避免很久以后再打开设置还看到「已更新到」
@@ -455,9 +455,7 @@ export default function SettingsDialog() {
     const openedType = p.providerType === 'ollama' ? 'ollama' : 'openai-compatible';
     setProviderType(openedType);
     setBaseURL(p.baseURL);
-    const cachedKey =
-      p.apiKey?.trim() || (p.id === getActiveProviderId() ? getCachedApiKey().trim() : '') || '';
-    setApiKey(cachedKey);
+    setApiKey('');
     setModel(p.model);
     setModelOptions(p.availableModels ?? []);
     setModelsStatus(p.availableModels?.length ? 'ok' : 'idle');
@@ -523,17 +521,22 @@ export default function SettingsDialog() {
     if (!open || tab !== 'model' || !isEditing) return;
     const url = baseURL.trim();
     const key = apiKey.trim();
-    if (!url || (providerType !== 'ollama' && !key)) {
+    const storedCredential = Boolean(
+      editingProvider?.credentialConfigured || editingProvider?.apiKeyRef,
+    );
+    if (!url || (providerType !== 'ollama' && !key && !storedCredential)) {
       setModelsStatus((prev) => (prev === 'ok' ? 'ok' : 'idle'));
       return;
     }
     setModelsStatus('loading');
     const seq = ++fetchSeq.current;
     const timer = setTimeout(() => {
-      const discover =
-        providerType === 'ollama'
-          ? discoverOllama(url).then((result) => result.models.map((item) => item.name))
-          : fetchModels(url, key);
+      const discover = discoverGatewayModels({
+        providerId: editingId || undefined,
+        baseURL: url,
+        providerType,
+        ...(key ? { apiKey: key } : {}),
+      });
       discover
         .then((ids) => {
           if (seq !== fetchSeq.current) return;
@@ -549,7 +552,7 @@ export default function SettingsDialog() {
         });
     }, 800);
     return () => clearTimeout(timer);
-  }, [open, tab, isEditing, baseURL, apiKey, providerType]);
+  }, [open, tab, isEditing, baseURL, apiKey, providerType, editingId, editingProvider]);
 
   function applyPreset(label: string) {
     setPreset(label);
@@ -624,8 +627,16 @@ export default function SettingsDialog() {
     }
   }
 
+  const hasStoredCredential = Boolean(
+    editingProvider &&
+    providerType !== 'ollama' &&
+    (editingProvider.credentialConfigured || editingProvider.apiKeyRef),
+  );
   const canSave = Boolean(
-    name.trim() && baseURL.trim() && model.trim() && (providerType === 'ollama' || apiKey.trim()),
+    name.trim() &&
+    baseURL.trim() &&
+    model.trim() &&
+    (providerType === 'ollama' || apiKey.trim() || hasStoredCredential),
   );
   const hasModelOptions = modelOptions.length > 0;
 
@@ -643,7 +654,12 @@ export default function SettingsDialog() {
         name: name.trim(),
         providerType,
         baseURL: baseURL.trim(),
-        apiKey: providerType === 'ollama' ? undefined : apiKey.trim(),
+        apiKey: providerType === 'ollama' ? undefined : apiKey.trim() || undefined,
+        apiKeyRef: providerType === 'ollama' ? undefined : editingProvider?.apiKeyRef,
+        credentialConfigured:
+          providerType === 'ollama'
+            ? false
+            : Boolean(apiKey.trim() || editingProvider?.credentialConfigured),
         model: model.trim(),
         availableModels: hasModelOptions ? modelOptions : undefined,
         contextWindow,
@@ -1404,7 +1420,10 @@ export default function SettingsDialog() {
                           const ready = Boolean(
                             p.baseURL.trim() &&
                             p.model.trim() &&
-                            (p.providerType === 'ollama' || p.apiKey?.trim()),
+                            (p.providerType === 'ollama' ||
+                              p.apiKey?.trim() ||
+                              p.credentialConfigured ||
+                              p.apiKeyRef),
                           );
                           const isActive = p.id === activeId;
                           return (

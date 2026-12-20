@@ -31,6 +31,14 @@ export const API_HTTP_METHODS = Object.freeze([
   'OPTIONS',
 ]);
 
+export const API_REQUEST_BODY_TYPES = Object.freeze([
+  'json',
+  'text',
+  'form',
+  'multipart',
+  'graphql',
+]);
+
 export const API_ASSERTION_TYPES = Object.freeze([
   'status',
   'header',
@@ -68,6 +76,10 @@ export const API_RUNNER_LIMITS = Object.freeze({
   maxRequestTimeoutMs: 60_000,
   maxScenarioElapsedMs: 60 * 60 * 1000,
   maxRedirects: 10,
+  maxLoopIterations: 50,
+  maxParallelism: 10,
+  maxScriptLength: 20_000,
+  maxMultipartFieldBytes: 512 * 1024,
 });
 
 export const API_RUNNER_SAMPLE_SCENARIO = Object.freeze({
@@ -493,6 +505,79 @@ function normalizeRequest(raw, index, defaults) {
     assertSafeSecretField(body, `请求 ${id} 的 body`);
     jsonSize(body, `请求 ${id} 的 body`, 512 * 1024);
   }
+  const bodyType = clean(
+    raw.bodyType ||
+      raw.bodyMode ||
+      (raw.graphql ? 'graphql' : typeof body === 'string' ? 'text' : 'json'),
+    30,
+  );
+  if (!API_REQUEST_BODY_TYPES.includes(bodyType)) {
+    fail(`请求 ${id} 的 bodyType 不支持：${bodyType}`);
+  }
+  if (bodyType === 'multipart' && !plainObject(body)) {
+    fail(`请求 ${id} 的 multipart body 必须是字段对象`);
+  }
+  if (bodyType === 'graphql') {
+    if (!plainObject(body) || typeof body.query !== 'string' || !body.query.trim()) {
+      fail(`请求 ${id} 的 GraphQL body 必须包含 query`);
+    }
+  }
+  const repeatRaw =
+    typeof raw.repeat === 'number'
+      ? { count: raw.repeat }
+      : plainObject(raw.repeat)
+        ? raw.repeat
+        : {};
+  const countRaw = repeatRaw.count === undefined ? 1 : Number(repeatRaw.count);
+  if (
+    !Number.isInteger(countRaw) ||
+    countRaw < 1 ||
+    countRaw > API_RUNNER_LIMITS.maxLoopIterations
+  ) {
+    fail(`请求 ${id} 的 repeat.count 必须在 1–${API_RUNNER_LIMITS.maxLoopIterations} 之间`);
+  }
+  const concurrency = Number(repeatRaw.concurrency ?? 1);
+  if (
+    !Number.isInteger(concurrency) ||
+    concurrency < 1 ||
+    concurrency > API_RUNNER_LIMITS.maxParallelism
+  ) {
+    fail(`请求 ${id} 的 repeat.concurrency 必须在 1–${API_RUNNER_LIMITS.maxParallelism} 之间`);
+  }
+  const forEach = clean(repeatRaw.forEach || raw.forEach, 80);
+  if (forEach && !/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(forEach)) {
+    fail(`请求 ${id} 的 forEach 变量名不合法`);
+  }
+  const itemVariable = clean(repeatRaw.itemVariable || raw.itemVariable || 'item', 80);
+  if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(itemVariable)) {
+    fail(`请求 ${id} 的 itemVariable 不合法`);
+  }
+  const when = clean(raw.when, 1000);
+  const scriptRaw = plainObject(raw.script) ? raw.script : {};
+  const preRequestSource = String(scriptRaw.preRequest ?? raw.preRequestScript ?? '');
+  const postResponseSource = String(scriptRaw.postResponse ?? raw.postResponseScript ?? '');
+  if (
+    preRequestSource.length > API_RUNNER_LIMITS.maxScriptLength ||
+    postResponseSource.length > API_RUNNER_LIMITS.maxScriptLength
+  ) {
+    fail(`请求 ${id} 的脚本超过长度上限`);
+  }
+  const preRequestScript = preRequestSource.slice(0, API_RUNNER_LIMITS.maxScriptLength);
+  const postResponseScript = postResponseSource.slice(0, API_RUNNER_LIMITS.maxScriptLength);
+  for (const [label, script] of [
+    ['preRequest', preRequestScript],
+    ['postResponse', postResponseScript],
+  ]) {
+    if (script.length > API_RUNNER_LIMITS.maxScriptLength) {
+      fail(`请求 ${id} 的 ${label} 脚本超过长度上限`);
+    }
+    if (/\b(?:require|process|globalThis|Function)\b/.test(script) || /import\s*\(/.test(script)) {
+      fail(`请求 ${id} 的 ${label} 脚本包含不允许的宿主访问`);
+    }
+  }
+  if (concurrency > 1 && (normalizeExtract(raw.extract).length || postResponseScript)) {
+    fail(`并行请求 ${id} 不允许共享响应提取或 postResponse 脚本，避免并发变量写入`);
+  }
   const timeoutMs = Number(raw.timeoutMs ?? defaults.timeoutMs);
   if (!Number.isFinite(timeoutMs) || timeoutMs < 100 || timeoutMs > 60_000) {
     fail(`请求 ${id} 的 timeoutMs 必须在 100–60000 之间`);
@@ -509,12 +594,19 @@ function normalizeRequest(raw, index, defaults) {
     headers: normalizeHeaders(raw.headers),
     query: normalizeQuery(raw.query),
     ...(body === undefined ? {} : { body }),
+    ...(body === undefined ? {} : { bodyType }),
     timeoutMs,
     followRedirects:
       raw.followRedirects === undefined ? defaults.followRedirects : raw.followRedirects !== false,
     maxRedirects,
     assertions,
     extract: normalizeExtract(raw.extract),
+    repeat: { count: countRaw, concurrency, forEach, itemVariable },
+    when,
+    script: {
+      ...(preRequestScript ? { preRequest: preRequestScript } : {}),
+      ...(postResponseScript ? { postResponse: postResponseScript } : {}),
+    },
   };
 }
 
@@ -600,9 +692,18 @@ export function apiRunnerContractSummary() {
     statuses: [...API_RUN_STATUSES],
     stepStatuses: [...API_STEP_STATUSES],
     methods: [...API_HTTP_METHODS],
+    bodyTypes: [...API_REQUEST_BODY_TYPES],
     assertionTypes: [...API_ASSERTION_TYPES],
     assertionOperators: [...API_ASSERTION_OPERATORS],
     variableSyntax: ['{{name}}', '{{env:NAME}}'],
+    flowFeatures: [
+      'when',
+      'repeat',
+      'forEach',
+      'parallelRepeat',
+      'preRequestScript',
+      'postResponseScript',
+    ],
     limits: { ...API_RUNNER_LIMITS },
     security: {
       allowedOriginsRequired: true,

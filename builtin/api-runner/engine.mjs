@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
+import vm from 'node:vm';
 
 import {
   API_RUNNER_CONTRACT_VERSION,
@@ -151,22 +152,182 @@ function resolveHeaders(request, context) {
 function resolveRequestBody(request, context, headers) {
   if (request.body === undefined) return { body: undefined, kind: '' };
   const value = interpolateValue(request.body, context);
+  const bodyType = request.bodyType || 'json';
+  if (bodyType === 'form') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      fail(`请求 ${request.id} 的 form body 必须是对象`);
+    }
+    const form = new URLSearchParams();
+    for (const [key, raw] of Object.entries(value)) {
+      const values = Array.isArray(raw) ? raw : [raw];
+      for (const item of values) {
+        form.append(key, typeof item === 'string' ? item : JSON.stringify(item));
+      }
+    }
+    if (!Object.keys(headers).some((name) => name.toLowerCase() === 'content-type')) {
+      headers['Content-Type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+    }
+    return {
+      body: form.toString(),
+      evidenceBody: Object.fromEntries(form.entries()),
+      kind: 'form',
+    };
+  }
+  if (bodyType === 'multipart') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      fail(`请求 ${request.id} 的 multipart body 必须是字段对象`);
+    }
+    const form = new FormData();
+    const evidence = {};
+    let totalBytes = 0;
+    for (const [name, spec] of Object.entries(value)) {
+      if (spec && typeof spec === 'object' && !Array.isArray(spec) && 'base64' in spec) {
+        const data = Buffer.from(String(spec.base64 || ''), 'base64');
+        totalBytes += data.length;
+        if (data.length > API_RUNNER_LIMITS.maxMultipartFieldBytes || totalBytes > 512 * 1024) {
+          fail(`请求 ${request.id} 的 multipart 文件超过 512KB`);
+        }
+        form.append(
+          name,
+          new Blob([data], { type: String(spec.contentType || 'application/octet-stream') }),
+          String(spec.filename || name),
+        );
+        evidence[name] = {
+          fileName: String(spec.filename || name),
+          bytes: data.length,
+          contentType: String(spec.contentType || 'application/octet-stream'),
+        };
+        continue;
+      }
+      const item =
+        spec && typeof spec === 'object' && !Array.isArray(spec) && 'value' in spec
+          ? spec.value
+          : spec;
+      const text = typeof item === 'string' ? item : JSON.stringify(item);
+      form.append(String(name), text);
+      evidence[name] = text;
+    }
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === 'content-type') delete headers[key];
+    }
+    return { body: form, evidenceBody: evidence, kind: 'multipart' };
+  }
+  if (bodyType === 'graphql') {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) {
+      fail(`请求 ${request.id} 的 GraphQL body 必须是对象`);
+    }
+    const graphql = {
+      query: String(value.query || ''),
+      ...(value.variables === undefined ? {} : { variables: value.variables }),
+      ...(value.operationName ? { operationName: String(value.operationName) } : {}),
+    };
+    if (!graphql.query.trim()) fail(`请求 ${request.id} 的 GraphQL query 不能为空`);
+    if (!Object.keys(headers).some((name) => name.toLowerCase() === 'content-type')) {
+      headers['Content-Type'] = 'application/json';
+    }
+    return { body: JSON.stringify(graphql), evidenceBody: graphql, kind: 'graphql' };
+  }
   if (value && typeof value === 'object') {
     if (!Object.keys(headers).some((name) => name.toLowerCase() === 'content-type')) {
       headers['Content-Type'] = 'application/json';
     }
-    return { body: JSON.stringify(value), kind: 'json' };
+    return { body: JSON.stringify(value), evidenceBody: value, kind: 'json' };
   }
   if (typeof value === 'string') {
     if (!Object.keys(headers).some((name) => name.toLowerCase() === 'content-type')) {
       headers['Content-Type'] = 'text/plain; charset=utf-8';
     }
-    return { body: value, kind: 'text' };
+    return { body: value, evidenceBody: value, kind: 'text' };
   }
   if (typeof value === 'number' || typeof value === 'boolean') {
-    return { body: String(value), kind: 'text' };
+    return { body: String(value), evidenceBody: String(value), kind: 'text' };
   }
-  return { body: undefined, kind: '' };
+  return { body: undefined, evidenceBody: undefined, kind: '' };
+}
+
+function scriptContext(request, context, meta = {}) {
+  const failures = [];
+  const ctx = {
+    variables: { ...context.variables },
+    request: {
+      method: request.method,
+      url: request.url,
+      headers: structuredClone(request.headers || {}),
+      query: structuredClone(request.query || {}),
+      ...(request.body === undefined ? {} : { body: structuredClone(request.body) }),
+    },
+    iteration: meta.iteration ?? 1,
+    index: meta.index ?? 0,
+    item: meta.item,
+    fail(message = '脚本判定失败') {
+      failures.push(String(message).slice(0, 500));
+    },
+  };
+  return { ctx, failures };
+}
+
+function runUserScript(code, ctx, label) {
+  if (!code) return undefined;
+  try {
+    const script = new vm.Script(`(function(){\n"use strict";\n${code}\n})()`);
+    return script.runInNewContext(
+      { ...ctx, ctx },
+      {
+        timeout: 100,
+        contextCodeGeneration: { strings: false, wasm: false },
+      },
+    );
+  } catch (error) {
+    throw Object.assign(
+      new Error(`${label} 脚本失败：${error instanceof Error ? error.message : error}`),
+      {
+        code: 'API_SCRIPT_FAILED',
+      },
+    );
+  }
+}
+
+function applyPreRequestScript(request, context, meta) {
+  if (!request.script?.preRequest) return { request, failures: [] };
+  const { ctx, failures } = scriptContext(request, context, meta);
+  const result = runUserScript(request.script.preRequest, ctx, 'preRequest');
+  for (const [name, value] of Object.entries(ctx.variables || {})) context.variables[name] = value;
+  const patch =
+    result && typeof result === 'object' && !Array.isArray(result) ? result : ctx.request;
+  const next = {
+    ...request,
+    ...(typeof patch.method === 'string' ? { method: patch.method.toUpperCase() } : {}),
+    ...(typeof patch.url === 'string' ? { url: patch.url } : {}),
+    ...(patch.headers && typeof patch.headers === 'object' ? { headers: patch.headers } : {}),
+    ...(patch.query && typeof patch.query === 'object' ? { query: patch.query } : {}),
+    ...('body' in patch ? { body: patch.body } : {}),
+  };
+  return { request: next, failures };
+}
+
+function evaluateWhen(condition, context, meta) {
+  if (!condition) return true;
+  const { ctx } = scriptContext({ method: 'GET', url: '' }, context, meta);
+  try {
+    const script = new vm.Script(`Boolean(${condition})`);
+    return Boolean(script.runInNewContext(ctx, { timeout: 100 }));
+  } catch (error) {
+    throw Object.assign(
+      new Error(`when 条件失败：${error instanceof Error ? error.message : error}`),
+      {
+        code: 'API_WHEN_FAILED',
+      },
+    );
+  }
+}
+
+function applyPostResponseScript(request, context, response, meta) {
+  if (!request.script?.postResponse) return [];
+  const { ctx, failures } = scriptContext(request, context, meta);
+  ctx.response = structuredClone(response);
+  runUserScript(request.script.postResponse, ctx, 'postResponse');
+  for (const [name, value] of Object.entries(ctx.variables || {})) context.variables[name] = value;
+  return failures;
 }
 
 async function readLimitedBody(response, maxBytes = API_RUNNER_LIMITS.maxResponseBytes) {
@@ -462,6 +623,13 @@ function removeHeader(headers, name) {
 }
 
 async function executeRequest(request, context) {
+  const prepared = applyPreRequestScript(request, context, context.loopMeta);
+  if (prepared.failures.length) {
+    throw Object.assign(new Error(`preRequest 脚本判定失败：${prepared.failures[0]}`), {
+      code: 'API_SCRIPT_FAILED',
+    });
+  }
+  request = prepared.request;
   const started = Date.now();
   let url = resolveRequestUrl(request, context);
   let headers = resolveHeaders(request, context);
@@ -544,7 +712,7 @@ async function executeRequest(request, context) {
     method: request.method,
     url: url.toString(),
     headers,
-    body,
+    body: resolvedBody.evidenceBody,
     bodyKind: resolvedBody.kind,
     redirects,
     response: parsed,
@@ -580,29 +748,57 @@ export async function executeApiScenario(input, options = {}) {
   const steps = [];
   let blocked = false;
 
-  for (const request of scenario.requests) {
-    if (blocked) {
-      const skipped = {
-        id: request.id,
+  function occurrences(request) {
+    if (request.repeat.forEach) {
+      const value = lookupVariable(request.repeat.forEach, context, new Set());
+      const list = interpolateValue(value, context);
+      if (!Array.isArray(list)) {
+        throw Object.assign(
+          new Error(`请求 ${request.id} 的 forEach 变量 ${request.repeat.forEach} 不是数组`),
+          { code: 'API_LOOP_INVALID' },
+        );
+      }
+      if (list.length > API_RUNNER_LIMITS.maxLoopIterations) {
+        throw Object.assign(
+          new Error(`请求 ${request.id} 的 forEach 最多 ${API_RUNNER_LIMITS.maxLoopIterations} 项`),
+          { code: 'API_LOOP_LIMIT' },
+        );
+      }
+      return list.map((item, index) => ({ item, index, iteration: index + 1 }));
+    }
+    return Array.from({ length: request.repeat.count }, (_value, index) => ({
+      item: undefined,
+      index,
+      iteration: index + 1,
+    }));
+  }
+
+  function occurrenceId(request, count, index) {
+    return count > 1 ? `${request.id}#${index + 1}` : request.id;
+  }
+
+  async function runOccurrence(request, runContext, occurrence, id) {
+    const meta = { ...occurrence, requestId: request.id };
+    if (!evaluateWhen(request.when, runContext, meta)) {
+      return {
+        id,
         name: request.name,
         method: request.method,
         url: request.url,
         status: 'pending',
         skipped: true,
+        skipReason: 'when 条件为 false',
       };
-      steps.push(skipped);
-      continue;
     }
-    if (context.signal?.aborted) throw context.signal.reason;
+    runContext.loopMeta = meta;
     const stepStarted = Date.now();
-    let step;
     try {
-      const exchange = await executeRequest(request, context);
+      const exchange = await executeRequest({ ...request, id }, runContext);
       const assertions = evaluateAssertions(
         request.assertions,
         exchange.response,
         exchange.response.json,
-        context,
+        runContext,
       );
       const extractions = evaluateExtractions(
         request.extract,
@@ -611,25 +807,31 @@ export async function executeApiScenario(input, options = {}) {
       );
       for (const item of extractions) {
         if (!item.ok) continue;
-        context.variables[item.name] = item.value;
+        runContext.variables[item.name] = item.value;
         if (
           SECRET_KEY.test(item.name) &&
           typeof item.value === 'string' &&
           item.value.length >= 3
         ) {
-          context.secrets.add(item.value);
+          runContext.secrets.add(item.value);
         }
       }
+      const scriptFailures = applyPostResponseScript(request, runContext, exchange.response, meta);
       const extractionFailures = extractions.filter((item) => !item.ok);
-      const passed = assertions.every((item) => item.passed) && !extractionFailures.length;
-      step = {
-        id: request.id,
-        name: request.name,
+      const passed =
+        assertions.every((item) => item.passed) &&
+        !extractionFailures.length &&
+        !scriptFailures.length;
+      return {
+        id,
+        name: countLabel(request.name, meta, request.repeat.forEach),
         method: request.method,
         url: exchange.url,
         status: passed ? 'passed' : 'failed',
         httpStatus: exchange.response.status,
         latencyMs: Date.now() - stepStarted,
+        iteration: meta.iteration,
+        ...(meta.item === undefined ? {} : { item: meta.item }),
         request: {
           method: request.method,
           url: exchange.url,
@@ -658,29 +860,102 @@ export async function executeApiScenario(input, options = {}) {
         })),
         error: extractionFailures.length
           ? `响应提取失败：${extractionFailures.map((item) => item.name).join('、')}`
-          : '',
+          : scriptFailures[0] || '',
       };
-      if (!passed && scenario.stopOnFailure) blocked = true;
     } catch (error) {
-      if (context.signal?.aborted) throw context.signal.reason || error;
+      if (runContext.signal?.aborted) throw runContext.signal.reason || error;
       const policy = error?.code === 'API_ORIGIN_NOT_ALLOWED';
-      step = {
-        id: request.id,
-        name: request.name,
+      return {
+        id,
+        name: countLabel(request.name, meta, request.repeat.forEach),
         method: request.method,
         url: request.url,
         status: policy ? 'blocked' : 'failed',
         latencyMs: Date.now() - stepStarted,
+        iteration: meta.iteration,
         assertions: [],
         extractions: [],
         error: error instanceof Error ? error.message : String(error),
         errorCode: error?.code || 'API_REQUEST_FAILED',
       };
-      blocked = true;
     }
-    step = safeStepEvidence(step, context.secrets);
-    steps.push(step);
-    await options.onStep?.(step, steps.length);
+  }
+
+  function countLabel(name, meta, forEach) {
+    if (forEach)
+      return `${name} [${meta.item === undefined ? meta.index + 1 : JSON.stringify(meta.item).slice(0, 60)}]`;
+    return meta.iteration > 1 ? `${name} #${meta.iteration}` : name;
+  }
+
+  for (const request of scenario.requests) {
+    if (blocked) {
+      const list = occurrences(request);
+      for (let index = 0; index < list.length; index += 1) {
+        steps.push({
+          id: occurrenceId(request, list.length, index),
+          name: request.name,
+          method: request.method,
+          url: request.url,
+          status: 'pending',
+          skipped: true,
+        });
+      }
+      continue;
+    }
+    if (context.signal?.aborted) throw context.signal.reason;
+    const list = occurrences(request);
+    const concurrency = request.repeat.concurrency;
+    if (concurrency > 1) {
+      for (let offset = 0; offset < list.length; offset += concurrency) {
+        const batch = list.slice(offset, offset + concurrency);
+        const results = await Promise.all(
+          batch.map(async (occurrence) => {
+            const runContext = {
+              ...context,
+              variables: {
+                ...context.variables,
+                [request.repeat.itemVariable]: occurrence.item,
+                [`${request.repeat.itemVariable}_index`]: occurrence.index,
+              },
+              secrets: new Set(context.secrets),
+              loopMeta: { ...occurrence, requestId: request.id },
+            };
+            const id = occurrenceId(request, list.length, occurrence.index);
+            const step = await runOccurrence(request, runContext, occurrence, id);
+            return safeStepEvidence(step, runContext.secrets);
+          }),
+        );
+        for (const step of results) {
+          steps.push(step);
+          await options.onStep?.(step, steps.length);
+          if (step.status !== 'passed' && step.status !== 'pending') blocked = true;
+        }
+        if (blocked && scenario.stopOnFailure) break;
+      }
+    } else {
+      for (const occurrence of list) {
+        const previousItem = context.variables[request.repeat.itemVariable];
+        const previousIndex = context.variables[`${request.repeat.itemVariable}_index`];
+        context.variables[request.repeat.itemVariable] = occurrence.item;
+        context.variables[`${request.repeat.itemVariable}_index`] = occurrence.index;
+        const id = occurrenceId(request, list.length, occurrence.index);
+        let step = await runOccurrence(request, context, occurrence, id);
+        if (request.repeat.forEach) {
+          if (previousItem === undefined) delete context.variables[request.repeat.itemVariable];
+          else context.variables[request.repeat.itemVariable] = previousItem;
+          if (previousIndex === undefined)
+            delete context.variables[`${request.repeat.itemVariable}_index`];
+          else context.variables[`${request.repeat.itemVariable}_index`] = previousIndex;
+        }
+        step = safeStepEvidence(step, context.secrets);
+        steps.push(step);
+        await options.onStep?.(step, steps.length);
+        if (step.status !== 'passed' && step.status !== 'pending' && scenario.stopOnFailure) {
+          blocked = true;
+          break;
+        }
+      }
+    }
   }
 
   const summary = {

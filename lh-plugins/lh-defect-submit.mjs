@@ -5,6 +5,11 @@ import path from 'node:path';
 import { callMcpTool, mcpToolName } from '../builtin/session/mcp-client.mjs';
 import { getDataRoot } from '../builtin/session/space-context.mjs';
 import { spaceLocalFile } from '../builtin/session/space-layout.mjs';
+import {
+  createExternalDefectAdapter,
+  externalDefectAdapterSummary,
+  EXTERNAL_DEFECT_ADAPTERS,
+} from './defect-adapters/external.mjs';
 import { isPluginOnInSpace } from './plugin-prompts.mjs';
 
 export const DEFECT_API = '/__tb_defect_submit';
@@ -60,18 +65,60 @@ export function parseDefectUrl(raw) {
   } catch {
     fail('请输入完整的 HTTPS 缺陷入口地址');
   }
+  if (url.protocol === 'mcp:') {
+    if (url.username || url.password || !ID.test(url.hostname)) {
+      fail('通用 MCP 缺陷入口必须是 mcp://server/tool 且不能包含凭据');
+    }
+    const tool = string(url.pathname).replace(/^\/+/, '');
+    if (!ID.test(tool)) fail('通用 MCP 缺陷入口缺少合法工具名');
+    return {
+      url: 'mcp://' + url.hostname + '/' + tool,
+      platform: 'mcp',
+      fileId: '',
+      server: url.hostname,
+      inspectTool: tool,
+      suggestedSheetId: '',
+    };
+  }
   if (url.protocol !== 'https:' || url.username || url.password) {
-    fail('请输入不含登录凭据的 HTTPS 缺陷入口地址');
+    fail('请输入不含登录凭据的 HTTPS 或 mcp:// 缺陷入口地址');
   }
   const match = /^\/(?:smartsheet|sheet)\/([a-zA-Z0-9_-]{1,100})\/?$/.exec(url.pathname);
   const fileId = url.origin === 'https://docs.qq.com' && match ? match[1] : '';
   const tab = url.searchParams.get('tab') || '';
+  if (fileId) {
+    return {
+      url: 'https://docs.qq.com/smartsheet/' + fileId + (ID.test(tab) ? '?tab=' + tab : ''),
+      platform: 'tencent',
+      fileId,
+      suggestedSheetId: ID.test(tab) ? tab : '',
+    };
+  }
+  const jira = /^(.*)\/browse\/([A-Z][A-Z0-9_]{0,49}-\d+)\/?$/i.exec(url.pathname);
+  if (jira) {
+    return {
+      url: url.href,
+      platform: 'jira',
+      fileId: '',
+      baseUrl: url.origin + jira[1],
+      projectKey: jira[2].split('-')[0].toUpperCase(),
+      suggestedSheetId: '',
+    };
+  }
+  if (/\/zentao(?:\/|$)|bug-view-\d+/i.test(url.pathname)) {
+    const matchBase = /^(.*\/zentao)(?:\/|$)/i.exec(url.pathname);
+    return {
+      url: url.href,
+      platform: 'zentao',
+      fileId: '',
+      baseUrl: url.origin + (matchBase?.[1] || ''),
+      suggestedSheetId: '',
+    };
+  }
   return {
-    url: fileId
-      ? 'https://docs.qq.com/smartsheet/' + fileId + (ID.test(tab) ? '?tab=' + tab : '')
-      : url.href,
-    platform: fileId ? 'tencent' : 'manual',
-    fileId,
+    url: url.href,
+    platform: 'manual',
+    fileId: '',
     suggestedSheetId: ID.test(tab) ? tab : '',
   };
 }
@@ -290,7 +337,7 @@ function remoteFieldForEntry(schema, entry) {
   return byLabel.length === 1 ? byLabel[0] : undefined;
 }
 
-export function createDefectService(root, call = callMcpTool) {
+export function createDefectService(root, call = callMcpTool, adapterDeps = {}) {
   const configFile = defectPath(root, 'target.json');
 
   async function remote(method, args) {
@@ -327,9 +374,59 @@ export function createDefectService(root, call = callMcpTool) {
     return rows.map(tencentField);
   }
 
-  async function inspect({ url, sheetId }) {
+  function externalAdapter(target, adapterOptions = {}) {
+    return createExternalDefectAdapter(target, adapterOptions, {
+      call,
+      root,
+      ...adapterDeps,
+    });
+  }
+
+  function resolveExternalMapping(schema, mapping) {
+    return mapping.map((entry) => {
+      const field = schema.find(({ id }) => id === entry.id);
+      if (!field) fail('映射字段「' + entry.label + '」已变化，请重新识别缺陷目标字段', 409);
+      if (schema.filter(({ title }) => title === field.title).length !== 1) {
+        fail('映射字段「' + entry.label + '」存在重名，请重新配置缺陷入口', 409);
+      }
+      const optionState = resolveOptionOverrides(field, entry);
+      const defaultValue = normalizeDefaultValue(
+        { ...field, label: entry.label, options: optionState.options },
+        entry.defaultValue,
+        409,
+      );
+      return {
+        ...field,
+        ...entry,
+        id: field.id,
+        title: field.title,
+        label: entry.label || field.title,
+        source: 'remote',
+        kind: field.kind,
+        multiple: field.multiple,
+        options: optionState.options,
+        ...(Object.keys(optionState.optionLabels).length
+          ? { optionLabels: optionState.optionLabels }
+          : {}),
+        ...(optionState.hiddenOptions.length ? { hiddenOptions: optionState.hiddenOptions } : {}),
+        ...(defaultValue === undefined ? {} : { defaultValue }),
+      };
+    });
+  }
+
+  async function inspect({ url, sheetId, adapterOptions = {} }) {
     const target = parseDefectUrl(url);
     if (target.platform === 'manual') return { target, sheets: [], fields: [] };
+    if (EXTERNAL_DEFECT_ADAPTERS.includes(target.platform) || target.platform === 'mcp') {
+      const adapter = externalAdapter(target, adapterOptions);
+      return {
+        target: adapter.target,
+        adapter: adapter.platform,
+        credentialRefs: adapter.credentialRefs,
+        sheets: [],
+        fields: await adapter.inspectFields(),
+      };
+    }
     const data = await remote('list_tables', { file_id: target.fileId });
     if (!Array.isArray(data.sheets)) fail('腾讯文档未返回子表列表', 502);
     const sheets = data.sheets
@@ -359,7 +456,16 @@ export function createDefectService(root, call = callMcpTool) {
   }
 
   async function context(config = selectedConfig()) {
-    if (!config) return { configured: false };
+    if (!config) {
+      return {
+        configured: false,
+        target: null,
+        template: '',
+        fields: [],
+        iterations: [],
+        revision: '',
+      };
+    }
     const { target, template, mapping } = config;
     if (target.platform === 'manual') {
       const fields = applyRuleIteration(
@@ -398,6 +504,25 @@ export function createDefectService(root, call = callMcpTool) {
         fields,
         ...normalizeIterations(config.iterations, config.iteration),
         revision: hash([root, config]),
+      };
+    }
+    if (target.platform !== 'tencent') {
+      const adapter = externalAdapter(target, config.adapterOptions || {});
+      const schema = await adapter.inspectFields();
+      const resolved = resolveExternalMapping(schema, mapping);
+      const fieldsWithIteration = applyRuleIteration(resolved, config.iteration);
+      return {
+        configured: true,
+        target: {
+          ...adapter.target,
+          credentialRefs: adapter.credentialRefs,
+        },
+        adapter: adapter.platform,
+        adapterOptions: config.adapterOptions || {},
+        template,
+        fields: fieldsWithIteration,
+        ...normalizeIterations(config.iterations, config.iteration),
+        revision: hash([root, config, resolved]),
       };
     }
     const schema = await fields(target.fileId, target.sheetId);
@@ -539,8 +664,10 @@ export function createDefectService(root, call = callMcpTool) {
     name = '',
     iterations = [],
     iteration = '',
+    adapterOptions = {},
   }) {
-    const inspected = await inspect({ url, sheetId });
+    const inspected = await inspect({ url, sheetId, adapterOptions });
+    const external = Boolean(inspected.adapter);
     const selected = inspected.sheets.find(({ id }) => id === inspected.sheetId);
     const target =
       inspected.target.platform === 'tencent'
@@ -555,14 +682,18 @@ export function createDefectService(root, call = callMcpTool) {
             field.kind &&
             inspected.fields.filter(({ title }) => title === field.title).length === 1,
         )
-      : FALLBACK_FIELDS.map((label, index) => ({ id: 'draft_' + index, title: label }));
+      : external && inspected.fields.length
+        ? inspected.fields
+        : FALLBACK_FIELDS.map((label, index) => ({ id: 'draft_' + index, title: label }));
     const entries = selected
       ? mapping
-      : candidates.map((field) => ({
-          id: field.id,
-          label: field.title,
-          required: true,
-        }));
+      : external && Array.isArray(mapping) && mapping.length
+        ? mapping
+        : candidates.map((field) => ({
+            id: field.id,
+            label: field.title,
+            required: external ? field.required === true : true,
+          }));
     if (!Array.isArray(entries) || !entries.length) fail('至少映射一个缺陷字段');
     const ids = new Set();
     const mapped = entries.map((entry) => {
@@ -589,6 +720,7 @@ export function createDefectService(root, call = callMcpTool) {
     if (!mapped.some(({ required }) => required)) fail('请至少标记一个必填字段');
     const next = {
       target,
+      ...(external ? { adapterOptions: { ...adapterOptions } } : {}),
       template: string(template).slice(0, 12000) || DEFAULT_TEMPLATE,
       mapping: mapped,
       ...normalizeIterations(iterations, iteration),
@@ -615,6 +747,7 @@ export function createDefectService(root, call = callMcpTool) {
     mapping,
     iterations = [],
     iteration = '',
+    adapterOptions = {},
   }) {
     if (!string(name)) fail('请填写规则名称');
     if (!Array.isArray(mapping) || !mapping.length || mapping.length > 100)
@@ -634,6 +767,11 @@ export function createDefectService(root, call = callMcpTool) {
         sheetTitle: inspected.sheets.find((sheet) => sheet.id === sheetId)?.title,
       };
       target.url = 'https://docs.qq.com/smartsheet/' + target.fileId + '?tab=' + sheetId;
+    }
+    if (EXTERNAL_DEFECT_ADAPTERS.includes(target.platform) || target.platform === 'mcp') {
+      const adapter = externalAdapter(target, adapterOptions);
+      schema = await adapter.inspectFields();
+      target = adapter.target;
     }
     const ids = new Set();
     const labels = new Set();
@@ -680,6 +818,9 @@ export function createDefectService(root, call = callMcpTool) {
     });
     const config = {
       target,
+      ...(EXTERNAL_DEFECT_ADAPTERS.includes(target.platform) || target.platform === 'mcp'
+        ? { adapterOptions: { ...adapterOptions } }
+        : {}),
       template: string(template).slice(0, 12000),
       mapping: mapped,
       ...normalizeIterations(iterations, iteration),
@@ -761,6 +902,12 @@ export function createDefectService(root, call = callMcpTool) {
       revision: randomUUID(),
       contextRevision,
       target: ctx.target,
+      ...(ctx.adapter
+        ? {
+            adapter: ctx.adapter,
+            adapterOptions: ctx.adapterOptions || {},
+          }
+        : {}),
       values: effectiveValues,
       missing,
       preview: ctx.fields.map((field) => ({
@@ -785,6 +932,29 @@ export function createDefectService(root, call = callMcpTool) {
 
   async function verify(draft) {
     if (!draft.recordId || draft.status !== 'pending') return draft;
+    if (draft.target.platform !== 'tencent') {
+      const adapter = externalAdapter(draft.target, draft.adapterOptions || {});
+      let checked;
+      try {
+        checked = await adapter.verify(draft.recordId);
+      } catch (error) {
+        return {
+          ...draft,
+          verificationReason: string(error?.code || error?.message).slice(0, 120),
+        };
+      }
+      if (!checked?.verified) {
+        return checked?.reason ? { ...draft, verificationReason: checked.reason } : draft;
+      }
+      const verified = {
+        ...draft,
+        status: 'submitted',
+        number: checked.number || draft.number || draft.recordId,
+        verifiedAt: checked.verifiedAt || new Date().toISOString(),
+      };
+      save(draftFile(draft.id), verified);
+      return verified;
+    }
     const { fileId, sheetId } = draft.target;
     const checked = await remote('list_records', {
       file_id: fileId,
@@ -826,7 +996,13 @@ export function createDefectService(root, call = callMcpTool) {
     const config = selectedConfig();
     const configFingerprint = hash(config);
     const ctx = await context(config);
-    if (draft.target.platform !== 'tencent') fail('该入口仅支持导出缺陷草稿', 409);
+    if (
+      draft.target.platform !== 'tencent' &&
+      !EXTERNAL_DEFECT_ADAPTERS.includes(draft.target.platform) &&
+      draft.target.platform !== 'mcp'
+    ) {
+      fail('该入口仅支持导出缺陷草稿', 409);
+    }
     if (ctx.revision !== draft.contextRevision) fail('目标或字段映射已变更，请重新生成草稿', 409);
     const unresolvedManual = ctx.fields.filter(
       (field) => field.source === 'manual' && !empty(draft.values[field.id]),
@@ -864,6 +1040,18 @@ export function createDefectService(root, call = callMcpTool) {
     };
     save(file, pending);
     try {
+      if (draft.target.platform !== 'tencent') {
+        const adapter = externalAdapter(draft.target, draft.adapterOptions || {});
+        const created = await adapter.submit(ctx.fields, draft.values);
+        pending = {
+          ...pending,
+          recordId: created.recordId,
+          number: created.number || '',
+          submittedAt: created.submittedAt || pending.submittedAt,
+        };
+        save(file, pending);
+        return await verify(pending);
+      }
       const created = await remote('add_records', {
         file_id: draft.target.fileId,
         sheet_id: draft.target.sheetId,
@@ -959,6 +1147,7 @@ export function lhDefectSubmitPlugin() {
           let data;
           if (req.method === 'GET') {
             if (action === '/context') data = await service.context();
+            else if (action === '/adapters') data = { summary: externalDefectAdapterSummary() };
             else if (action === '/templates') data = service.templates();
             else if (action === '/drafts') data = { drafts: service.drafts() };
             else if (action === '/receipt')

@@ -111,6 +111,12 @@ function normalizeProvider(raw: Partial<ModelProvider> | null | undefined): Mode
     baseURL,
     model,
     apiKey: typeof raw.apiKey === 'string' && raw.apiKey.trim() ? raw.apiKey.trim() : undefined,
+    apiKeyRef:
+      typeof raw.apiKeyRef === 'string' && raw.apiKeyRef.trim() ? raw.apiKeyRef.trim() : undefined,
+    credentialConfigured:
+      raw.credentialConfigured === true ||
+      Boolean(typeof raw.apiKey === 'string' && raw.apiKey.trim()) ||
+      Boolean(typeof raw.apiKeyRef === 'string' && raw.apiKeyRef.trim()),
     availableModels: Array.isArray(raw.availableModels)
       ? raw.availableModels.filter((x): x is string => typeof x === 'string')
       : undefined,
@@ -296,7 +302,17 @@ function writeLsConfig(cfg: AppFileConfig) {
   try {
     const { model, ...rest } = cfg;
     localStorage.setItem(spaceScopedKey(LS_CONFIG), JSON.stringify(rest));
-    writeLsModel(model);
+    writeLsModel(
+      fileMode
+        ? {
+            ...model,
+            providers: model.providers.map(({ apiKey: _apiKey, ...provider }) => ({
+              ...provider,
+              credentialConfigured: Boolean(provider.credentialConfigured || _apiKey),
+            })),
+          }
+        : model,
+    );
   } catch {
     // ignore
   }
@@ -434,6 +450,13 @@ export async function hydrateAppConfig(): Promise<AppFileConfig> {
         apiKeyCache = envKey;
       }
       fileMode = true;
+      apiKeyCache = '';
+      try {
+        localStorage.removeItem(LS_API_KEY);
+        localStorage.removeItem(spaceScopedKey(LS_API_KEY));
+      } catch {
+        // ignore
+      }
       writeLsConfig(cache);
       ready = true;
       return cache;
@@ -496,7 +519,7 @@ export function updateAppConfig(patch: Partial<AppFileConfig>): AppFileConfig {
   });
   cache = next;
   const active = activeProvider(next);
-  apiKeyCache = active?.apiKey?.trim() || '';
+  apiKeyCache = fileMode ? '' : active?.apiKey?.trim() || '';
   if (persistTimer) clearTimeout(persistTimer);
   persistTimer = setTimeout(() => {
     persistTimer = null;
@@ -514,6 +537,10 @@ export function flushAppConfig(): Promise<void> {
 }
 
 export function setRuntimeApiKey(key: string): void {
+  if (fileMode) {
+    apiKeyCache = '';
+    return;
+  }
   apiKeyCache = key.trim();
   if (!fileMode) writeLsApiKey(apiKeyCache);
   if (!cache) return;
@@ -543,7 +570,8 @@ export function settingsFromCache(): LLMSettings | null {
     };
   }
   const key = (p.apiKey || apiKeyCache).trim();
-  if (!key) return null;
+  const viaServer = !key && Boolean(p.credentialConfigured || p.apiKeyRef);
+  if (!key && !viaServer) return null;
   return {
     providerType,
     baseURL: p.baseURL.trim(),
@@ -551,6 +579,7 @@ export function settingsFromCache(): LLMSettings | null {
     model: p.model.trim(),
     reasoningEffort: cfg.model.reasoningEffort,
     availableModels: p.availableModels,
+    viaServer,
   };
 }
 

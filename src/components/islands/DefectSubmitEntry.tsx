@@ -17,6 +17,7 @@ type RuleEditor = {
   url: string;
   sheetId: string;
   template: string;
+  adapterOptionsText: string;
   iterations: string[];
   iteration: string;
   fields: FieldRule[];
@@ -46,10 +47,25 @@ const emptyEditor = (): RuleEditor => ({
   url: '',
   sheetId: '',
   template: '',
+  adapterOptionsText: '{}',
   iterations: [],
   iteration: '',
   fields: [],
 });
+function parseAdapterOptions(text: string): Record<string, unknown> {
+  const raw = text.trim();
+  if (!raw) return {};
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    throw new Error('适配器配置必须是合法 JSON');
+  }
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('适配器配置必须是 JSON 对象');
+  }
+  return value as Record<string, unknown>;
+}
 async function request(route: string, body?: unknown) {
   const response = await fetch(
     '/__tb_defect_submit' + route,
@@ -507,8 +523,7 @@ export default function DefectSubmitEntry({ initialCreate = false }: { initialCr
         entry.config.mapping.map((field) => ({
           ...field,
           options: visibleOptions(field),
-          source:
-            field.source || (entry.config.target.platform === 'tencent' ? 'remote' : 'manual'),
+          source: field.source || (entry.config.target.platform === 'manual' ? 'manual' : 'remote'),
           rule: field.rule || '',
         })),
         cached?.fields || [],
@@ -519,6 +534,7 @@ export default function DefectSubmitEntry({ initialCreate = false }: { initialCr
         url: entry.config.target.url,
         sheetId: entry.config.target.sheetId || '',
         template: entry.config.template,
+        adapterOptionsText: JSON.stringify(entry.config.adapterOptions || {}, null, 2),
         iterations: mergeIterationLabels(entry.config.iterations || [], iteration),
         iteration,
         fields: applyIterationToFields(fields, iteration),
@@ -647,15 +663,15 @@ export default function DefectSubmitEntry({ initialCreate = false }: { initialCr
   }
   async function identify(sheetId = '') {
     if (!editor) return;
-    const result = (await request('/inspect', { url: editor.url, sheetId })) as InspectionResult;
+    const result = (await request('/inspect', {
+      url: editor.url,
+      sheetId,
+      adapterOptions: parseAdapterOptions(editor.adapterOptionsText),
+    })) as InspectionResult;
     writeInspectionCache(inspectionKey(editor.id || '', editor.url, result.sheetId), result);
     hydratedRule.current = (editor.id || '') + ':' + result.sheetId;
     setSheets(result.sheets);
-    if (result.target.platform !== 'tencent') {
-      setNotice('当前链接暂不支持自动识别，可以手动添加字段规则。');
-      return;
-    }
-    if (!result.sheetId) {
+    if (result.target.platform === 'tencent' && !result.sheetId) {
       setNotice('请选择目标子表后读取字段。');
       return;
     }
@@ -1159,7 +1175,7 @@ export default function DefectSubmitEntry({ initialCreate = false }: { initialCr
                         setSheets([]);
                         setNotice('');
                       }}
-                      placeholder="粘贴腾讯文档链接，也可稍后填写"
+                      placeholder="腾讯文档 HTTPS、JIRA / 禅道链接或 mcp://server/tool"
                     />
                     <button
                       className="tw-btn tw-btn-ghost dr-button"
@@ -1178,6 +1194,25 @@ export default function DefectSubmitEntry({ initialCreate = false }: { initialCr
                       {identifying ? '正在识别…' : '识别字段'}
                     </button>
                   </div>
+                  <label className="dr-label">
+                    适配器配置（JSON）
+                    <textarea
+                      disabled={busy}
+                      rows={3}
+                      value={editor.adapterOptionsText}
+                      onChange={(e) =>
+                        setEditor({
+                          ...editor,
+                          adapterOptionsText: e.target.value.slice(0, 12000),
+                        })
+                      }
+                      placeholder='{"projectKey":"OPS","issueTypeId":"10001","tokenRef":"env:JIRA_TOKEN"}'
+                    />
+                    <span className="mt-1 block text-[11px] font-normal text-stone-400">
+                      凭据只能填写 env:NAME / secret:name 引用；通用 MCP 使用
+                      server、inspectTool、submitTool、receiptTool。
+                    </span>
+                  </label>
                   {sheets.length > 0 && (
                     <label className="dr-label">
                       目标子表
@@ -1403,6 +1438,7 @@ export default function DefectSubmitEntry({ initialCreate = false }: { initialCr
                         url: editor.url,
                         sheetId: editor.sheetId,
                         template: editor.template,
+                        adapterOptions: parseAdapterOptions(editor.adapterOptionsText),
                         iterations: editor.iterations,
                         iteration: editor.iteration,
                         mapping: editor.fields,

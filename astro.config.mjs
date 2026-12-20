@@ -39,6 +39,7 @@ import { lhCaseBlindspotPlugin, lhCaseReviewPlugin } from './lh-plugins/lh-case-
 import { lhTestReportReviewPlugin } from './lh-plugins/test-report-review.mjs';
 import { lhUpdatePlugin } from './lh-plugins/lh-update.mjs';
 import { lhConfigPlugin } from './lh-plugins/lh-config.mjs';
+import { lhModelGatewayPlugin } from './lh-plugins/lh-model-gateway.mjs';
 import { lhResourcesPlugin } from './lh-plugins/lh-resources.mjs';
 import { lhAttachPlugin } from './lh-plugins/lh-attach.mjs';
 import { lhMcpPlugin } from './lh-plugins/lh-mcp.mjs';
@@ -138,6 +139,7 @@ export default defineConfig({
       lhUpdatePlugin(),
       lhNavGroupsPlugin(),
       lhConfigPlugin(),
+      lhModelGatewayPlugin(),
       lhResourcesPlugin(),
       lhAttachPlugin(),
       lhMcpPlugin(),

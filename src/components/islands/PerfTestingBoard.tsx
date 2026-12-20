@@ -6,13 +6,16 @@ import {
   cancelPerfRun,
   fetchPerfRunnerHealth,
   getPerfRun,
+  importPerfScenarioProject,
   isTerminalPerfRunStatus,
   listPerfRuns,
   parsePerfScenarioText,
   previewPerfRun,
   submitPerfRun,
   type PerfRun,
+  type PerfStepMetrics,
   type PerfThresholdResult,
+  type PerfTimeSeriesPoint,
 } from '../../lib/perf-runner';
 import { isPluginEnabled, onPluginEnabledChanged, pluginDisabledMessage } from '../../lib/plugins';
 import { readViewJson, readViewText, writeViewJson, writeViewText } from '../../lib/view-prefs';
@@ -124,6 +127,96 @@ function MetricTile({ label, value, hint }: { label: string; value: string; hint
         {value}
       </div>
       {hint ? <div className="mt-0.5 truncate text-[10px] text-stone-400">{hint}</div> : null}
+    </div>
+  );
+}
+
+function TimeSeriesChart({ points }: { points: PerfTimeSeriesPoint[] }) {
+  if (points.length < 2) return null;
+  const width = 640;
+  const height = 140;
+  const padding = 12;
+  const maxElapsed = Math.max(1, points.at(-1)?.elapsedMs || 1);
+  const maxValue = Math.max(
+    1,
+    ...points.map((point) =>
+      Math.max(point.completedRequests, point.failedRequests, point.abortedRequests),
+    ),
+  );
+  const path = (key: 'completedRequests' | 'failedRequests' | 'abortedRequests') =>
+    points
+      .map((point, index) => {
+        const x = padding + (Math.max(0, point.elapsedMs) / maxElapsed) * (width - padding * 2);
+        const y = height - padding - (Number(point[key]) / maxValue) * (height - padding * 2);
+        return `${index === 0 ? 'M' : 'L'} ${x.toFixed(1)} ${y.toFixed(1)}`;
+      })
+      .join(' ');
+  return (
+    <div className="mt-4 rounded-xl border border-stone-200 bg-white p-3">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="text-sm font-semibold text-stone-800">实时累计时间序列</h3>
+        <div className="flex gap-3 text-[10px] text-stone-500">
+          <span className="text-emerald-700">完成</span>
+          <span className="text-red-600">失败</span>
+          <span className="text-amber-600">中止</span>
+        </div>
+      </div>
+      <svg
+        viewBox={`0 0 ${width} ${height}`}
+        className="mt-2 h-36 w-full"
+        role="img"
+        aria-label="性能运行累计完成、失败和中止请求随时间变化"
+      >
+        <path d={path('completedRequests')} fill="none" stroke="#059669" strokeWidth="2" />
+        <path d={path('failedRequests')} fill="none" stroke="#dc2626" strokeWidth="1.5" />
+        <path d={path('abortedRequests')} fill="none" stroke="#d97706" strokeWidth="1.5" />
+      </svg>
+      <div className="flex justify-between text-[10px] text-stone-400">
+        <span>0s</span>
+        <span>峰值 {formatNumber(maxValue)} 请求</span>
+        <span>{(maxElapsed / 1000).toFixed(1)}s</span>
+      </div>
+    </div>
+  );
+}
+
+function StepMetricsTable({ rows }: { rows: PerfStepMetrics[] }) {
+  if (!rows.length) return null;
+  return (
+    <div className="mt-4">
+      <h3 className="text-sm font-semibold text-stone-800">步骤指标</h3>
+      <div className="mt-2 overflow-x-auto rounded-xl border border-stone-200">
+        <table className="w-full min-w-[680px] border-collapse text-left text-xs">
+          <thead className="bg-stone-50 text-[11px] text-stone-500">
+            <tr>
+              <th className="px-3 py-2 font-medium">步骤</th>
+              <th className="px-3 py-2 text-right font-medium">请求</th>
+              <th className="px-3 py-2 text-right font-medium">成功</th>
+              <th className="px-3 py-2 text-right font-medium">失败</th>
+              <th className="px-3 py-2 text-right font-medium">跳过</th>
+              <th className="px-3 py-2 text-right font-medium">P95</th>
+              <th className="px-3 py-2 text-right font-medium">流量</th>
+            </tr>
+          </thead>
+          <tbody>
+            {rows.map((row) => (
+              <tr key={row.id} className="border-t border-stone-100">
+                <td className="max-w-[240px] truncate px-3 py-2 font-medium text-stone-700">
+                  {row.name || row.id}
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums">{row.requests}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{row.successfulRequests}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{row.failedRequests}</td>
+                <td className="px-3 py-2 text-right tabular-nums">{row.skippedRequests}</td>
+                <td className="px-3 py-2 text-right tabular-nums">
+                  {formatNumber(row.p95LatencyMs, 2)} ms
+                </td>
+                <td className="px-3 py-2 text-right tabular-nums">{formatBytes(row.totalBytes)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 }
@@ -287,6 +380,12 @@ function RunDetail({
         </div>
       ) : null}
 
+      {run.monitoring?.failures ? (
+        <div className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-xs leading-5 text-red-700">
+          监控 webhook 投递失败 {run.monitoring.failures} 次，本次运行已标记失败。
+        </div>
+      ) : null}
+
       {active ? (
         <div className="mt-4 rounded-xl border border-sky-100 bg-sky-50/60 p-3">
           <div className="flex items-center justify-between gap-3 text-xs">
@@ -363,6 +462,8 @@ function RunDetail({
       ) : null}
 
       <ThresholdTable rows={run.thresholds || []} />
+      <StepMetricsTable rows={run.stepMetrics || []} />
+      <TimeSeriesChart points={run.timeSeries || []} />
 
       {metrics ? (
         <div className="mt-4 grid grid-cols-1 gap-2 lg:grid-cols-2">
@@ -386,11 +487,12 @@ export default function PerfTestingBoard() {
   const [runs, setRuns] = useState<PerfRun[]>([]);
   const [selectedRun, setSelectedRun] = useState<PerfRun | null>(null);
   const [confirmLoad, setConfirmLoad] = useState(false);
-  const [busy, setBusy] = useState<'preview' | 'run' | 'cancel' | ''>('');
+  const [busy, setBusy] = useState<'preview' | 'run' | 'cancel' | 'import' | ''>('');
   const [previewNote, setPreviewNote] = useState('');
   const [error, setError] = useState('');
   const [historyLoading, setHistoryLoading] = useState(true);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const importInputRef = useRef<HTMLInputElement | null>(null);
   const rememberedRunIdRef = useRef(readViewText(SELECTED_RUN_PREF));
 
   const refreshRuns = useCallback(async () => {
@@ -573,6 +675,36 @@ export default function PerfTestingBoard() {
     }
   }
 
+  async function handleImport(file: File | null) {
+    if (!file || busy) return;
+    if (file.size > 1_500_000) {
+      const message = '性能脚本超过 1.5MB 静态解析上限';
+      setError(message);
+      showToast(message, 'error');
+      return;
+    }
+    setBusy('import');
+    setError('');
+    setPreviewNote('');
+    setConfirmLoad(false);
+    try {
+      const imported = await importPerfScenarioProject(await file.text(), { name: file.name });
+      setScenarioText(JSON.stringify(imported.scenario, null, 2));
+      const warnings = imported.warnings.length
+        ? ` · ${imported.warnings.length} 项动态能力未导入`
+        : '';
+      setPreviewNote(`已按 ${imported.format.toUpperCase()} 转换${warnings}；尚未制造负载`);
+      showToast('性能脚本已转换为待审阅场景', 'success');
+    } catch (cause) {
+      const message = cause instanceof Error ? cause.message : String(cause);
+      setError(message);
+      showToast(message, 'error');
+    } finally {
+      setBusy('');
+      if (importInputRef.current) importInputRef.current.value = '';
+    }
+  }
+
   function loadSample() {
     setScenarioText(PERF_RUNNER_SAMPLE_TEXT);
     setConfirmLoad(false);
@@ -637,13 +769,30 @@ export default function PerfTestingBoard() {
                   {scenarioSummary.maxRequests} 请求 · {scenarioSummary.thresholds} 条阈值
                 </div>
               </div>
-              <button
-                type="button"
-                onClick={loadSample}
-                className="h-8 rounded-lg border border-stone-200 bg-white px-3 text-xs font-medium text-stone-600 transition hover:bg-stone-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4176e6]/30"
-              >
-                载入示例
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                <input
+                  ref={importInputRef}
+                  type="file"
+                  accept=".js,.jmx,.xml,.py,text/javascript,application/xml,text/x-python"
+                  className="sr-only"
+                  onChange={(event) => void handleImport(event.target.files?.[0] || null)}
+                />
+                <button
+                  type="button"
+                  disabled={Boolean(busy)}
+                  onClick={() => importInputRef.current?.click()}
+                  className="h-8 rounded-lg border border-stone-200 bg-white px-3 text-xs font-medium text-stone-600 transition hover:bg-stone-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4176e6]/30 disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {busy === 'import' ? '解析中…' : '导入 k6 / JMeter / Locust'}
+                </button>
+                <button
+                  type="button"
+                  onClick={loadSample}
+                  className="h-8 rounded-lg border border-stone-200 bg-white px-3 text-xs font-medium text-stone-600 transition hover:bg-stone-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#4176e6]/30"
+                >
+                  载入示例
+                </button>
+              </div>
             </div>
             <textarea
               id="perf-scenario-json"
@@ -665,7 +814,8 @@ export default function PerfTestingBoard() {
               <p>
                 <strong className="font-medium text-stone-700">负载边界：</strong>
                 concurrency 1–100、持续 1–3600s、ramp-up 小于持续时长、最多 200,000
-                个请求。首版只压单个 HTTP 请求，不放大多步骤业务流。
+                个请求；支持多步骤业务流、循环/条件与受控脚本钩子。k6 / JMeter / Locust
+                只做静态转换，不执行来源脚本。
               </p>
               <p>
                 <strong className="font-medium text-stone-700">安全边界：</strong>

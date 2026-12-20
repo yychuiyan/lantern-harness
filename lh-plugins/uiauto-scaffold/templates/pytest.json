@@ -1,0 +1,75 @@
+{
+  "schema": 1,
+  "id": "pytest",
+  "stack": "pytest",
+  "label": "pytest 接口 / UI 自动化",
+  "kind": "api",
+  "language": "python",
+  "status": "ready",
+  "hint": "Python + pytest + requests，带环境变量、会话客户端和确定性冒烟用例",
+  "promptFile": "接口测试执行提示词.md",
+  "layout": {
+    "testDir": "tests",
+    "pagesDir": "pages",
+    "fixturesDir": "fixtures",
+    "utilsDir": "utils",
+    "dataDir": "data"
+  },
+  "options": [
+    {
+      "id": "ui",
+      "label": "UI 示例",
+      "hint": "Playwright Python 依赖与页面冒烟示例"
+    },
+    {
+      "id": "ci",
+      "label": "GitHub Actions",
+      "hint": "Python 依赖安装与 pytest 流水线"
+    }
+  ],
+  "defaultOptions": ["ci"],
+  "files": [
+    {
+      "path": ".gitignore",
+      "content": "__pycache__/\n.pytest_cache/\n.venv/\n.env\nreports/\n"
+    },
+    {
+      "path": ".env.example",
+      "content": "BASE_URL={{baseURL}}\nAPI_TOKEN=\n"
+    },
+    {
+      "path": "requirements.txt",
+      "content": "pytest>=8.3,<9\nrequests>=2.32,<3\n{{#if ui}}playwright>=1.49,<2\n{{/if}}"
+    },
+    {
+      "path": "pytest.ini",
+      "content": "[pytest]\ntestpaths = tests\naddopts = -q --strict-markers\nmarkers =\n    smoke: 核心冒烟\n    regression: 回归\n    ui: 浏览器 UI\n"
+    },
+    {
+      "path": "conftest.py",
+      "content": "import os\nfrom pathlib import Path\n\nimport pytest\n\nfrom utils.api_client import ApiClient\n\n\ndef _load_env() -> None:\n    file = Path(__file__).with_name(\".env\")\n    if not file.exists():\n        return\n    for raw in file.read_text(encoding=\"utf-8\").splitlines():\n        line = raw.strip()\n        if not line or line.startswith(\"#\") or \"=\" not in line:\n            continue\n        key, value = line.split(\"=\", 1)\n        os.environ.setdefault(key.strip(), value.strip())\n\n\n_load_env()\n\n\n@pytest.fixture(scope=\"session\")\ndef base_url() -> str:\n    return os.environ.get(\"BASE_URL\", \"{{baseURL}}\").rstrip(\"/\")\n\n\n@pytest.fixture(scope=\"session\")\ndef api(base_url: str) -> ApiClient:\n    token = os.environ.get(\"API_TOKEN\", \"\")\n    return ApiClient(base_url, token=token)\n"
+    },
+    {
+      "path": "utils/api_client.py",
+      "content": "from typing import Any\n\nimport requests\n\n\nclass ApiClient:\n    def __init__(self, base_url: str, token: str = \"\", timeout: float = 15.0) -> None:\n        self.base_url = base_url.rstrip(\"/\")\n        self.timeout = timeout\n        self.session = requests.Session()\n        if token:\n            self.session.headers[\"Authorization\"] = f\"Bearer {token}\"\n\n    def request(self, method: str, path: str, **kwargs: Any) -> requests.Response:\n        url = path if path.startswith((\"http://\", \"https://\")) else f\"{self.base_url}/{path.lstrip('/')}\"\n        kwargs.setdefault(\"timeout\", self.timeout)\n        return self.session.request(method, url, **kwargs)\n\n    def get(self, path: str, **kwargs: Any) -> requests.Response:\n        return self.request(\"GET\", path, **kwargs)\n\n    def post(self, path: str, **kwargs: Any) -> requests.Response:\n        return self.request(\"POST\", path, **kwargs)\n"
+    },
+    {
+      "path": "tests/test_api_smoke.py",
+      "content": "import pytest\n\n\n@pytest.mark.smoke\ndef test_api_reachable(api):\n    response = api.get(\"/\")\n    assert response.status_code < 500, response.text[:500]\n"
+    },
+    {
+      "path": "tests/test_ui_smoke.py",
+      "when": "ui",
+      "content": "import re\nimport pytest\nfrom playwright.sync_api import sync_playwright\n\n\n@pytest.mark.ui\n@pytest.mark.smoke\ndef test_home_opens(base_url):\n    with sync_playwright() as playwright:\n        browser = playwright.chromium.launch(headless=True)\n        page = browser.new_page(base_url=base_url)\n        page.goto(\"/\", wait_until=\"domcontentloaded\")\n        assert page.title()\n        assert page.locator(\"body\").is_visible()\n        browser.close()\n"
+    },
+    {
+      "path": "README.md",
+      "content": "# {{projectName}}\n\n由 Lantern Harness 生成的 pytest 项目。\n\n```bash\npython -m venv .venv\nsource .venv/bin/activate\npip install -r requirements.txt\ncp .env.example .env\npytest\n```\n\n- `BASE_URL` 指向被测系统。\n- `API_TOKEN` 只放本机 `.env` 或运行环境，不写进用例。\n- `tests/test_api_smoke.py` 是确定性冒烟，不把 5xx 当通过。\n"
+    },
+    {
+      "path": ".github/workflows/pytest.yml",
+      "when": "ci",
+      "content": "name: pytest\n\non:\n  push:\n  pull_request:\n\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@v4\n      - uses: actions/setup-python@v5\n        with:\n          python-version: '3.12'\n      - run: pip install -r requirements.txt\n      - run: pytest\n        env:\n          BASE_URL: ${{ secrets.BASE_URL }}\n          API_TOKEN: ${{ secrets.API_TOKEN }}\n"
+    }
+  ]
+}

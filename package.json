@@ -1,6 +1,6 @@
 {
   "name": "lantern-harness",
-  "version": "0.2.47",
+  "version": "0.2.48",
   "license": "MIT",
   "type": "module",
   "description": "AI 工作台：对话与插件工具、内容库、模板库、会话记忆，数据留在本机。",
@@ -104,6 +104,7 @@
     "sirv": "^3.0.2",
     "word-extractor": "^1.0.4",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
+    "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "optionalDependencies": {

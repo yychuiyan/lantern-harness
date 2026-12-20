@@ -96,6 +96,7 @@ import {
   type ReqToolContext,
 } from '../../lib/req-analysis-tools';
 import {
+  isModelConfigured,
   loadSettings,
   onSettingsChanged,
   openSettings,
@@ -1377,9 +1378,7 @@ export default function ReqAnalysisBoard() {
 
   /* ------------------------------ 模型 ------------------------------ */
 
-  const modelReady = Boolean(
-    settings?.baseURL && settings.model && (settings.providerType === 'ollama' || settings.apiKey),
-  );
+  const modelReady = Boolean(isModelConfigured(settings));
 
   const requireModel = useCallback((): LLMSettings | null => {
     if (!modelReady || !settings) {

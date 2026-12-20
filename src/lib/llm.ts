@@ -46,6 +46,23 @@ function bearerHeaders(apiKey: string): Record<string, string> {
   return apiKey.trim() ? { Authorization: `Bearer ${apiKey.trim()}` } : {};
 }
 
+function chatCompletionsURL(settings: LLMSettings): string {
+  if (settings.viaServer && typeof window !== 'undefined') {
+    return '/__tb_model_gateway/chat/completions';
+  }
+  return `${settings.baseURL.replace(/\/+$/, '')}/chat/completions`;
+}
+
+function chatRequestHeaders(settings: LLMSettings): Record<string, string> {
+  if (settings.viaServer && typeof window !== 'undefined') {
+    return { 'Content-Type': 'application/json' };
+  }
+  return {
+    'Content-Type': 'application/json',
+    ...bearerHeaders(settings.apiKey),
+  };
+}
+
 async function friendlyError(res: Response): Promise<Error> {
   const body = (await res.text().catch(() => '')).slice(0, 400);
   if (res.status === 401) return new Error('API Key 无效或已过期（401），请检查模型设置');
@@ -76,6 +93,57 @@ export async function fetchModels(baseURL: string, apiKey: string): Promise<stri
     .map((m) => m?.id)
     .filter((id): id is string => typeof id === 'string' && id.length > 0);
   return Array.from(new Set(ids)).sort();
+}
+
+/** 通过本机模型网关读取可用模型，浏览器不需要持有真实 API Key。 */
+export async function fetchGatewayModels(): Promise<string[]> {
+  const res = await fetch('/__tb_model_gateway/models', {
+    signal: AbortSignal.timeout(10_000),
+  });
+  if (!res.ok) {
+    const data = (await res.json().catch(() => null)) as { error?: string } | null;
+    throw new Error(data?.error || `本机模型网关返回 HTTP ${res.status}`);
+  }
+  const json = (await res.json()) as { data?: Array<{ id?: string }> };
+  return Array.from(
+    new Set(
+      (json.data ?? [])
+        .map((item) => item?.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ),
+  ).sort();
+}
+
+/**
+ * 通过本机模型网关发现候选模型。
+ * 新配置可以暂存输入中的 Key 仅用于本次请求；已有 Provider 可只传 providerId 复用本机凭据引用。
+ */
+export async function discoverGatewayModels(input: {
+  providerId?: string;
+  baseURL: string;
+  providerType?: 'openai-compatible' | 'ollama';
+  apiKey?: string;
+}): Promise<string[]> {
+  const res = await fetch('/__tb_model_gateway/models/discover', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(12_000),
+  });
+  const data = (await res.json().catch(() => null)) as {
+    data?: Array<{ id?: string }>;
+    error?: string;
+  } | null;
+  if (!res.ok) {
+    throw new Error(data?.error || `本机模型网关返回 HTTP ${res.status}`);
+  }
+  return Array.from(
+    new Set(
+      (data?.data ?? [])
+        .map((item) => item?.id)
+        .filter((id): id is string => typeof id === 'string' && id.length > 0),
+    ),
+  ).sort();
 }
 
 /** 单次请求的 token 用量（流式末块携带，需请求时声明 stream_options.include_usage） */
@@ -157,7 +225,7 @@ export async function* streamChat(
   signal?: AbortSignal,
   options: StreamOptions = {},
 ): AsyncGenerator<StreamChunk> {
-  const url = `${settings.baseURL.replace(/\/+$/, '')}/chat/completions`;
+  const url = chatCompletionsURL(settings);
   const body: Record<string, unknown> = {
     model: settings.model,
     messages,
@@ -180,16 +248,17 @@ export async function* streamChat(
       try {
         r = await fetch(url, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...bearerHeaders(settings.apiKey),
-          },
+          headers: chatRequestHeaders(settings),
           body: JSON.stringify(body),
           signal,
         });
       } catch (e) {
         if (e instanceof DOMException && e.name === 'AbortError') throw e;
-        throw new Error('网络请求失败，请检查 Base URL 是否可达、目标服务是否允许浏览器跨域调用');
+        throw new Error(
+          settings.viaServer
+            ? '本机模型网关请求失败，请确认 Lantern 本地服务仍在运行'
+            : '网络请求失败，请检查 Base URL 是否可达、目标服务是否允许浏览器跨域调用',
+        );
       }
       if (!r.ok) {
         const err = await friendlyError(r);
@@ -583,7 +652,7 @@ async function completeOnce(
   options: StreamOptions,
   tools?: ToolDef[],
 ): Promise<CompletionResult> {
-  const url = `${settings.baseURL.replace(/\/+$/, '')}/chat/completions`;
+  const url = chatCompletionsURL(settings);
   const body: Record<string, unknown> = {
     model: settings.model,
     messages,
@@ -601,16 +670,17 @@ async function completeOnce(
       try {
         r = await fetch(url, {
           method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            ...bearerHeaders(settings.apiKey),
-          },
+          headers: chatRequestHeaders(settings),
           body: JSON.stringify(body),
           signal,
         });
       } catch (e) {
         if (e instanceof DOMException && e.name === 'AbortError') throw e;
-        throw new Error('网络请求失败，请检查 Base URL 是否可达、目标服务是否允许浏览器跨域调用');
+        throw new Error(
+          settings.viaServer
+            ? '本机模型网关请求失败，请确认 Lantern 本地服务仍在运行'
+            : '网络请求失败，请检查 Base URL 是否可达、目标服务是否允许浏览器跨域调用',
+        );
       }
       if (!r.ok) {
         const err = await friendlyError(r);

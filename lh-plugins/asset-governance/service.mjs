@@ -17,6 +17,28 @@ import {
 } from '../../builtin/session/space-skills.mjs';
 import { resolveContentRoot, spaceLocalFile } from '../../builtin/session/space-layout.mjs';
 
+const AUTOMATION_PROJECT_STORE = '自动化项目.json';
+const GENERIC_VERSIONED_ASSET_TYPES = new Set([
+  'requirement_document',
+  'test_case',
+  'test_report',
+  'automation_project',
+  'automation_script',
+]);
+const SENSITIVE_PROJECT_NAMES = new Set([
+  '.git',
+  '.lantern',
+  '.auth',
+  '.venv',
+  'venv',
+  '__pycache__',
+  'node_modules',
+  'playwright-report',
+  'test-results',
+  'allure-results',
+  'reports',
+]);
+
 function fail(message, statusCode = 400, code = 'ASSET_VERSION_INVALID') {
   throw Object.assign(new Error(message), { statusCode, code });
 }
@@ -111,7 +133,20 @@ function normalizeFiles(files) {
   return normalized.sort((left, right) => left.path.localeCompare(right.path));
 }
 
-function collectTree(base, relative) {
+function isSensitiveProjectPath(relative) {
+  const parts = String(relative || '')
+    .replaceAll('\\', '/')
+    .split('/')
+    .filter(Boolean);
+  const name = parts.at(-1) || '';
+  if (parts.some((part) => SENSITIVE_PROJECT_NAMES.has(part))) return true;
+  if ((name === '.env' || name.startsWith('.env.')) && name !== '.env.example') {
+    return true;
+  }
+  return /\.(?:pem|key|p12|pfx)$/i.test(name);
+}
+
+function collectTree(base, relative, options = {}) {
   const root = path.resolve(base);
   const start = safeAssetId(relative, true);
   const source = start === '.' ? root : inside(root, start);
@@ -119,6 +154,9 @@ function collectTree(base, relative) {
   const stat = fs.lstatSync(source);
   if (stat.isSymbolicLink()) fail('资产路径不允许符号链接');
   if (stat.isFile()) {
+    if (options.filterSensitive && isSensitiveProjectPath(start)) {
+      fail('自动化资产不包含密钥、登录态或本地运行缓存', 400, 'ASSET_SENSITIVE_FILE');
+    }
     return {
       kind: 'file',
       assetId: start,
@@ -133,13 +171,59 @@ function collectTree(base, relative) {
       const abs = path.join(dir, entry.name);
       const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
       if (entry.isSymbolicLink()) fail('资产目录不允许符号链接');
+      if (options.filterSensitive && isSensitiveProjectPath(rel)) continue;
       if (entry.isDirectory()) walk(abs, rel);
       else if (entry.isFile()) files.push({ path: rel, data: fs.readFileSync(abs) });
       else fail(`资产包含不支持的文件类型：${rel}`);
     }
   };
   walk(source);
+  if (!files.length && options.filterSensitive) {
+    fail('自动化资产排除密钥和缓存后没有可版本化文件', 400, 'ASSET_EMPTY');
+  }
   return { kind: 'directory', assetId: start, files, metadata: {} };
+}
+
+function automationProject(sourceRoot, assetId) {
+  const id = clean(assetId, 300);
+  const base = resolveContentRoot(sourceRoot, '自动化项目').abs;
+  const storeFile = path.join(base, AUTOMATION_PROJECT_STORE);
+  const store = readJson(storeFile, {});
+  const projects = Array.isArray(store?.projects) ? store.projects : [];
+  const project = projects.find(
+    (item) =>
+      clean(item?.id, 200) === id ||
+      clean(item?.name, 200) === id ||
+      clean(path.basename(String(item?.dir || '')), 200) === id,
+  );
+  if (project) {
+    const dir = path.resolve(String(project.dir || ''));
+    if (!dir || !fs.existsSync(dir) || !fs.lstatSync(dir).isDirectory()) {
+      fail('自动化项目目录不存在', 404, 'ASSET_AUTOMATION_PROJECT_NOT_FOUND');
+    }
+    return {
+      base: dir,
+      assetId: clean(project.id, 200) || clean(project.name, 200) || id,
+      name: clean(project.name, 300) || clean(project.id, 200) || id,
+      metadata: {
+        projectId: clean(project.id, 200),
+        framework: clean(project.framework, 80),
+        fileName: clean(project.fileName, 200),
+        language: clean(project.language, 80),
+      },
+    };
+  }
+  const local = safeAssetId(id, false);
+  const target = inside(base, local);
+  if (!fs.existsSync(target)) {
+    fail('自动化项目不存在或尚未登记', 404, 'ASSET_AUTOMATION_PROJECT_NOT_FOUND');
+  }
+  return {
+    base: path.dirname(target),
+    assetId: path.posix.basename(local),
+    name: path.posix.basename(local),
+    metadata: { projectId: '', framework: '', fileName: '', language: '' },
+  };
 }
 
 function exportAsset(sourceRoot, input) {
@@ -201,6 +285,61 @@ function exportAsset(sourceRoot, input) {
       metadata: {
         revision: parsed.revision,
         systemCount: parsed.systems.length,
+      },
+    };
+  }
+  if (
+    assetType === 'requirement_document' ||
+    assetType === 'test_case' ||
+    assetType === 'test_report'
+  ) {
+    const directory =
+      assetType === 'requirement_document'
+        ? '需求文档库'
+        : assetType === 'test_case'
+          ? '用例管理'
+          : '报告管理';
+    const base = resolveContentRoot(sourceRoot, directory).abs;
+    const exported = collectTree(base, input.assetId, { filterSensitive: true });
+    return {
+      ...exported,
+      name: clean(input.name, 300) || path.posix.basename(exported.assetId),
+      metadata: {
+        ...exported.metadata,
+        contentRoot: directory,
+        sourceAssetId: exported.assetId,
+      },
+    };
+  }
+  if (assetType === 'automation_project' || assetType === 'automation_script') {
+    const project = automationProject(
+      sourceRoot,
+      assetType === 'automation_script' ? input.projectId || input.assetId : input.assetId,
+    );
+    if (assetType === 'automation_script' && !clean(input.scriptPath || input.relativePath, 500)) {
+      fail('自动化脚本版本必须提供 projectId 和 scriptPath');
+    }
+    const relative =
+      assetType === 'automation_project'
+        ? ''
+        : safeAssetId(input.scriptPath || input.relativePath, false);
+    const exported = collectTree(project.base, relative, { filterSensitive: true });
+    return {
+      kind: exported.kind,
+      assetId:
+        assetType === 'automation_project'
+          ? project.assetId
+          : `${project.assetId}/${exported.assetId}`,
+      name:
+        clean(input.name, 300) ||
+        (assetType === 'automation_project' ? project.name : path.posix.basename(exported.assetId)),
+      files: exported.files,
+      metadata: {
+        ...project.metadata,
+        scriptPath: assetType === 'automation_script' ? exported.assetId : '',
+        sourceAssetId: exported.assetId,
+        excludedSensitiveFiles: true,
+        runnableOnInstall: false,
       },
     };
   }
@@ -450,6 +589,14 @@ export function diffAssetVersions(currentId, baseId, options = {}) {
 
 function assetTargetBase(targetRoot, assetType) {
   if (assetType === 'template') return resolveContentRoot(targetRoot, '测试模板库').abs;
+  if (assetType === 'requirement_document') {
+    return resolveContentRoot(targetRoot, '需求文档库').abs;
+  }
+  if (assetType === 'test_case') return resolveContentRoot(targetRoot, '用例管理').abs;
+  if (assetType === 'test_report') return resolveContentRoot(targetRoot, '报告管理').abs;
+  if (assetType === 'automation_project' || assetType === 'automation_script') {
+    return resolveContentRoot(targetRoot, '自动化项目').abs;
+  }
   if (assetType === 'business_map') {
     return path.dirname(businessMapFilePath(targetRoot));
   }
@@ -588,6 +735,10 @@ function normalizedTargetAssetId(version, requested) {
     return id;
   }
   if (version.assetType === 'evidence_bundle') return version.id;
+  if (version.assetType === 'automation_project' || version.assetType === 'automation_script') {
+    const id = safeAssetId(requested || version.assetId);
+    return id.startsWith('版本资产/') ? id : `版本资产/${id}`;
+  }
   return safeAssetId(requested || version.assetId);
 }
 
@@ -689,6 +840,17 @@ function replaceDirectoryAtomically(target, files) {
 function applyVersionFiles(targetRoot, version, files, targetAssetId) {
   const assetType = version.assetType;
   if (assetType === 'template') {
+    const base = assetTargetBase(targetRoot, assetType);
+    const target = inside(base, targetAssetId);
+    if (version.kind === 'file') {
+      fs.mkdirSync(path.dirname(target), { recursive: true });
+      writeAtomic(target, files[0].data);
+    } else {
+      replaceDirectoryAtomically(target, files);
+    }
+    return;
+  }
+  if (GENERIC_VERSIONED_ASSET_TYPES.has(assetType)) {
     const base = assetTargetBase(targetRoot, assetType);
     const target = inside(base, targetAssetId);
     if (version.kind === 'file') {
@@ -816,6 +978,328 @@ export function listAssetInstallations(targetRoot, options = {}) {
     installations: readInstallations(path.resolve(targetRoot))
       .installations.slice(-limit)
       .reverse(),
+    secretsReturned: false,
+  };
+}
+
+function syncPolicyStoreFile(targetRoot) {
+  return spaceLocalFile(targetRoot, 'asset-versions', 'sync-policies.json');
+}
+
+function readSyncPolicies(targetRoot) {
+  const value = readJson(syncPolicyStoreFile(targetRoot), null);
+  return {
+    version: 1,
+    policies: Array.isArray(value?.policies) ? value.policies : [],
+  };
+}
+
+function saveSyncPolicies(targetRoot, store) {
+  writeAtomic(syncPolicyStoreFile(targetRoot), jsonBuffer(store));
+}
+
+function targetCurrentHash(targetRoot, version, targetAssetId) {
+  return version.assetType === 'business_map'
+    ? readCurrentTreeHash(targetRoot, version.assetType, targetAssetId, version)
+    : fileHashTree(currentFiles(targetRoot, version.assetType, targetAssetId, version));
+}
+
+function latestPolicyVersion(repository, policy) {
+  const candidates = readRegistry(repository)
+    .versions.filter((item) => {
+      if (policy.versionId) return item.id === policy.versionId;
+      if (item.assetType !== policy.assetType) return false;
+      if (policy.sourceSpaceId && item.sourceSpace?.id !== policy.sourceSpaceId) return false;
+      return item.name === policy.assetName || item.assetId === policy.assetId;
+    })
+    .sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+  if (!candidates.length) fail('没有找到策略匹配的资产版本', 404, 'ASSET_VERSION_NOT_FOUND');
+  return candidates[0];
+}
+
+export function inspectAssetDrift(input = {}, options = {}) {
+  const repository = getAssetVersionRepository(options);
+  const targetRoot = path.resolve(input.targetRoot || '');
+  const installationStore = readInstallations(targetRoot);
+  const installation = installationStore.installations
+    .filter(
+      (item) =>
+        (!input.assetType || item.assetType === input.assetType) &&
+        (!input.targetAssetId || item.targetAssetId === input.targetAssetId),
+    )
+    .at(-1);
+  if (!installation) {
+    return {
+      drifted: false,
+      tracked: false,
+      installation: null,
+      currentHash: '',
+      installedHash: '',
+      secretsReturned: false,
+    };
+  }
+  const version = findVersion(repository, installation.versionId);
+  const currentHash = targetCurrentHash(targetRoot, version, installation.targetAssetId);
+  return {
+    drifted: currentHash !== installation.contentHash,
+    tracked: true,
+    installation,
+    currentHash,
+    installedHash: installation.contentHash,
+    versionId: installation.versionId,
+    secretsReturned: false,
+  };
+}
+
+function applyPolicySync(policy, input, options) {
+  const repository = getAssetVersionRepository(options);
+  const targetRoot = path.resolve(input.targetRoot || '');
+  const version = latestPolicyVersion(repository, policy);
+  const targetAssetId = normalizedTargetAssetId(version, policy.targetAssetId);
+  const installation = readInstallations(targetRoot)
+    .installations.filter(
+      (item) => item.assetType === policy.assetType && item.targetAssetId === targetAssetId,
+    )
+    .at(-1);
+  const currentHash = targetCurrentHash(targetRoot, version, targetAssetId);
+  const installedHash = installation?.contentHash || '';
+  const drifted = Boolean(installation) && currentHash !== installedHash;
+  const upToDate = currentHash === version.contentHash;
+  if (upToDate) {
+    return {
+      status: 'up_to_date',
+      versionId: version.id,
+      currentHash,
+      installedHash,
+      drifted,
+      secretsReturned: false,
+    };
+  }
+  const previewResult = previewAssetInstall(
+    {
+      versionId: version.id,
+      targetRoot,
+      targetSpace: {
+        id: clean(input.targetSpace?.id, 120),
+        name: clean(input.targetSpace?.name, 200),
+      },
+      targetAssetId,
+      operation: 'install',
+    },
+    { repositoryRoot: repository },
+  );
+  const emptyHash = version.assetType === 'business_map' ? sha256('') : fileHashTree([]);
+  if ((!installation && currentHash !== emptyHash) || drifted) {
+    return {
+      status: 'conflict',
+      reason: installation ? 'target_drifted' : 'untracked_local_content',
+      versionId: version.id,
+      preview: previewResult.preview,
+      currentHash,
+      installedHash,
+      drifted: true,
+      secretsReturned: false,
+    };
+  }
+  if (!policy.autoApply || input.dryRun === true) {
+    return {
+      status: 'preview_ready',
+      versionId: version.id,
+      preview: previewResult.preview,
+      currentHash,
+      installedHash,
+      drifted: false,
+      secretsReturned: false,
+    };
+  }
+  const applied = applyAssetInstall(
+    {
+      targetRoot,
+      previewId: previewResult.preview.id,
+      expectedRevision: previewResult.preview.revision,
+      confirm: true,
+      idempotencyKey: `asset-policy:${policy.id}:${version.id}:${previewResult.preview.revision}`,
+    },
+    { repositoryRoot: repository },
+  );
+  return {
+    status: 'updated',
+    versionId: version.id,
+    preview: previewResult.preview,
+    installation: applied.installation,
+    currentHash,
+    installedHash,
+    drifted: false,
+    secretsReturned: false,
+  };
+}
+
+export function listAssetSyncPolicies(targetRoot) {
+  return {
+    policies: readSyncPolicies(path.resolve(targetRoot)).policies,
+    secretsReturned: false,
+  };
+}
+
+export function saveAssetSyncPolicy(input = {}, options = {}) {
+  const targetRoot = path.resolve(input.targetRoot || '');
+  if (!targetRoot || !fs.existsSync(targetRoot)) fail('目标空间目录不存在');
+  const assetType = clean(input.assetType, 40);
+  if (!ASSET_TYPES.includes(assetType)) fail(`assetType 不支持：${assetType}`);
+  const assetId = safeAssetId(input.assetId || input.assetName);
+  const store = readSyncPolicies(targetRoot);
+  const idempotencyKey = clean(input.idempotencyKey, 120);
+  if (idempotencyKey) {
+    const duplicate = store.policies.find((item) => item.idempotencyKey === idempotencyKey);
+    if (duplicate) return { policy: duplicate, duplicate: true, secretsReturned: false };
+  }
+  const intervalMinutes = Math.max(
+    5,
+    Math.min(43_200, Math.trunc(Number(input.intervalMinutes) || 60)),
+  );
+  const policy = {
+    id: `asp_${Date.now().toString(36)}_${crypto.randomBytes(5).toString('hex')}`,
+    assetType,
+    assetId,
+    assetName: clean(input.assetName || input.name, 300) || path.posix.basename(assetId),
+    targetAssetId: '',
+    sourceSpaceId: clean(input.sourceSpaceId, 120),
+    versionId: clean(input.versionId, 120),
+    autoApply: input.autoApply === true,
+    intervalMinutes,
+    idempotencyKey,
+    enabled: input.enabled !== false,
+    createdAt: now(),
+    lastRunAt: '',
+    nextRunAt: now(),
+    lastStatus: '',
+  };
+  const version = latestPolicyVersion(getAssetVersionRepository(options), policy);
+  policy.targetAssetId = normalizedTargetAssetId(
+    version,
+    clean(input.targetAssetId, 500) || assetId,
+  );
+  store.policies.push(policy);
+  saveSyncPolicies(targetRoot, store);
+  return { policy, duplicate: false, secretsReturned: false };
+}
+
+export function runAssetSyncPolicy(input = {}, options = {}) {
+  const targetRoot = path.resolve(input.targetRoot || '');
+  const store = readSyncPolicies(targetRoot);
+  const policy = store.policies.find((item) => item.id === clean(input.policyId, 120));
+  if (!policy) fail('同步策略不存在', 404, 'ASSET_SYNC_POLICY_NOT_FOUND');
+  const result = applyPolicySync(policy, input, options);
+  policy.lastRunAt = now();
+  policy.lastStatus = result.status;
+  policy.nextRunAt = new Date(Date.now() + policy.intervalMinutes * 60 * 1000).toISOString();
+  saveSyncPolicies(targetRoot, store);
+  return { policy, result, secretsReturned: false };
+}
+
+export function runDueAssetSyncPolicies(input = {}, options = {}) {
+  const targetRoot = path.resolve(input.targetRoot || '');
+  const store = readSyncPolicies(targetRoot);
+  const nowMs = input.now ? Date.parse(input.now) : Date.now();
+  const results = [];
+  for (const policy of store.policies) {
+    if (!policy.enabled) continue;
+    if (input.force !== true && Date.parse(policy.nextRunAt || 0) > nowMs) continue;
+    const result = applyPolicySync(policy, input, options);
+    policy.lastRunAt = new Date(nowMs).toISOString();
+    policy.lastStatus = result.status;
+    policy.nextRunAt = new Date(nowMs + policy.intervalMinutes * 60 * 1000).toISOString();
+    results.push({ policyId: policy.id, ...result });
+  }
+  saveSyncPolicies(targetRoot, store);
+  return { results, secretsReturned: false };
+}
+
+function retentionPlan(input = {}, options = {}) {
+  const repository = getAssetVersionRepository(options);
+  const registry = readRegistry(repository);
+  const keepLatest = Math.max(1, Math.min(500, Math.trunc(Number(input.keepLatest) || 10)));
+  const keepDays = Math.max(0, Math.min(3650, Number(input.keepDays) || 0));
+  const cutoff = Date.now() - keepDays * 24 * 60 * 60 * 1000;
+  const pinned = new Set(
+    (Array.isArray(input.pinnedVersionIds) ? input.pinnedVersionIds : []).map((item) =>
+      clean(item, 120),
+    ),
+  );
+  const installed = new Set();
+  for (const targetRoot of Array.isArray(input.targetRoots) ? input.targetRoots : []) {
+    for (const item of readInstallations(path.resolve(targetRoot)).installations) {
+      if (item.versionId) installed.add(item.versionId);
+      if (item.backupVersionId) installed.add(item.backupVersionId);
+    }
+  }
+  const groups = new Map();
+  for (const version of registry.versions) {
+    const key = `${version.assetType}:${version.assetId}:${version.sourceSpace?.id || ''}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(version);
+  }
+  const remove = [];
+  const kept = [];
+  for (const versions of groups.values()) {
+    versions.sort((left, right) => String(right.createdAt).localeCompare(String(left.createdAt)));
+    versions.forEach((version, index) => {
+      const recentEnough = keepDays > 0 && Date.parse(version.createdAt || 0) >= cutoff;
+      const reason = pinned.has(version.id)
+        ? 'pinned'
+        : installed.has(version.id)
+          ? 'installed_or_backup'
+          : index < keepLatest
+            ? 'keep_latest'
+            : recentEnough
+              ? 'keep_days'
+              : '';
+      if (reason) kept.push({ id: version.id, reason });
+      else remove.push(version);
+    });
+  }
+  return {
+    repository,
+    registry,
+    remove: remove.map((item) => ({
+      id: item.id,
+      assetType: item.assetType,
+      assetId: item.assetId,
+      version: item.version,
+      createdAt: item.createdAt,
+      byteSize: item.byteSize || 0,
+    })),
+    kept,
+    reclaimedBytes: remove.reduce((total, item) => total + (item.byteSize || 0), 0),
+  };
+}
+
+export function previewAssetRetention(input = {}, options = {}) {
+  const plan = retentionPlan(input, options);
+  return {
+    candidates: plan.remove,
+    kept: plan.kept,
+    reclaimedBytes: plan.reclaimedBytes,
+    confirmRequired: true,
+    secretsReturned: false,
+  };
+}
+
+export function pruneAssetVersions(input = {}, options = {}) {
+  if (input.confirm !== true) {
+    fail('版本清理必须显式确认 confirm=true', 409, 'ASSET_RETENTION_CONFIRMATION_REQUIRED');
+  }
+  const plan = retentionPlan(input, options);
+  const removeIds = new Set(plan.remove.map((item) => item.id));
+  for (const id of removeIds) {
+    const versionDir = path.join(plan.repository, 'versions', id);
+    if (fs.existsSync(versionDir)) fs.rmSync(versionDir, { recursive: true, force: true });
+  }
+  plan.registry.versions = plan.registry.versions.filter((item) => !removeIds.has(item.id));
+  saveRegistry(plan.repository, plan.registry);
+  return {
+    removed: plan.remove,
+    reclaimedBytes: plan.reclaimedBytes,
     secretsReturned: false,
   };
 }

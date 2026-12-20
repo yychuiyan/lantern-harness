@@ -86,11 +86,12 @@ function miniSkeleton(overrides: Record<string, unknown> = {}) {
 }
 
 describe('脚手架技术栈注册表', () => {
-  it('首期只有 Playwright 可用，其余标为 planned', () => {
+  it('Playwright、pytest 和 Selenium 均可从零生成', () => {
     const stacks = listStacks();
     const ready = stacks.filter((stack) => stack.status === 'ready').map((stack) => stack.id);
-    assert.deepEqual(ready, ['playwright']);
-    assert.equal(findStack('pytest')?.status, 'planned');
+    assert.deepEqual(ready, ['playwright', 'pytest', 'selenium']);
+    assert.equal(findStack('pytest')?.status, 'ready');
+    assert.equal(findStack('selenium')?.status, 'ready');
     assert.equal(findStack('nope'), null);
   });
 
@@ -126,9 +127,65 @@ describe('脚手架输入校验', () => {
     assert.throws(() => normalizeBaseURL('a.example.com'), /http/);
   });
 
-  it('未落地的技术栈直接报错，不产出半套文件', () => {
-    assert.throws(() => renderScaffold({ stack: 'pytest', name: 'demo' }), /规划中/);
+  it('未知技术栈直接报错，不产出半套文件', () => {
     assert.throws(() => renderScaffold({ stack: 'nope', name: 'demo' }), /不支持的技术栈/);
+  });
+});
+
+describe('Python 与 Java 脚手架', () => {
+  it('pytest 生成环境变量、API 客户端、冒烟用例和可选 UI / CI 文件', () => {
+    const { files } = renderScaffold({
+      stack: 'pytest',
+      name: 'orders-api',
+      baseURL: 'https://api.example.test',
+      options: ['ui', 'ci'],
+    });
+    const paths = files.map((file) => file.path);
+    for (const required of [
+      'requirements.txt',
+      'conftest.py',
+      'utils/api_client.py',
+      'tests/test_api_smoke.py',
+      'tests/test_ui_smoke.py',
+      '.github/workflows/pytest.yml',
+    ]) {
+      assert.ok(paths.includes(required), `缺少 ${required}`);
+    }
+    assert.match(
+      files.find((file) => file.path === '.env.example')?.content || '',
+      /https:\/\/api\.example\.test/,
+    );
+    assert.match(
+      files.find((file) => file.path === 'requirements.txt')?.content || '',
+      /playwright/,
+    );
+  });
+
+  it('Selenium 生成 Maven、页面对象、浏览器夹具、显式等待和可选 CI 文件', () => {
+    const { files } = renderScaffold({
+      stack: 'selenium',
+      name: 'OrdersUi',
+      baseURL: 'https://ui.example.test',
+      options: ['headless', 'ci'],
+    });
+    const paths = files.map((file) => file.path);
+    for (const required of [
+      'pom.xml',
+      'src/test/java/com/lantern/pages/BasePage.java',
+      'src/test/java/com/lantern/pages/HomePage.java',
+      'src/test/java/com/lantern/fixtures/BrowserFixture.java',
+      'src/test/java/com/lantern/tests/HomeSmokeTest.java',
+      '.github/workflows/selenium.yml',
+    ]) {
+      assert.ok(paths.includes(required), `缺少 ${required}`);
+    }
+    const config = files.find((file) => file.path.endsWith('config.properties'))?.content || '';
+    assert.match(config, /https:\/\/ui\.example\.test/);
+    assert.match(config, /headless=true/);
+    assert.match(
+      files.find((file) => file.path.endsWith('BasePage.java'))?.content || '',
+      /WebDriverWait/,
+    );
   });
 });
 

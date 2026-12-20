@@ -1,4 +1,5 @@
 import { apiRunnerContractSummary } from '../builtin/api-runner/contracts.mjs';
+import { importOpenApiScenario } from '../builtin/api-runner/openapi.mjs';
 import { getDataRoot } from '../builtin/session/space-context.mjs';
 import { isPluginOnInSpace } from './plugin-prompts.mjs';
 import {
@@ -111,6 +112,17 @@ export function lhApiTestingPlugin() {
             return sendJson(res, 200, {
               ok: true,
               scenario: previewApiRun(await readJsonBody(req)),
+            });
+          }
+          if (method === 'POST' && tail === '/openapi/import') {
+            const body = await readJsonBody(req);
+            return sendJson(res, 200, {
+              ok: true,
+              format: 'openapi',
+              ...importOpenApiScenario(body.document ?? body.text ?? body, {
+                baseURL: body.baseURL || '',
+                name: body.name || '',
+              }),
             });
           }
           if (method === 'POST' && tail === '/runs') {

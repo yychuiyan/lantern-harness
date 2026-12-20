@@ -5,7 +5,7 @@ import { t } from '../../lib/i18n';
 import { completeChat } from '../../lib/llm';
 import { readMountableSkill } from '../../lib/space-skills';
 import { CHAT_SYSTEM_PROMPT_FILE } from '../../lib/prompts-meta';
-import { hydrateAppConfig, loadSettings } from '../../lib/settings';
+import { hydrateAppConfig, isModelConfigured, loadSettings } from '../../lib/settings';
 import { rememberActiveSpaceId } from '../../lib/space-scope';
 import { SPACE_PROMPT_GEN_SYSTEM, unwrapGeneratedPrompt } from '../../lib/space-system-prompt';
 import {
@@ -266,7 +266,7 @@ export default function SpaceManagerDialog({ open, onClose, onListChanged }: Pro
         !settings ||
         !settings.model?.trim() ||
         !settings.baseURL?.trim() ||
-        (settings.providerType !== 'ollama' && !settings.apiKey?.trim())
+        !isModelConfigured(settings)
       ) {
         setError(t('space.ruleNeedModel'));
         return;
