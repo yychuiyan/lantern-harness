@@ -1075,4 +1075,42 @@ test('等待停止信号', async () => {
       fs.rmSync(matrixProjectDir, { recursive: true, force: true });
     }
   });
+
+  it('报告跨平台适配器真实状态，不把未实现的原生和小程序标为可用', async () => {
+    const platforms = await request<{
+      summary: {
+        availableFamilies: number;
+        unavailableFamilies: number;
+        executionWriteEnabled: boolean;
+      };
+      families: Array<{ id: string; available: boolean }>;
+      adapters: Array<{ id: string; available: boolean; realDevice: boolean }>;
+    }>('/platforms');
+    assert.equal(platforms.status, 200, JSON.stringify(platforms.data));
+    assert.equal(platforms.data.summary.availableFamilies, 2);
+    assert.equal(platforms.data.summary.unavailableFamilies, 2);
+    assert.equal(platforms.data.summary.executionWriteEnabled, false);
+    assert.equal(
+      platforms.data.families.find((item) => item.id === 'native-app')?.available,
+      false,
+    );
+    const native = await request<{
+      families: Array<{ id: string }>;
+      adapters: Array<{ id: string; available: boolean; unavailableReason: string }>;
+    }>('/platforms?family=native-app');
+    assert.equal(native.status, 200);
+    assert.deepEqual(
+      native.data.families.map((item) => item.id),
+      ['native-app'],
+    );
+    assert.equal(native.data.adapters[0].id, 'appium-native');
+    assert.equal(native.data.adapters[0].available, false);
+    assert.equal(native.data.adapters[0].unavailableReason, 'ADAPTER_NOT_IMPLEMENTED');
+    const adapter = await request<{ adapter: { id: string; available: boolean } }>(
+      '/platforms?adapterId=playwright-mobile-emulation',
+    );
+    assert.equal(adapter.status, 200);
+    assert.equal(adapter.data.adapter.available, true);
+    assert.equal(adapter.data.adapter.id, 'playwright-mobile-emulation');
+  });
 });

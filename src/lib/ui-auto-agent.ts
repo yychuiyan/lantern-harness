@@ -693,6 +693,61 @@ export interface UiMatrixComparison {
   }>;
 }
 
+export type UiPlatformFamily = 'browser' | 'mobile-web' | 'native-app' | 'mini-program';
+
+export interface UiPlatformAdapter {
+  contractVersion: number;
+  id: string;
+  label: string;
+  family: UiPlatformFamily;
+  status: 'available' | 'planned' | 'unavailable';
+  available: boolean;
+  implementation: string;
+  realDevice: boolean;
+  emulation: boolean;
+  runtime: {
+    kind: 'node-package' | 'external-command' | 'hosted-service';
+    name: string;
+    package: string;
+    command: string;
+    protocol: string;
+  };
+  dependencies: Array<{
+    name: string;
+    kind: 'package' | 'driver' | 'sdk' | 'device' | 'service' | 'credential';
+    required: boolean;
+    purpose: string;
+    installed: boolean;
+  }>;
+  capabilities: string[];
+  evidenceKinds: string[];
+  scriptTargets: string[];
+  unavailableReason: string;
+  limitations: string[];
+}
+
+export interface UiPlatformCapabilityMatrix {
+  contractVersion: number;
+  families: Array<{
+    id: UiPlatformFamily;
+    label: string;
+    available: boolean;
+    adapterIds: string[];
+    availableAdapterIds: string[];
+    plannedAdapterIds: string[];
+    limitations: string[];
+  }>;
+  adapters: UiPlatformAdapter[];
+  summary: {
+    totalFamilies: number;
+    availableFamilies: number;
+    unavailableFamilies: number;
+    availableAdapters: number;
+    plannedAdapters: number;
+    executionWriteEnabled: false;
+  };
+}
+
 export interface UiGenSession {
   id: string;
   projectId: string;
@@ -1515,6 +1570,21 @@ export async function listMatrixProfiles(): Promise<{
   }>;
 }> {
   return request('/matrix/profiles');
+}
+
+export async function getPlatformCapabilities(
+  family?: UiPlatformFamily,
+): Promise<UiPlatformCapabilityMatrix> {
+  const query = new URLSearchParams();
+  if (family) query.set('family', family);
+  return request(`/platforms${query.size ? `?${query.toString()}` : ''}`);
+}
+
+export async function getPlatformAdapter(
+  adapterId: string,
+): Promise<{ adapter: UiPlatformAdapter }> {
+  const query = new URLSearchParams({ adapterId });
+  return request(`/platforms?${query.toString()}`);
 }
 
 export async function startMatrixRun(params: {

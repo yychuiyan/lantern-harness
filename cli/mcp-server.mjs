@@ -5443,6 +5443,31 @@ export function createLanternMcpServer({ apiBase, version = '1.0.0' }) {
   );
 
   server.registerTool(
+    'lantern_uiauto_platforms',
+    {
+      title: '查询跨平台 UI 自动化适配能力',
+      description:
+        '返回 browser / mobile-web / native-app / mini-program 的版本化适配器 Manifest、真实 available 状态、依赖、能力和限制；当前只读，不执行平台动作，未实现适配器保持 planned 与 available=false。',
+      inputSchema: {
+        family: z.enum(['browser', 'mobile-web', 'native-app', 'mini-program']).optional(),
+        adapterId: z.string().max(80).optional(),
+      },
+      annotations: { readOnlyHint: true },
+    },
+    protectedTool(async ({ family, adapterId }) => {
+      const query = new URLSearchParams();
+      if (family) query.set('family', family);
+      if (adapterId) query.set('adapterId', adapterId);
+      return toolResult(
+        await apiRequest(
+          apiBase,
+          `${UI_AUTO_API}/platforms${query.size ? `?${query.toString()}` : ''}`,
+        ),
+      );
+    }),
+  );
+
+  server.registerTool(
     'lantern_uiauto_matrix_profiles',
     {
       title: '查看浏览器与响应式设备矩阵预设',

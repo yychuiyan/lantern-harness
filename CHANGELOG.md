@@ -1,5 +1,27 @@
 # 版本日志
 
+## [0.2.41] - 2026-12-20
+
+为跨平台 UI 自动化冻结版本化适配器 Manifest 与真实能力矩阵，明确区分浏览器、移动 Web 模拟、原生 App 和小程序，避免未实现平台被误报为可用或被包装成浏览器能力。
+
+### 新增
+
+- **四类平台能力矩阵**：内置 `browser / mobile-web / native-app / mini-program` 平台族，统一报告实现器、状态、真假机 / 模拟、运行时、依赖、能力、证据类型、脚本目标和限制。
+- **真实适配器状态**：Playwright 桌面浏览器与移动 Web 模拟为唯一 `available=true` 适配器；移动 Web 明确 `realDevice=false / emulation=true`。Appium 原生 App 与微信小程序开发者工具保持 `planned / available=false` 和 `ADAPTER_NOT_IMPLEMENTED`。
+- **Manifest 强校验**：拒绝未知平台族、未知能力 / 证据、缺失运行时或不可用原因，以及 `planned` 却伪造 `available=true` 的声明；外部依赖区分 package、driver、SDK、device、service 与 credential。
+- **只读 HTTP / MCP 查询**：新增 `GET /__tb_uiauto/platforms` 与 `lantern_uiauto_platforms`，支持按 family 或 adapterId 查询；明确 `executionWriteEnabled=false`，本版本不提供原生或小程序执行写入口。
+- **跨平台适配层设计文档**：冻结统一 Run / Job 映射、移动 Web 边界、Appium 原生方案、微信开发者工具小程序方案、凭据与设备清理、安全要求以及单平台纵向切片验收门槛。
+
+### 优化
+
+- **能力发现诚实化**：能力清单报告 `platformAdapters=true` 和版本化 `contracts.platform`；客户端可机器读取当前平台是否真正可执行及缺少什么依赖。
+- **证据语义分离**：明确 DOM snapshot、accessibility tree、native UI hierarchy 与 mini-program component tree 是不同证据，不能互相改名或默认为等价覆盖。
+
+### 边界
+
+- 本阶段只有 Manifest、能力查询与设计契约，不包含 Appium Server / 驱动、真实设备、设备云、微信开发者工具或小程序的会话、动作、截图、脚本生成执行器。
+- 安装某个外部包不改变适配器状态；后续必须先完成依赖探测、会话、层级快照、唯一语义动作、截图、停止和清理的单平台纵向闭环。
+
 ## [0.2.40] - 2026-12-20
 
 为 Canvas、图表、地图和上传预览增加只读视觉对象证据，让缺少强 DOM 语义的视觉区域能够被采集、检查空白与内容状态并比较两次捕获，同时保持不生成坐标点击的边界。

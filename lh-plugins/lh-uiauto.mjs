@@ -165,6 +165,10 @@ import {
   stopMatrixRun,
 } from './uiauto-explorer/matrix.mjs';
 import {
+  getPlatformAdapter,
+  getPlatformCapabilityMatrix,
+} from './uiauto-explorer/platform-adapters.mjs';
+import {
   deleteObservations,
   diffObservations,
   listObservations,
@@ -5261,6 +5265,20 @@ export function lhUiautoPlugin() {
             }
           };
 
+          const sendPlatform = async (res, action) => {
+            try {
+              return sendJson(res, 200, { ok: true, ...(await action()) });
+            } catch (error) {
+              const status = Number(error?.statusCode) || 400;
+              const payload = {
+                ok: false,
+                error: error instanceof Error ? error.message : String(error),
+              };
+              if (error?.code) payload.code = String(error.code);
+              return sendJson(res, status, payload);
+            }
+          };
+
           const scanAccessibility = async (body = {}) => {
             const sessionId = text(body.sessionId, 64);
             if (!sessionId) {
@@ -6078,6 +6096,18 @@ export function lhUiautoPlugin() {
           if (method === 'POST' && tail === '/accessibility/prune') {
             const body = JSON.parse((await readBodyLimited(req)) || '{}');
             return sendAccessibility(res, async () => pruneAccessibilityAudits(agentBaseDir, body));
+          }
+
+          if (method === 'GET' && tail === '/platforms') {
+            return sendPlatform(res, async () => {
+              const adapterId = text(parsed.searchParams.get('adapterId'), 80);
+              if (adapterId) {
+                return { adapter: getPlatformAdapter(adapterId) };
+              }
+              return getPlatformCapabilityMatrix({
+                family: text(parsed.searchParams.get('family'), 40),
+              });
+            });
           }
 
           if (method === 'GET' && tail === '/matrix/profiles') {

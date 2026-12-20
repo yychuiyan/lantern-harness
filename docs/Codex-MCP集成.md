@@ -166,6 +166,7 @@
 | `lantern_uiauto_matrix_stop`                                                 | 停止当前矩阵目标并保留已完成证据            | 是          |
 | `lantern_uiauto_matrix_compare`                                              | 比较两轮矩阵的目标配置和测试结果变化        | 否          |
 | `lantern_uiauto_matrix_prune`                                                | 确认清理过期且非活动的矩阵运行              | 是          |
+| `lantern_uiauto_platforms`                                                   | 查询四类平台适配器的真实能力与依赖边界      | 否          |
 | `lantern_uiauto_agent_observations` / `observation` / `observation_diff`     | 按 ID、运行、步骤读取或比较落盘页面观测     | 否          |
 | `lantern_uiauto_agent_observation_delete`                                    | 删除明确点名的历史观测                      | 是          |
 | `lantern_uiauto_agent_probe` / `save` / `emit` / `verify` / `write`          | 绑定定位器、预览、试跑并写入项目            | 写为是      |
@@ -173,7 +174,7 @@
 
 ## 能力发现与异步 Job
 
-`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计和浏览器 / 设备矩阵；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / visualAnchors / visualObjects / accessibilityAudit / browserMatrix=true`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
+`lantern_capabilities` 返回服务版本、stdio 传输、兼容策略、10 个能力域（其中数据 Oracle 为 beta）、当前功能开关以及自动化 / 观测 / 截图 / 视觉差异 / 视觉锚点 / 视觉对象 / 无障碍 / 浏览器矩阵 / 跨平台适配 / Job / 队列 / 证据 / Oracle / 运行追踪契约版本。当前启用基础数据 Oracle、受控夹具、Agent 网络模拟、高风险审批、写审计、Run Manifest、离线 Bundle v2、用量追踪、失败诊断、步骤关联、Run Diff、趋势、分页资源、受控重放、持久任务队列、批次分片、失败子集重跑、批次汇总、比较、分页、手动 / API/CI / 定时触发、定位器受控自愈、Flaky 指标、用例隔离与复核重跑、频繁自愈治理建议、重新探索、脚本修复候选、受控视觉差异、视觉锚点、视觉对象证据、WCAG / 键盘无障碍审计、浏览器 / 设备矩阵和跨平台适配器能力发现；`modes.managedJobKinds` 为 `automation_batch / agent_run / queue_batch / queue_task`，`features.durableTaskQueue=true`，`features.locatorSelfHealing / flakyMetrics / caseIsolation / reviewReruns / repairCandidates / reexploration / selfHealGovernance / visualDiff / visualAnchors / visualObjects / accessibilityAudit / browserMatrix / platformAdapters=true`。客户端应先读取真实能力状态，不要把未知工具或未启用的能力当成可用。
 
 统一 Job 契约定义 `queued / running / paused / waiting_user / succeeded / failed / blocked / cancelled` 八种状态及合法转换。`lantern_job_submit` 接受四类任务，并强制要求稳定 `idempotencyKey`；相同键重复提交会返回原任务，不会重复启动：
 
@@ -285,6 +286,19 @@ HTTP 对应 `/agent/visual/capture`、`/agent/visual/compare`、`/visual/baselin
 `matrix_runs` 与 `matrix_get` 返回目标级 `passed / failed / blocked / timed_out / stopped` 和测试级结果；`analysis` 将至少一个目标通过、至少一个目标失败的用例列为 `targetSpecificFailures`，把全部已执行目标均失败的用例列为 `consistentFailures`。`matrix_compare` 比较两轮矩阵的 target fingerprint 与测试结果，区分目标新增、移除、配置变化、状态变化，以及用例回归、新失败、恢复、移除失败和持续失败。`matrix_stop` 终止当前目标并保留已完成结果；`matrix_prune` 必须显式传 `confirm=true` 和保留天数，只删除非活动、已过期且结构有效的运行目录。
 
 运行记录和产物位于 `.lantern/local/uiauto/matrices/runs/<runId>/`，每个目标报告与日志位于其 `targets/<targetId>/` 下。HTTP 对应 `/matrix/profiles`、`/matrix/runs`、`/matrix/runs/:id`、`/matrix/runs/:id/stop`、`/matrix/compare?baseline=...&candidate=...` 与 `/matrix/prune`。能力清单报告 `features.browserMatrix=true` 和版本化 `contracts.matrix`。
+
+## 跨平台适配能力边界
+
+`lantern_uiauto_platforms` 返回 `browser / mobile-web / native-app / mini-program` 四类平台族的版本化适配器 Manifest。每个 Manifest 包含实现器、`status`、`available`、真假机 / 模拟标志、运行时、依赖、能力、证据类型、脚本目标、不可用原因和限制。契约只接受已知平台族、能力与证据名，并拒绝 `status=planned` 却声明 `available=true`。
+
+当前真实状态：
+
+- `playwright-browser=available`，产生 DOM / 无障碍树 / 截图 / network / console / trace 等 Web 证据。
+- `playwright-mobile-emulation=available`，但 `realDevice=false / emulation=true`，只覆盖视口、UA、触控和缩放模拟。
+- `appium-native=planned / available=false`，依赖 Appium Server、UiAutomator2、XCUITest 与模拟器 / 真机，目前没有 Lantern 执行器。
+- `wechat-miniprogram-automator=planned / available=false`，依赖微信开发者工具、automator 与小程序项目 / 账号，目前没有 Lantern 执行器。
+
+查询响应明确 `executionWriteEnabled=false`。本阶段不提供原生 App 或小程序会话、动作或脚本生成，也不把移动模拟当成真机证据。HTTP 对应 `GET /__tb_uiauto/platforms`，可按 `family` 或 `adapterId` 过滤；完整设计、证据映射、安全要求与后续单平台纵向切片门槛见《跨平台自动化适配层设计》。能力清单报告 `features.platformAdapters=true` 和 `contracts.platform`。
 
 ## 触发策略、CI 与定时入口
 
@@ -483,6 +497,7 @@ UI 自动化闭环分为项目、原子评估、探索写盘、流程编排和�
 13. 需要浏览器或响应式覆盖时，先用 `matrix_profiles` 选择预设或构造明确 targets，再以 `matrix_run` 对项目内测试文件启动矩阵。分别报告 `passed / failed / blocked / timed_out / stopped`，把 `BROWSER_NOT_INSTALLED` 作为未覆盖原因而不是测试失败或通过；不得声称未安装浏览器已被覆盖，也不得静默下载浏览器。用 `matrix_get` 查看浏览器 / 设备专属失败与日志，需要跨轮判断时调用 `matrix_compare`；停止长任务使用 `matrix_stop`，清理旧记录只使用显式确认的 `matrix_prune`，不要把单个目标通过当成整个矩阵通过。
 14. 只有既有语义定位需要一个可见、主文档、强语义元素的外观补充时，才先对当前 `ref` 调用 `visual_anchor_capture`。解析必须调用 `visual_anchor_resolve` 并检查同视口、搜索范围、视觉分数、领先边际、语义兼容和 `nameChanged`；`matched=false` 时不得用坐标兜底。只有返回的安全 `recommended` 语义定位器才能交给后续探测、计划或脚本流程；禁止把锚点区域、bbox 或截图坐标转换为点击动作。需要看图时显式调用 `visual_image(kind=anchor)`，清理只使用确认后的 `visual_anchor_prune`。
 15. 需要对 Canvas、图表、地图或上传预览留证时，对当前视觉节点或其容器调用 `visual_object_capture`，显式提供能确定的 `kindHint`，否则报告真实 `kindSource` 与 `generic`。可用 `analysis.blank`、边缘密度和内容覆盖描述证据状态，但不能仅凭非空白判业务正确；用 `visual_object_compare` 区分 exact、外观变化和类型不可比。对象证据没有语义定位器，不得把 region / bbox 转成点击；看图只使用 `visual_image(kind=object)`，清理只使用确认后的 `visual_object_prune`。
+16. 规划移动或原生自动化前先调用 `lantern_uiauto_platforms`。只有 `available=true` 且目标和所需能力匹配的适配器才可进入执行规划；移动 Web 模拟必须报告 `realDevice=false`，不能称作真机覆盖。Appium 与小程序当前为 `planned / available=false`，应展示所需外部依赖和 `ADAPTER_NOT_IMPLEMENTED`，不得用 Playwright、HTTP 或静态截图伪造执行结果。当前接口为只读，任何后续跨平台运行都必须先通过真实会话、UI hierarchy / component tree、唯一动作、证据、停止与清理纵向验收。
 
 浏览器探索动作与边界：
 

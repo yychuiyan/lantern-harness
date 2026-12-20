@@ -4,6 +4,7 @@ import {
 } from '../../lh-plugins/uiauto-explorer/artifacts.mjs';
 import { accessibilityContractSummary } from '../../lh-plugins/uiauto-explorer/accessibility.mjs';
 import { matrixContractSummary } from '../../lh-plugins/uiauto-explorer/matrix.mjs';
+import { platformAdapterContractSummary } from '../../lh-plugins/uiauto-explorer/platform-adapters.mjs';
 import { automationContractSummary } from '../../lh-plugins/uiauto-explorer/contracts.mjs';
 import {
   OBSERVATION_KIND,
@@ -156,6 +157,7 @@ export function mcpCapabilityManifest(options = {}) {
       visualObjects: true,
       accessibilityAudit: true,
       browserMatrix: true,
+      platformAdapters: true,
     },
     contracts: {
       automation: automationContractSummary(),
@@ -170,6 +172,7 @@ export function mcpCapabilityManifest(options = {}) {
       visual: visualContractSummary(),
       accessibility: accessibilityContractSummary(),
       matrix: matrixContractSummary(),
+      platform: platformAdapterContractSummary(),
       job: jobContractSummary(),
       queue: queueContractSummary(),
       evidence: {

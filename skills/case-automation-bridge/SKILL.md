@@ -57,6 +57,7 @@ description: 将功能测试用例分成自动执行与手动执行，拆解为�
 - `lantern_uiauto_visual_*`：捕获确定性截图、维护带 revision 的视觉基线、比较基线 / 实际图和区域差异，并按需读取单张证据图片。
 - `lantern_uiauto_visual_anchor_*` / `visual_anchors`：为已通过语义探测的主文档元素保存视觉锚点，在同视口 / 区域辅助解析新的唯一语义定位器，并按确认清理。
 - `lantern_uiauto_visual_object_*` / `visual_objects`：把 Canvas、图表、地图、上传预览保存为只读对象证据，读取空白 / 内容指标并比较两次捕获。
+- `lantern_uiauto_platforms`：只读查询 browser / mobile-web / native-app / mini-program 的适配器 Manifest、真实可用状态、依赖、证据与限制。
 - `lantern_uiauto_accessibility_scan` / `accessibility_audits` / `accessibility_prune`：扫描 WCAG / 对比度与键盘 Tab 顺序，回查或清理持久化审计。
 - `lantern_uiauto_matrix_profiles` / `matrix_run` / `matrix_runs` / `matrix_get` / `matrix_stop` / `matrix_compare` / `matrix_prune`：对同一个 Playwright 测试文件串行运行浏览器、响应式视口或设备矩阵，读取逐目标证据、停止、比较两轮差异，或在确认后清理过期记录。
 
@@ -70,5 +71,6 @@ description: 将功能测试用例分成自动执行与手动执行，拆解为�
 - 视觉基线更新必须显式选择观察并携带最新 revision；已有 key 替换要明确同意。比较结果只是证据分流，不能替代人工确认；图片 URL 不等于已看见图片，必须显式调用读图工具。视觉差异能力不允许按坐标点击页面或绕过唯一语义定位校验。
 - 视觉锚点必须来自真实页面 `ref` 和强语义指纹；解析只在捕获视口与限定区域比较，`matched=false` 不得退回坐标点击。只有通过语义兼容、阈值、边际、唯一性且非顺序依赖 / 脆弱 CSS 的 `recommended` 定位器才能继续使用；`nameChanged` 必须报告，bbox / 区域 / 截图坐标不能写入动作或脚本。
 - 视觉对象没有强语义时只作证据，不生成点击或定位器。空白、边缘密度和内容覆盖不能单独证明业务正确；对象对比类型不同必须报 `incomparable`，尺寸变化不能报 exact identical。显式 `kindHint` 优先，否则报告真实推断来源与 `generic`。
+- 只有 `platforms.available=true` 且能力匹配的平台适配器才能进入执行规划。移动 Web 设备描述符只是 `realDevice=false` 的模拟；当前 Appium 原生与小程序适配器均为 `planned / available=false`，必须报告缺失依赖和 `ADAPTER_NOT_IMPLEMENTED`，不能用浏览器或界面截图替代真实平台执行。
 - 无障碍扫描只按 Tab、不触发提交或输入；`issues` 不能被视觉通过掩盖。必须报告 `skippedFrames` 与 axe incomplete，不把未扫描跨域 frame 或 incomplete 项描述成通过；审计状态只是独立检查点，不是业务或发布验收结论。
 - 矩阵运行只覆盖实际 `passed / failed` 目标；`blocked`（例如 `BROWSER_NOT_INSTALLED`）、`timed_out` 和 `stopped` 必须单独报告，不能算通过或普通脚本失败。不要自动下载浏览器；把 `npx playwright install <browser>` 交给用户显式执行。`targetSpecificFailures` 表示目标差异，不能脱离日志直接归因于产品缺陷；跨轮比较必须区分配置变化、回归、新增失败、恢复、移除失败和持续失败。
