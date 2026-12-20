@@ -9,7 +9,7 @@
 export type UpdateMode = 'npx' | 'global' | 'dev';
 
 export interface UpdateStatus {
-  phase: 'installing' | 'restarting' | 'done' | 'failed';
+  phase: 'downloading' | 'installing' | 'restarting' | 'done' | 'failed';
   from: string;
   to: string;
   startedAt: string;
@@ -50,23 +50,31 @@ export async function fetchUpdateInfo(refresh = false): Promise<UpdateInfo | nul
   }
 }
 
-/** 启动更新；服务会在几百毫秒后停掉，响应本身也会随之断开 */
-export async function startUpdate(version?: string): Promise<{ ok: boolean; error?: string }> {
+async function requestUpdate(
+  body: Record<string, unknown>,
+  allowDisconnect: boolean,
+): Promise<{ ok: boolean; error?: string }> {
   try {
     const res = await fetch(API, {
       method: 'POST',
       signal: AbortSignal.timeout(10000),
       headers: { 'content-type': 'application/json' },
       // confirm 是服务端的硬约束：没有它一律拒绝，避免旧页面 / 脚本顺手把服务停掉升级
-      body: JSON.stringify(version ? { confirm: true, version } : { confirm: true }),
+      body: JSON.stringify({ confirm: true, ...body }),
     });
-    // 202：已受理，随后服务会重启
+    // 202：已受理；后台先下载校验，随后停服安装并重启
     if (res.status === 202) return { ok: true };
     const data = (await res.json().catch(() => null)) as { error?: string } | null;
     return { ok: false, error: data?.error || `HTTP ${res.status}` };
   } catch (e) {
     // 请求已发出但响应没读到，多半是服务已经开始重启：按成功处理，
     // 由后续轮询确认最终版本；真正失败时状态文件会写 failed。
-    return { ok: true, error: e instanceof Error ? e.message : String(e) };
+    if (allowDisconnect) return { ok: true, error: e instanceof Error ? e.message : String(e) };
+    return { ok: false, error: e instanceof Error ? e.message : String(e) };
   }
+}
+
+/** 启动后台更新：先下载校验，完成后停服安装并自动重启。 */
+export async function startUpdate(version?: string): Promise<{ ok: boolean; error?: string }> {
+  return requestUpdate(version ? { version } : {}, true);
 }

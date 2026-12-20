@@ -295,4 +295,17 @@ describe('更新状态文件', () => {
     assert.equal(status?.phase, 'failed');
     assert.match(status?.error ?? '', /未完成/);
   });
+
+  it('后台下载是持久状态，超时下载会转为失败', () => {
+    writeUpdateStatus({ phase: 'downloading', from: '0.2.53', to: '0.2.54' });
+    assert.equal(readUpdateStatus()?.phase, 'downloading');
+
+    const stale = new Date(Date.now() - STATUS_STALE_MS - 60_000).toISOString();
+    fs.writeFileSync(
+      getUpdateStatusPath(),
+      JSON.stringify({ phase: 'downloading', from: '0.2.53', to: '0.2.54', startedAt: stale }),
+      'utf8',
+    );
+    assert.equal(readUpdateStatus()?.phase, 'failed');
+  });
 });

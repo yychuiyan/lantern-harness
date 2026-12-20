@@ -265,6 +265,12 @@ export default function SettingsDialog() {
   const [updateError, setUpdateError] = useState('');
   const updatePollRef = useRef<number | null>(null);
   const updatePollBusyRef = useRef(false);
+  useEffect(
+    () => () => {
+      if (updatePollRef.current !== null) window.clearInterval(updatePollRef.current);
+    },
+    [],
+  );
 
   const isEditing = editingId !== null;
   const lang = prefs.language;
@@ -285,7 +291,11 @@ export default function SettingsDialog() {
     Date.now() - Date.parse(updateStatus.finishedAt || '') < 24 * 60 * 60 * 1000;
   const updateFailedText = updateStatus?.phase === 'failed' ? updateStatus.error : '';
   const updateRunning =
-    updateBusy || updateStatus?.phase === 'installing' || updateStatus?.phase === 'restarting';
+    updateBusy ||
+    updateStatus?.phase === 'downloading' ||
+    updateStatus?.phase === 'installing' ||
+    updateStatus?.phase === 'restarting';
+  const updateDownloading = updateStatus?.phase === 'downloading';
   const updateTarget = (updateStatus?.to || updateInfo?.latest || '').replace(/^v/, '');
   const runningVersion = updateInfo?.current || APP_VERSION;
   // 后端状态里的失败优先：它能解释「为什么更新没完成」；本地错误只兜底超时 / 请求被拒
@@ -301,9 +311,11 @@ export default function SettingsDialog() {
   const updateNote = updateChecking
     ? ''
     : updateRunning
-      ? updateStatus?.phase === 'restarting'
-        ? t('settings.updateRestarting', undefined, lang)
-        : t('settings.updateInstalling', { v: updateTarget }, lang)
+      ? updateDownloading
+        ? t('settings.updateDownloading', { v: updateTarget }, lang)
+        : updateStatus?.phase === 'restarting'
+          ? t('settings.updateRestarting', undefined, lang)
+          : t('settings.updateInstalling', { v: updateTarget }, lang)
       : updateProblem
         ? `${t('settings.updateFailed', undefined, lang)}：${updateProblem}`
         : updateDone
@@ -378,12 +390,12 @@ export default function SettingsDialog() {
   }
 
   /**
-   * 更新后轮询：服务会先断开再回来，请求失败期间保持「进行中」，
-   * 直到读到新版本 / done / failed，或超过 180s 报超时。
+   * 后台更新：首次点击只启动下载；下载、安装和服务重启都在后台完成。
+   * 轮询确认新服务恢复后自动刷新页面，请求失败期间保持「进行中」。
    */
   function pollUpdate(from: string) {
     stopUpdatePoll();
-    const deadline = Date.now() + 180_000;
+    const deadline = Date.now() + 300_000;
     updatePollRef.current = window.setInterval(async () => {
       if (updatePollBusyRef.current) return;
       updatePollBusyRef.current = true;
@@ -401,6 +413,7 @@ export default function SettingsDialog() {
           if (status?.phase === 'done' || (from && info.current !== from)) {
             stopUpdatePoll();
             setUpdateBusy(false);
+            window.setTimeout(() => window.location.reload(), 350);
             return;
           }
         }
@@ -420,6 +433,21 @@ export default function SettingsDialog() {
     setUpdateError('');
     setUpdateBusy(true);
     const from = updateInfo?.current || APP_VERSION;
+    setUpdateInfo((prev) =>
+      prev
+        ? {
+            ...prev,
+            status: {
+              phase: 'downloading',
+              from,
+              to: version,
+              startedAt: new Date().toISOString(),
+              finishedAt: '',
+              error: '',
+            },
+          }
+        : prev,
+    );
     const out = await startUpdate(version || undefined);
     if (!out.ok) {
       setUpdateBusy(false);
@@ -508,12 +536,15 @@ export default function SettingsDialog() {
       setUpdateInfo(info);
       // 上次升级还没走完（例如更新中途刷新了页面）：继续按进行中展示并轮询
       const status = info.status;
-      if (status?.phase === 'installing' || status?.phase === 'restarting') {
+      if (
+        status?.phase === 'downloading' ||
+        status?.phase === 'installing' ||
+        status?.phase === 'restarting'
+      ) {
         setUpdateBusy(true);
         pollUpdate(status.from || info.current);
       }
     })();
-    return stopUpdatePoll;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
@@ -1024,7 +1055,13 @@ export default function SettingsDialog() {
                             {updateRunning ? (
                               <span className="inline-flex items-center gap-1.5 h-8 px-3 rounded-lg text-xs text-stone-500 bg-stone-100 whitespace-nowrap">
                                 <span className="w-3 h-3 rounded-full border-2 border-stone-300 border-t-[#4176e6] animate-spin" />
-                                {t('settings.updateWorking', undefined, lang)}
+                                {t(
+                                  updateDownloading
+                                    ? 'settings.updateDownloadingShort'
+                                    : 'settings.updateWorking',
+                                  undefined,
+                                  lang,
+                                )}
                               </span>
                             ) : updateDone ? (
                               <button

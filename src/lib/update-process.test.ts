@@ -66,7 +66,18 @@ test(
       writeCommand('pnpm', 'process.exit(1);');
       writeCommand(
         'npm',
-        `if(process.argv[2]==='i') { console.error('npm error code EPERM'); console.error('npm error rename D:\\\\应用 数据\\\\lantern-harness'); process.exit(17); }`,
+        `const fs=require('fs'), path=require('path'), crypto=require('crypto');
+const args=process.argv.slice(2);
+if(args[0]==='pack') {
+  const version=String(args[1].split('@').at(-1));
+  const destination=args[args.indexOf('--pack-destination')+1];
+  const filename='lantern-harness-'+version+'.tgz';
+  const data=Buffer.from('tarball');
+  fs.writeFileSync(path.join(destination,filename),data);
+  process.stdout.write(JSON.stringify([{filename,version,size:data.length,integrity:'sha512-'+crypto.createHash('sha512').update(data).digest('base64'),shasum:crypto.createHash('sha1').update(data).digest('hex')}]));
+  process.exit(0);
+}
+if(args[0]==='i') { console.error('npm error code EPERM'); console.error('npm error rename D:\\\\应用 数据\\\\lantern-harness'); process.exit(17); }`,
       );
       const result = spawnSync(process.execPath, ['cli/lantern.mjs', 'update', '0.0.0-test'], {
         cwd: process.cwd(),
@@ -91,6 +102,95 @@ test(
       assert.match(status.error, /退出码 17/);
       assert.match(status.error, /npm error code EPERM/);
       assert.match(status.error, /应用 数据/);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  },
+);
+
+test(
+  '后台更新先下载并校验，确认成功后才停止安装；下载校验失败不会进入安装',
+  {
+    skip: process.platform === 'win32' ? 'PATH 桩只用于 Unix；Windows 安装调用由前例验证' : false,
+  },
+  () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lh-update-background-'));
+    try {
+      const bin = path.join(root, 'bin');
+      const events = path.join(root, 'events.txt');
+      fs.mkdirSync(bin);
+      fs.writeFileSync(
+        path.join(bin, 'npm'),
+        `#!${process.execPath}
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const args = process.argv.slice(2);
+const events = ${JSON.stringify(events)};
+if (args[0] === 'pack') {
+  fs.appendFileSync(events, 'pack\\n');
+  const version = String(args[1].split('@').at(-1));
+  const destination = args[args.indexOf('--pack-destination') + 1];
+  const filename = 'lantern-harness-' + version + '.tgz';
+  const data = Buffer.from('tarball');
+  fs.writeFileSync(path.join(destination, filename), data);
+  process.stdout.write(JSON.stringify([{
+    filename,
+    version,
+    size: data.length,
+    integrity: 'sha512-' + crypto.createHash('sha512').update(data).digest('base64'),
+    shasum: process.env.BAD_PACK === '1' ? 'bad-sha1' : crypto.createHash('sha1').update(data).digest('hex'),
+  }]));
+  process.exit(0);
+}
+if (args[0] === 'i' || args[0] === 'add') {
+  fs.appendFileSync(events, 'install ' + args.at(-1) + '\\n');
+  process.exit(0);
+}
+process.exit(2);
+`,
+        { mode: 0o755 },
+      );
+      const env = {
+        ...process.env,
+        PATH: bin,
+        XDG_CONFIG_HOME: root,
+        APPDATA: root,
+        LANTERN_UPDATE_FROM_UI: '1',
+        HTTPS_PROXY: 'http://127.0.0.1:1',
+      };
+      const configRoot = path.join(root, 'lantern-harness');
+      const statusPath = path.join(configRoot, 'update-status.json');
+
+      const updated = spawnSync(process.execPath, ['cli/lantern.mjs', 'update', '0.3.0'], {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        timeout: 20000,
+        env,
+      });
+      assert.equal(updated.status, 0, updated.stderr || updated.stdout);
+      const firstEvents = fs.readFileSync(events, 'utf8');
+      assert.match(firstEvents, /^pack\r?\ninstall .*lantern-harness-0\.3\.0\.tgz\r?\n?$/);
+      const done = JSON.parse(fs.readFileSync(statusPath, 'utf8'));
+      assert.equal(done.phase, 'done');
+      assert.equal(done.to, '0.3.0');
+
+      const corrupted = spawnSync(process.execPath, ['cli/lantern.mjs', 'update', '0.3.0'], {
+        cwd: process.cwd(),
+        encoding: 'utf8',
+        timeout: 20000,
+        env: { ...env, BAD_PACK: '1' },
+      });
+      assert.notEqual(corrupted.status, 0);
+      assert.match(corrupted.stderr, /SHA-1 校验失败/);
+      assert.equal(
+        fs
+          .readFileSync(events, 'utf8')
+          .split('\n')
+          .filter((line) => line.startsWith('install ')).length,
+        1,
+      );
+      assert.equal(JSON.parse(fs.readFileSync(statusPath, 'utf8')).phase, 'failed');
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

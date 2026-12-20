@@ -2,7 +2,7 @@
  * 侧栏版本号旁的「可更新」圆点。
  *
  * 只做探测与提示，不做自动更新：是否升级由用户在「设置 → 通用 → 平台版本」
- * 里点「更新并重启」决定。
+ * 里点「更新并重启」决定；新服务恢复后自动刷新当前页面。
  *
  * 三种情况都要亮：
  * 1. npm 上有比服务端版本更新的版本（`hasUpdate`）；
@@ -46,11 +46,11 @@ function updateInFlight(info: UpdateInfo): boolean {
  * 只在项目本地启动的服务（dev）里处理「旧页面挂着旧构建」：
  * 当前服务已经切到新前端、当前标签页还是旧资源时，自动刷新一次拿到新构建。
  *
- * npm / 全局安装仍保持手动更新：这里只解决 dev 场景里切页还带着旧前端的问题，
- * 不改变「设置里手动更新并重启」这条链路。60 秒内只刷一次，避免死循环。
+ * dev 场景在服务版本变化时立即刷新；npm / 全局安装只在本次更新已完成为
+ * done 时刷新，避免把外部新版本误当成当前页面的升级结果。60 秒内只刷一次。
  */
 function reloadIfStalePage(info: UpdateInfo) {
-  if (info.mode !== 'dev') return;
+  if (info.mode !== 'dev' && info.status?.phase !== 'done') return;
   if (updateInFlight(info)) return;
   if (!info.current || info.current === APP_VERSION) return;
   try {
@@ -111,7 +111,7 @@ async function check(dot: HTMLElement, force: boolean) {
     markChecked();
     const stalePage = Boolean(info.current) && info.current !== APP_VERSION;
     setBadge(dot, info.latest, Boolean(info.hasUpdate) || stalePage);
-    // 只提示，不自动装：npm / 全局安装仍走设置页「更新并重启」。
+    // 只提示，不自动装：npm / 全局安装仍由用户在设置页点「更新并重启」。
     // dev 模式里若当前页已落后于本地服务，就自动刷新到当前服务版本，
     // 避免切页后还继续带着旧构建。
     if (stalePage) reloadIfStalePage(info);

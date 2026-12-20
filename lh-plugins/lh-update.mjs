@@ -134,8 +134,7 @@ export function lhUpdatePlugin() {
           if (body.confirm !== true) {
             return sendJson(res, 400, {
               ok: false,
-              error:
-                '更新需要显式确认（confirm: true）：请用页面上的「更新并重启」，或用 lantern update',
+              error: '更新需要显式确认（confirm: true）：请使用设置页按钮，或终端 lantern update',
             });
           }
 
@@ -157,14 +156,18 @@ export function lhUpdatePlugin() {
 
           // 连点两次不要起两个安装进程（第二个会去停掉第一个正在重启的服务）
           const existing = readUpdateStatus();
-          if (existing?.phase === 'installing' || existing?.phase === 'restarting') {
+          if (
+            existing?.phase === 'downloading' ||
+            existing?.phase === 'installing' ||
+            existing?.phase === 'restarting'
+          ) {
             return sendJson(res, 409, { ok: false, error: '已有更新正在进行中，请稍候' });
           }
 
           const version = typeof body.version === 'string' ? body.version.trim() : '';
 
-          writeUpdateStatus({ phase: 'installing', from: CURRENT_VERSION, to: version });
-          // 先返回成功：子进程会停掉当前服务，响应必须在 SIGTERM 之前刷出去
+          writeUpdateStatus({ phase: 'downloading', from: CURRENT_VERSION, to: version });
+          // 先返回成功：子进程会先后台下载，再停服安装；响应必须在 SIGTERM 之前刷出去
           sendJson(res, 202, { ok: true, from: CURRENT_VERSION, to: version });
           // 留一点时间让响应与页面轮询都落定，再让子进程停服
           const timer = setTimeout(() => {

@@ -450,7 +450,7 @@ export function readUpdateStatus() {
     const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
     if (!raw || typeof raw !== 'object') return null;
     const phase = String(raw.phase ?? '');
-    if (!['installing', 'restarting', 'done', 'failed'].includes(phase)) return null;
+    if (!['downloading', 'installing', 'restarting', 'done', 'failed'].includes(phase)) return null;
     const status = {
       phase,
       from: String(raw.from ?? ''),
@@ -459,7 +459,7 @@ export function readUpdateStatus() {
       finishedAt: String(raw.finishedAt ?? ''),
       error: String(raw.error ?? ''),
     };
-    if (phase === 'installing' || phase === 'restarting') {
+    if (phase === 'downloading' || phase === 'installing' || phase === 'restarting') {
       const started = Date.parse(status.startedAt);
       if (Number.isFinite(started) && Date.now() - started > STATUS_STALE_MS) {
         return {
@@ -477,7 +477,7 @@ export function readUpdateStatus() {
 
 /**
  * 写更新状态（先写临时文件再改名，避免读到半份 JSON）。
- * @param {{ phase: 'installing' | 'restarting' | 'done' | 'failed', from?: string, to?: string, error?: string }} patch
+ * @param {{ phase: 'downloading' | 'installing' | 'restarting' | 'done' | 'failed', from?: string, to?: string, error?: string }} patch
  */
 export function writeUpdateStatus(patch) {
   const prev = readUpdateStatus() ?? {
@@ -494,7 +494,8 @@ export function writeUpdateStatus(patch) {
     from: patch.from ?? prev.from,
     to: patch.to ?? prev.to,
     // 开始新一轮时重置计时；done / failed 保留原开始时间
-    startedAt: patch.phase === 'installing' ? now : prev.startedAt || now,
+    startedAt:
+      patch.phase === 'downloading' || patch.phase === 'installing' ? now : prev.startedAt || now,
     finishedAt: patch.phase === 'done' || patch.phase === 'failed' ? now : '',
     error: patch.error ?? '',
   };

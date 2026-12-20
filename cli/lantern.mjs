@@ -5,6 +5,7 @@
  * 用法见 `lantern help`。
  */
 import { spawn, spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import {
   installFailureDetail,
   runPackageManagerSync,
@@ -676,14 +677,98 @@ function cmdList() {
   }
 }
 
+function parseNpmPackResult(stdout) {
+  const text = String(stdout || '').trim();
+  const starts = [text.indexOf('['), text.indexOf('{')].filter((index) => index >= 0);
+  if (!starts.length) throw new Error('npm pack 没有返回 JSON');
+  const start = Math.min(...starts);
+  const end = text.lastIndexOf(text[start] === '[' ? ']' : '}');
+  if (end < start) throw new Error('npm pack 返回的 JSON 不完整');
+  const parsed = JSON.parse(text.slice(start, end + 1));
+  const entry = Array.isArray(parsed) ? parsed[0] : parsed;
+  if (!entry || typeof entry !== 'object' || !entry.filename || !entry.version) {
+    throw new Error('npm pack 返回内容缺少文件名或版本号');
+  }
+  return entry;
+}
+
+function tarballDigests(file) {
+  const data = fs.readFileSync(file);
+  return {
+    integrity: `sha512-${createHash('sha512').update(data).digest('base64')}`,
+    shasum: createHash('sha1').update(data).digest('hex'),
+  };
+}
+
+/** 后台下载并校验更新包；期间不停止当前服务。 */
+function downloadUpdateTarball(spec, version) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lantern-update-'));
+  try {
+    const result = runPackageManagerSync(
+      'npm',
+      ['pack', spec, '--pack-destination', dir, '--json'],
+      {
+        encoding: 'utf8',
+        cwd: detachedCwd(),
+        env: { ...process.env, ...proxyEnv() },
+        pkgRoot: PKG_ROOT,
+      },
+    );
+    if (result.status !== 0) {
+      const detail = String(result.stderr || result.stdout || result.error?.message || '').trim();
+      throw new Error(
+        `下载失败（npm 退出码 ${result.status ?? '?'}）${detail ? `：${detail}` : ''}`,
+      );
+    }
+    const entry = parseNpmPackResult(result.stdout);
+    const nextVersion = String(entry.version).trim();
+    if (version && nextVersion !== version) {
+      throw new Error(`下载版本不符：期望 ${version}，实际 ${nextVersion}`);
+    }
+    const filename = path.basename(String(entry.filename));
+    const tarballPath = path.join(dir, filename);
+    if (!fs.existsSync(tarballPath) || !fs.statSync(tarballPath).isFile()) {
+      throw new Error(`下载完成但找不到缓存包：${filename}`);
+    }
+    const digests = tarballDigests(tarballPath);
+    if (entry.integrity && entry.integrity !== digests.integrity) {
+      throw new Error('下载包 SHA-512 校验失败');
+    }
+    if (entry.shasum && entry.shasum !== digests.shasum) {
+      throw new Error('下载包 SHA-1 校验失败');
+    }
+    return { dir, tarballPath, version: nextVersion };
+  } catch (error) {
+    fs.rmSync(dir, { recursive: true, force: true });
+    throw error;
+  }
+}
+
 function cmdUpdate(version) {
   const pm = getPackageManager();
   const spec = version ? `${PKG_NAME}@${version}` : `${PKG_NAME}@latest`;
   // 页面里点「更新」时，CLI 读到的当前版本就是被替换前的版本
   const from = readPkgVersion();
   const mode = detectInstallMode(PKG_ROOT, pm);
-  console.log(version ? `正在更新到 ${spec} …` : `正在更新到最新版本（${spec}）…`);
-  writeUpdateStatus({ phase: 'installing', from, to: version || '' });
+  console.log(`正在后台下载 ${spec}；当前服务继续运行 …`);
+  writeUpdateStatus({ phase: 'downloading', from, to: version || '' });
+
+  let downloaded;
+  try {
+    downloaded = downloadUpdateTarball(spec, version || '');
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    writeUpdateStatus({
+      phase: 'failed',
+      from,
+      to: version || '',
+      error: `${message}\n日志：${updateLogHint()}`,
+    });
+    console.error(`下载更新失败：${message}`);
+    process.exit(1);
+  }
+  console.log(`已下载并校验 v${downloaded.version}，准备停服安装 …`);
+  writeUpdateStatus({ phase: 'installing', from, to: downloaded.version });
 
   // 更新前先停掉后台服务：
   // 1) 进程里跑的是旧代码 + 旧 dist，不停就算装完了页面也还是旧版本；
@@ -703,7 +788,7 @@ function cmdUpdate(version) {
   const logStart = fs.statSync(logPath).size;
   let r;
   try {
-    r = runPackageManagerSync(pm, pmGlobalArgs(pm, 'install', spec), {
+    r = runPackageManagerSync(pm, pmGlobalArgs(pm, 'install', downloaded.tarballPath), {
       stdio: background ? ['ignore', out, out] : 'inherit',
       // Windows 上 cwd 在包目录里会锁住要被替换的文件。
       cwd: detachedCwd(),
@@ -712,6 +797,7 @@ function cmdUpdate(version) {
     });
   } finally {
     if (out !== null) fs.closeSync(out);
+    fs.rmSync(downloaded.dir, { recursive: true, force: true });
   }
   const code = r.status === null ? 1 : r.status;
   if (code !== 0) {
@@ -720,7 +806,7 @@ function cmdUpdate(version) {
     writeUpdateStatus({
       phase: 'failed',
       from,
-      to: version || '',
+      to: downloaded.version,
       error: `全局安装失败（${pm} 退出码 ${code}）${detail ? `\n${detail}` : ''}\n日志：${updateLogHint()}`,
     });
     if (running) {
@@ -732,7 +818,7 @@ function cmdUpdate(version) {
 
   // npx 模式下本进程读到的还是 npx 缓存里的旧副本，新版本要从全局包看
   const globalRoot = resolveGlobalRoot(pm);
-  let next = readPkgVersion();
+  let next = downloaded.version;
   if (mode === 'npx' && globalRoot) {
     try {
       const raw = JSON.parse(
