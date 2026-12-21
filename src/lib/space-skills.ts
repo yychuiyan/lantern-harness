@@ -1,4 +1,5 @@
 import { browserSkillAction } from './browser-skill-store';
+import { spaceScopedKey } from './space-scope';
 
 export interface SpaceSkill {
   id: string;
@@ -28,8 +29,99 @@ export interface SkillDetail extends SpaceSkill {
 }
 
 let browserMode = false;
+const SPACE_SKILLS_CACHE = 'tw.space.skills.v1';
+export const SPACE_SKILLS_CACHE_TTL_MS = 30_000;
+
+type SpaceSkillsCache = {
+  savedAt: number;
+  skills: SpaceSkill[];
+};
+
+let migratePromise: Promise<unknown> | null = null;
+let loadPromise: Promise<SpaceSkill[]> | null = null;
+let loadSeq = 0;
+
+function cacheKey(): string {
+  return spaceScopedKey(SPACE_SKILLS_CACHE);
+}
+
+/** 技能列表首帧缓存。只缓存元数据，不把正文塞进浏览器存储。 */
+export function readSpaceSkillsCache(): SpaceSkillsCache | null {
+  try {
+    if (typeof sessionStorage === 'undefined') return null;
+    const raw = sessionStorage.getItem(cacheKey());
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<SpaceSkillsCache>;
+    if (!Array.isArray(parsed.skills) || typeof parsed.savedAt !== 'number') return null;
+    return { savedAt: parsed.savedAt, skills: parsed.skills as SpaceSkill[] };
+  } catch {
+    return null;
+  }
+}
+
+function writeSpaceSkillsCache(skills: SpaceSkill[]): void {
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    const value: SpaceSkillsCache = { savedAt: Date.now(), skills };
+    sessionStorage.setItem(cacheKey(), JSON.stringify(value));
+  } catch {
+    // 隐私模式写不进去时仍正常展示本次加载结果。
+  }
+}
+
+function clearSpaceSkillsCache(): void {
+  loadSeq += 1;
+  try {
+    if (typeof sessionStorage === 'undefined') return;
+    sessionStorage.removeItem(cacheKey());
+  } catch {
+    // 忽略浏览器存储不可用。
+  }
+}
+
+export function isSpaceSkillsCacheFresh(cache: SpaceSkillsCache): boolean {
+  return Date.now() - cache.savedAt < SPACE_SKILLS_CACHE_TTL_MS;
+}
+
+async function ensureSpaceSkillsMigrated(): Promise<void> {
+  if (!migratePromise) {
+    migratePromise = skillRequest('migrate').catch((error) => {
+      migratePromise = null;
+      throw error;
+    });
+  }
+  await migratePromise;
+}
+
+/**
+ * 读取技能元数据列表。默认直接命中当前页会话缓存；传 refresh=true 时重新
+ * 拉取权威列表并更新缓存。同一时刻的普通加载会复用同一个请求。
+ */
+export async function loadSpaceSkills(options: { refresh?: boolean } = {}): Promise<SpaceSkill[]> {
+  const refresh = options.refresh === true;
+  const cached = readSpaceSkillsCache();
+  if (!refresh && cached) return cached.skills;
+  if (!refresh && loadPromise) return loadPromise;
+
+  const seq = ++loadSeq;
+  const task = (async () => {
+    await ensureSpaceSkillsMigrated();
+    const data = await skillRequest<{ skills: SpaceSkill[] }>('list');
+    if (seq === loadSeq) writeSpaceSkillsCache(data.skills);
+    return data.skills;
+  })();
+  loadPromise = task;
+  const clear = () => {
+    if (loadPromise === task) loadPromise = null;
+  };
+  task.then(clear, clear);
+  return task;
+}
 
 export function isBrowserSkillMode(): boolean {
+  if (typeof document !== 'undefined' && document.documentElement.dataset.spaceService === 'none') {
+    return true;
+  }
   return browserMode;
 }
 
@@ -70,14 +162,16 @@ export async function skillRequest<T>(
   if (!res.ok || data.error) throw new Error(data.error || `HTTP ${res.status}`);
   return data as T;
 }
-export const syncPluginSkills = (owner: string, enabled: boolean) =>
-  skillRequest('lifecycle', { owner, enabled });
+export async function syncPluginSkills(owner: string, enabled: boolean) {
+  const result = await skillRequest('lifecycle', { owner, enabled });
+  clearSpaceSkillsCache();
+  return result;
+}
 
 /** 插件仓库在未进入技能页时也要显示技能分组数。 */
 export async function fetchSpaceSkillGroupCount(): Promise<number> {
-  await skillRequest('migrate');
-  const data = await skillRequest<{ skills: SpaceSkill[] }>('list');
-  return new Set(data.skills.map((skill) => skill.group)).size;
+  const skills = readSpaceSkillsCache()?.skills ?? (await loadSpaceSkills());
+  return new Set(skills.map((skill) => skill.group)).size;
 }
 
 /** 可供业务插件挂载的技能：使用兼容 legacyPath 作为现有配置值。 */

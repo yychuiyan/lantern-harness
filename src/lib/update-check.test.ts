@@ -24,6 +24,7 @@ import {
   readUpdateStatus,
   resolvePackageManager,
   resolveProxyUrl,
+  settleUpdateStatus,
   STATUS_STALE_MS,
   writeUpdateStatus,
 } from '../../builtin/session/update-check.mjs';
@@ -307,5 +308,24 @@ describe('更新状态文件', () => {
       'utf8',
     );
     assert.equal(readUpdateStatus()?.phase, 'failed');
+  });
+
+  it('新服务已运行目标版本时，把遗留的安装状态收敛为完成', () => {
+    const installing = writeUpdateStatus({
+      phase: 'installing',
+      from: '0.2.53',
+      to: '0.2.54',
+    });
+    const settled = settleUpdateStatus(installing, 'v0.2.54');
+    assert.equal(settled?.phase, 'done');
+    assert.equal(settled?.to, '0.2.54');
+    assert.ok(settled?.finishedAt);
+
+    const downloading = writeUpdateStatus({
+      phase: 'downloading',
+      from: '0.2.53',
+      to: '0.2.54',
+    });
+    assert.equal(settleUpdateStatus(downloading, '0.2.54')?.phase, 'downloading');
   });
 });

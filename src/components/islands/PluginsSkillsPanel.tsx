@@ -8,6 +8,9 @@ import {
 } from '@headlessui/react';
 import {
   isBrowserSkillMode,
+  isSpaceSkillsCacheFresh,
+  loadSpaceSkills,
+  readSpaceSkillsCache,
   skillRequest,
   type SpaceSkill,
   type SkillDetail,
@@ -50,13 +53,13 @@ export default function PluginsSkillsPanel({
   onCount?: (count: number) => void;
   readOnly?: boolean;
 }) {
-  const [skills, setSkills] = useState<SpaceSkill[]>([]),
+  const [skills, setSkills] = useState<SpaceSkill[]>(() => readSpaceSkillsCache()?.skills ?? []),
     [detail, setDetail] = useState<SkillDetail | null>(null);
   const [owner, setOwner] = useState(() => new URLSearchParams(location.search).get('owner') || '');
   const [query, setQuery] = useState(''),
     [error, setError] = useState(''),
     [busy, setBusy] = useState(false),
-    [loading, setLoading] = useState(true);
+    [loaded, setLoaded] = useState(() => readSpaceSkillsCache() !== null);
   const [section, setSection] = useState('rules'),
     [versions, setVersions] = useState<number[]>([]),
     [version, setVersion] = useState('');
@@ -66,35 +69,42 @@ export default function PluginsSkillsPanel({
   const [creating, setCreating] = useState(false),
     [name, setName] = useState(''),
     [body, setBody] = useState('');
-  const [browserMode, setBrowserMode] = useState(false);
+  const [browserMode, setBrowserMode] = useState(() => isBrowserSkillMode());
   async function refresh() {
-    const data = await skillRequest<{ skills: SpaceSkill[] }>('list');
-    setSkills(data.skills);
+    const next = await loadSpaceSkills({ refresh: true });
+    setSkills(next);
+    setLoaded(true);
     setBrowserMode(isBrowserSkillMode());
-    onCount?.(new Set(data.skills.map((x) => x.group)).size);
+    onCount?.(new Set(next.map((x) => x.group)).size);
   }
   useEffect(() => {
     let live = true;
-    void skillRequest('migrate')
-      .then(() => skillRequest<{ skills: SpaceSkill[] }>('list'))
-      .then((data) => {
+    const cached = readSpaceSkillsCache();
+    if (cached) onCount?.(new Set(cached.skills.map((x) => x.group)).size);
+    // 首次进入直接读本地缓存；缓存过期时在后台静默更新，不再显示整块加载占位。
+    const loadingSkills =
+      !cached || !isSpaceSkillsCacheFresh(cached)
+        ? loadSpaceSkills({ refresh: Boolean(cached) })
+        : Promise.resolve(cached.skills);
+    void loadingSkills
+      .then((next) => {
         if (live) {
-          setSkills(data.skills);
+          setSkills(next);
           setBrowserMode(isBrowserSkillMode());
-          onCount?.(new Set(data.skills.map((x) => x.group)).size);
+          onCount?.(new Set(next.map((x) => x.group)).size);
         }
         const params = new URLSearchParams(location.search);
         const legacy = params.get('file') || params.get('path');
-        const chosen = data.skills.find(
+        const chosen = next.find(
           (x) => x.id === params.get('skill') || (!!legacy && x.legacyPath === legacy),
         );
         if (live && chosen) void open(chosen.id);
       })
       .catch((e) => {
-        if (live) setError(String(e.message || e));
+        if (live && !cached) setError(String(e.message || e));
       })
       .finally(() => {
-        if (live) setLoading(false);
+        if (live) setLoaded(true);
       });
     return () => {
       live = false;
@@ -264,7 +274,6 @@ export default function PluginsSkillsPanel({
             className="ml-3 underline"
             onClick={() =>
               void action(async () => {
-                await skillRequest('migrate');
                 await refresh();
               })
             }
@@ -273,8 +282,7 @@ export default function PluginsSkillsPanel({
           </button>
         </div>
       ) : null}
-      {loading ? <p role="status">正在准备当前空间技能…</p> : null}
-      {!loading && visible.length ? (
+      {visible.length ? (
         <div className="mb-2 flex items-center gap-2">
           <h3 className="text-sm font-semibold">已安装</h3>
           <span className="text-xs text-(--tw-label-tertiary)">{groups.length}</span>
@@ -610,7 +618,7 @@ export default function PluginsSkillsPanel({
           </div>
         </Dialog>
       ) : null}
-      {!loading && !visible.length ? (
+      {loaded && !visible.length ? (
         <p className="p-8 text-center text-sm text-(--tw-label-tertiary)">
           没有匹配的技能，可以新建或调整搜索词。
         </p>

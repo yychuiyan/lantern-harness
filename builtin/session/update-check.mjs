@@ -476,6 +476,36 @@ export function readUpdateStatus() {
 }
 
 /**
+ * 服务恢复后，安装 / 重启状态可能还未来得及由更新子进程写成 done。
+ * 如果状态里的目标版本就是当前实际运行的版本，说明本轮更新已经落地，
+ * 不应继续把「正在安装旧版本」展示给页面，也不应阻塞下一次更新。
+ * @param {ReturnType<typeof readUpdateStatus>} status
+ * @param {string} currentVersion
+ */
+export function settleUpdateStatus(status, currentVersion) {
+  if (!status) return null;
+  const current = String(currentVersion ?? '')
+    .trim()
+    .replace(/^[vV]/, '');
+  const target = String(status.to ?? '')
+    .trim()
+    .replace(/^[vV]/, '');
+  if (
+    (status.phase === 'installing' || status.phase === 'restarting') &&
+    current &&
+    target === current
+  ) {
+    return {
+      ...status,
+      phase: 'done',
+      finishedAt: status.finishedAt || new Date().toISOString(),
+      error: '',
+    };
+  }
+  return status;
+}
+
+/**
  * 写更新状态（先写临时文件再改名，避免读到半份 JSON）。
  * @param {{ phase: 'downloading' | 'installing' | 'restarting' | 'done' | 'failed', from?: string, to?: string, error?: string }} patch
  */

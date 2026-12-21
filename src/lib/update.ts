@@ -33,6 +33,30 @@ export interface UpdateInfo {
 
 const API = '/__tb_update';
 
+function normalizeVersion(value: string | undefined): string {
+  return String(value ?? '')
+    .trim()
+    .replace(/^[vV]/, '');
+}
+
+/**
+ * 更新进行中展示的版本号。
+ *
+ * 正常情况优先使用本次更新状态里的目标版本；但如果旧状态仍把「当前已运行
+ * 版本」当成安装目标，而检查结果已经发现更新的版本，则展示最新版本，
+ * 避免出现「平台版本 vX，正在安装 vX」的矛盾文案。
+ */
+export function resolveUpdateTarget(
+  info: Pick<UpdateInfo, 'current' | 'latest' | 'hasUpdate' | 'status'> | null,
+): string {
+  if (!info) return '';
+  const current = normalizeVersion(info.current);
+  const latest = normalizeVersion(info.latest);
+  const statusTarget = normalizeVersion(info.status?.to);
+  if (latest && info.hasUpdate && (!statusTarget || statusTarget === current)) return latest;
+  return statusTarget || latest;
+}
+
 /** 取版本信息；离线 / 服务重启中返回 null */
 export async function fetchUpdateInfo(refresh = false): Promise<UpdateInfo | null> {
   try {

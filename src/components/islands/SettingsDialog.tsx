@@ -9,7 +9,12 @@ import {
 } from '@headlessui/react';
 import { APP_VERSION } from '../../lib/app-version';
 import { t } from '../../lib/i18n';
-import { fetchUpdateInfo, startUpdate, type UpdateInfo } from '../../lib/update';
+import {
+  fetchUpdateInfo,
+  resolveUpdateTarget,
+  startUpdate,
+  type UpdateInfo,
+} from '../../lib/update';
 import BuiltinPluginsSection from './BuiltinPluginsSection';
 import { showToast } from './Toast';
 import { discoverGatewayModels } from '../../lib/llm';
@@ -296,7 +301,7 @@ export default function SettingsDialog() {
     updateStatus?.phase === 'installing' ||
     updateStatus?.phase === 'restarting';
   const updateDownloading = updateStatus?.phase === 'downloading';
-  const updateTarget = (updateStatus?.to || updateInfo?.latest || '').replace(/^v/, '');
+  const updateTarget = resolveUpdateTarget(updateInfo);
   const runningVersion = updateInfo?.current || APP_VERSION;
   // 后端状态里的失败优先：它能解释「为什么更新没完成」；本地错误只兜底超时 / 请求被拒
   const updateProblem = updateFailedText || updateError;

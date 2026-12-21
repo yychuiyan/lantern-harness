@@ -22,6 +22,7 @@ import {
   hasUpdate,
   readUpdateStatus,
   resolvePackageManager,
+  settleUpdateStatus,
   updateLogHint,
   writeUpdateStatus,
 } from '../builtin/session/update-check.mjs';
@@ -68,6 +69,20 @@ function runsThisProcess() {
   const pid = Number(run.pid);
   if (!Number.isFinite(pid) || pid !== process.pid) return false;
   return isPidAlive(pid);
+}
+
+/** 新服务已经按目标版本启动时，把前一次安装遗留的进行中状态收敛为完成。 */
+function readSettledUpdateStatus() {
+  const stored = readUpdateStatus();
+  const settled = settleUpdateStatus(stored, CURRENT_VERSION);
+  if (settled && stored && settled.phase !== stored.phase) {
+    writeUpdateStatus({
+      phase: 'done',
+      from: settled.from,
+      to: settled.to,
+    });
+  }
+  return settled;
 }
 
 /**
@@ -124,7 +139,7 @@ export function lhUpdatePlugin() {
             registry: latest.registry,
             checkedAt: latest.checkedAt ? new Date(latest.checkedAt).toISOString() : '',
             error: latest.error,
-            status: readUpdateStatus(),
+            status: readSettledUpdateStatus(),
             logPath: updateLogHint(),
           });
         }
@@ -155,7 +170,7 @@ export function lhUpdatePlugin() {
           }
 
           // 连点两次不要起两个安装进程（第二个会去停掉第一个正在重启的服务）
-          const existing = readUpdateStatus();
+          const existing = readSettledUpdateStatus();
           if (
             existing?.phase === 'downloading' ||
             existing?.phase === 'installing' ||
