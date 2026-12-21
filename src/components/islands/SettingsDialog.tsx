@@ -430,7 +430,7 @@ export default function SettingsDialog() {
       } finally {
         updatePollBusyRef.current = false;
       }
-    }, 1500);
+    }, 1000);
   }
 
   async function beginUpdate() {

@@ -24,6 +24,8 @@ import { getUserConfigDir } from '../../cli/user-config.mjs';
 export const CHECK_TTL_MS = 30 * 60 * 1000;
 /** 状态文件里 `installing` 超过这个时间视为上一次升级中断 */
 export const STATUS_STALE_MS = 10 * 60 * 1000;
+/** 下载完成后先让页面同步到「更新中」，再短暂停服安装 */
+export const UPDATE_STOP_HANDOFF_MS = 5000;
 const FETCH_TIMEOUT_MS = 4000;
 
 const DEFAULT_REGISTRY = 'https://registry.npmjs.org/';
@@ -503,6 +505,12 @@ export function settleUpdateStatus(status, currentVersion) {
     };
   }
   return status;
+}
+
+/** 页面轮询间隔为 1 秒；多留几轮时间覆盖慢页面和刚刷新的页面。 */
+export function waitForUpdateStopHandoff(ms = UPDATE_STOP_HANDOFF_MS) {
+  const delay = Math.max(0, Number(ms) || 0);
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, delay);
 }
 
 /**

@@ -28,6 +28,7 @@ import {
   proxyEnv,
   resolveGlobalRoot,
   resolvePackageManager,
+  waitForUpdateStopHandoff,
   writeUpdateStatus,
   updateLogHint,
 } from '../builtin/session/update-check.mjs';
@@ -747,6 +748,7 @@ function downloadUpdateTarball(spec, version) {
 function cmdUpdate(version) {
   const pm = getPackageManager();
   const spec = version ? `${PKG_NAME}@${version}` : `${PKG_NAME}@latest`;
+  const background = process.env.LANTERN_UPDATE_FROM_UI === '1';
   // 页面里点「更新」时，CLI 读到的当前版本就是被替换前的版本
   const from = readPkgVersion();
   const mode = detectInstallMode(PKG_ROOT, pm);
@@ -777,13 +779,18 @@ function cmdUpdate(version) {
   // 用 --dir 启动过的服务要把池根带回去，否则重启会掉到默认数据目录
   const spacesRoot = running?.spacesRoot || '';
   const restartPort = normalizePort(running?.port);
+  if (running && background) {
+    // 下载完成后不要立刻停服：先让页面拿到 installing，避免界面仍停在
+    // 「下载中」时手动刷新却遇到连接拒绝。
+    console.log('正在通知页面同步更新状态 …');
+    waitForUpdateStopHandoff();
+  }
   if (running) {
     console.log(`正在停止后台服务（pid ${running.pid}）…`);
     cmdStop();
   }
 
   const logPath = ensureLogFile();
-  const background = process.env.LANTERN_UPDATE_FROM_UI === '1';
   const out = background ? fs.openSync(logPath, 'a') : null;
   const logStart = fs.statSync(logPath).size;
   let r;

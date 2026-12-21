@@ -26,6 +26,8 @@ import {
   resolveProxyUrl,
   settleUpdateStatus,
   STATUS_STALE_MS,
+  UPDATE_STOP_HANDOFF_MS,
+  waitForUpdateStopHandoff,
   writeUpdateStatus,
 } from '../../builtin/session/update-check.mjs';
 import {
@@ -327,5 +329,12 @@ describe('更新状态文件', () => {
       to: '0.2.54',
     });
     assert.equal(settleUpdateStatus(downloading, '0.2.54')?.phase, 'downloading');
+  });
+
+  it('页面更新在停服前等待状态交接窗口', () => {
+    assert.ok(UPDATE_STOP_HANDOFF_MS >= 5000);
+    const started = Date.now();
+    waitForUpdateStopHandoff(30);
+    assert.ok(Date.now() - started >= 25);
   });
 });
